@@ -1,0 +1,508 @@
+module noqeri.database.noesql.dual
+import "noesql_engine.noqeri"
+
+// Experimental persistent-engine frontend. SQL and the strict native subset
+// lower to the same plan. No source text is interpreted by the plan executor.
+// Dialect 1 = SQL, 2 = native. Operation 1=create, 2=insert, 3=select,
+// 4=update, 5=delete. Token 0=eof, 1=name, 2=integer, 3=text, 4=symbol, -1=error.
+record NoeDualCursor {
+    bytes: [u8; 1024]
+    count: usize
+    offset: usize
+    dialect: int
+    kind: int
+    value: string
+}
+record NoeDualLiteral {
+    kind: int
+    cell: NoeRowCell
+}
+record NoeDualField {
+    name: string
+    kind: int
+    required: bool
+    unique: bool
+    primary: bool
+    auto: bool
+    refTable: string
+    refColumn: string
+}
+record NoeDualPlan {
+    operation: int
+    table: string
+    count: usize
+    names: [string; 16]
+    fields: [NoeDualField; 16]
+    values: [NoeDualLiteral; 16]
+    wildcard: bool
+    hasWhere: bool
+    whereName: string
+    whereValue: NoeDualLiteral
+    limit: usize
+}
+record NoeDualResult {
+    tableIndex: usize
+    columnCount: usize
+    columns: [usize; 16]
+    rowCount: usize
+    rows: [usize; 512]
+    affected: usize
+}
+function noeDualAlpha(c: u8): bool {
+    return (c >= 65 as u8 && c <= 90 as u8) || (c >= 97 as u8 && c <= 122 as u8) || c == 95 as u8
+}
+function noeDualDigit(c: u8): bool { return c >= 48 as u8 && c <= 57 as u8 }
+function noeDualNext(c: *NoeDualCursor): void {
+    if c.kind == -1 { return }
+    c.value = ""
+    while c.offset < c.count {
+        let b: u8 = c.bytes[c.offset]
+        if b != 32 as u8 && b != 9 as u8 && b != 10 as u8 && b != 13 as u8 { break }
+        c.offset = c.offset + 1 as usize
+    }
+    if c.offset == c.count { c.kind = 0; return }
+    let start: usize = c.offset
+    let b: u8 = c.bytes[start]
+    if noeDualAlpha(b) {
+        while c.offset < c.count && (noeDualAlpha(c.bytes[c.offset]) || noeDualDigit(c.bytes[c.offset])) {
+            if c.dialect == 1 && c.bytes[c.offset] >= 65 as u8 && c.bytes[c.offset] <= 90 as u8 {
+                c.bytes[c.offset] = c.bytes[c.offset] + 32 as u8
+            }
+            c.offset = c.offset + 1 as usize
+        }
+        if c.offset - start > 63 as usize { c.kind = -1; return }
+        c.kind = 1
+        c.value = bytesToString(&c.bytes[start], c.offset - start)
+        return
+    }
+    if noeDualDigit(b) || b == 45 as u8 {
+        if b == 45 as u8 { c.offset = c.offset + 1 as usize }
+        let digits: usize = c.offset
+        while c.offset < c.count && noeDualDigit(c.bytes[c.offset]) { c.offset = c.offset + 1 as usize }
+        // Bound to 18 decimal digits until the full checked i64 parser lands.
+        if c.offset == digits || c.offset - digits > 18 as usize { c.kind = -1; return }
+        c.kind = 2
+        c.value = bytesToString(&c.bytes[start], c.offset - start)
+        return
+    }
+    if (c.dialect == 1 && b == 39 as u8) || (c.dialect == 2 && b == 34 as u8) {
+        let decoded: [u8; 512]
+        let used: usize = 0 as usize
+        c.offset = c.offset + 1 as usize
+        while c.offset < c.count {
+            let x: u8 = c.bytes[c.offset]
+            c.offset = c.offset + 1 as usize
+            if x == b {
+                if c.dialect == 1 && c.offset < c.count && c.bytes[c.offset] == b {
+                    c.offset = c.offset + 1 as usize
+                } else {
+                    c.kind = 3
+                    c.value = bytesToString(&decoded[0], used)
+                    return
+                }
+            }
+            if x == 0 as u8 || used >= 512 as usize { c.kind = -1; return }
+            decoded[used] = x
+            used = used + 1 as usize
+        }
+        c.kind = -1
+        return
+    }
+    if b == 40 as u8 || b == 41 as u8 || b == 123 as u8 || b == 125 as u8 ||
+       b == 58 as u8 || b == 44 as u8 || b == 42 as u8 || b == 59 as u8 || b == 61 as u8 {
+        c.offset = c.offset + 1 as usize
+        if b == 61 as u8 && c.dialect == 2 && c.offset < c.count && c.bytes[c.offset] == 61 as u8 {
+            c.offset = c.offset + 1 as usize
+        }
+        c.kind = 4
+        c.value = bytesToString(&c.bytes[start], c.offset - start)
+        return
+    }
+    c.kind = -1
+}
+function noeDualIs(c: *NoeDualCursor, s: string): bool {
+    return (c.kind == 1 || c.kind == 4) && c.value == s
+}
+function noeDualTake(c: *NoeDualCursor, s: string): bool {
+    if !noeDualIs(c, s) { return false }
+    noeDualNext(c)
+    return true
+}
+function noeDualName(c: *NoeDualCursor): string {
+    if c.kind != 1 { return "" }
+    let name: string = c.value
+    noeDualNext(c)
+    return name
+}
+function noeDualReadLiteral(c: *NoeDualCursor, v: *NoeDualLiteral): bool {
+    v.cell.isNull = false
+    v.cell.intVal = 0 as i64
+    v.cell.boolVal = false
+    v.cell.textVal = ""
+    if c.kind == 2 {
+        v.kind = noeTypeInt()
+        v.cell.intVal = noeParseI64(c.value)
+    } else if c.kind == 3 {
+        v.kind = noeTypeText()
+        v.cell.textVal = c.value
+    } else if noeDualIs(c, "true") || noeDualIs(c, "false") {
+        v.kind = noeTypeBool()
+        v.cell.boolVal = c.value == "true"
+    } else { return false }
+    noeDualNext(c)
+    return true
+}
+function noeDualAddName(p: *NoeDualPlan, name: string): bool {
+    if name == "" || p.count >= 16 as usize { return false }
+    let i: usize = 0 as usize
+    while i < p.count {
+        if p.names[i] == name { return false }
+        i = i + 1 as usize
+    }
+    p.names[p.count] = name
+    p.count = p.count + 1 as usize
+    return true
+}
+function noeDualReadNames(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    while true {
+        if !noeDualAddName(p, noeDualName(c)) { return false }
+        if !noeDualTake(c, ",") { break }
+    }
+    return true
+}
+function noeDualReadField(c: *NoeDualCursor, f: *NoeDualField): bool {
+    f.name = noeDualName(c)
+    if f.name == "" { return false }
+    if c.dialect == 2 && !noeDualTake(c, ":") { return false }
+    f.required = false
+    f.unique = false
+    f.primary = false
+    f.auto = false
+    f.refTable = ""
+    f.refColumn = ""
+    if noeDualTake(c, "int") { f.kind = noeTypeInt() }
+    else if c.dialect == 1 && (noeDualTake(c, "integer") || noeDualTake(c, "bigint")) { f.kind = noeTypeInt() }
+    else if c.dialect == 1 && noeDualTake(c, "serial") { f.kind = noeTypeInt(); f.auto = true; f.required = true }
+    else if noeDualTake(c, "text") { f.kind = noeTypeText() }
+    else if noeDualTake(c, "bool") || (c.dialect == 1 && noeDualTake(c, "boolean")) { f.kind = noeTypeBool() }
+    else { return false }
+    while true {
+        if c.dialect == 1 && noeDualTake(c, "primary") {
+            if !noeDualTake(c, "key") || f.primary { return false }
+            f.primary = true; f.required = true
+        } else if c.dialect == 2 && noeDualTake(c, "key") {
+            if f.primary { return false }
+            f.primary = true; f.required = true
+        } else if c.dialect == 1 && noeDualTake(c, "not") {
+            if !noeDualTake(c, "null") { return false }
+            f.required = true
+        } else if c.dialect == 2 && noeDualTake(c, "required") { f.required = true }
+        else if noeDualTake(c, "unique") { f.unique = true }
+        else if c.dialect == 2 && noeDualTake(c, "auto") { f.auto = true; f.required = true }
+        else if c.dialect == 1 && noeDualTake(c, "references") {
+            if f.refTable != "" { return false }
+            f.refTable = noeDualName(c)
+            if f.refTable == "" || !noeDualTake(c, "(") { return false }
+            f.refColumn = noeDualName(c)
+            if f.refColumn == "" || !noeDualTake(c, ")") { return false }
+        } else { break }
+    }
+    // Existing persistent engine supports only single integer primary keys
+    // and cannot enforce bool uniqueness on the legacy path.
+    if f.primary && f.kind != noeTypeInt() { return false }
+    if f.auto && !f.primary { return false }
+    if f.unique && f.kind == noeTypeBool() { return false }
+    if f.refTable != "" && f.kind != noeTypeInt() { return false }
+    return true
+}
+function noeDualReadWhere(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    p.hasWhere = true
+    p.whereName = noeDualName(c)
+    if p.whereName == "" { return false }
+    if c.dialect == 1 {
+        if !noeDualTake(c, "=") { return false }
+    } else {
+        if !noeDualTake(c, "==") { return false }
+    }
+    return noeDualReadLiteral(c, &p.whereValue)
+}
+function noeDualReadSet(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    if !noeDualAddName(p, noeDualName(c)) || !noeDualTake(c, "=") { return false }
+    return noeDualReadLiteral(c, &p.values[0])
+}
+function noeDualReadProjection(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    if noeDualTake(c, "*") { p.wildcard = true; return true }
+    return noeDualReadNames(c, p)
+}
+function noeDualReadLimit(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    if c.kind != 2 { return false }
+    let n: i64 = noeParseI64(c.value)
+    if n < 0 as i64 || n > 512 as i64 { return false }
+    p.limit = n as usize
+    noeDualNext(c)
+    return true
+}
+function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    if c.dialect == 1 {
+        if noeDualTake(c, "create") {
+            if !noeDualTake(c, "table") { return false }
+            p.operation = 1
+        } else if noeDualTake(c, "insert") {
+            if !noeDualTake(c, "into") { return false }
+            p.operation = 2
+        } else if noeDualTake(c, "select") {
+            p.operation = 3
+            if !noeDualReadProjection(c, p) || !noeDualTake(c, "from") { return false }
+        } else if noeDualTake(c, "update") { p.operation = 4 }
+        else if noeDualTake(c, "delete") {
+            p.operation = 5
+            if !noeDualTake(c, "from") { return false }
+        } else { return false }
+        p.table = noeDualName(c)
+    } else {
+        if noeDualTake(c, "table") { p.operation = 1; p.table = noeDualName(c) }
+        else {
+            p.table = noeDualName(c)
+            if noeDualTake(c, "add") { p.operation = 2 }
+            else if noeDualTake(c, "get") { p.operation = 3 }
+            else if noeDualTake(c, "where") {
+                if !noeDualReadWhere(c, p) { return false }
+                if noeDualTake(c, "set") { p.operation = 4 }
+                else if noeDualTake(c, "delete") { p.operation = 5 }
+                else { return false }
+            } else { return false }
+        }
+    }
+    if p.table == "" { return false }
+    if p.operation == 1 {
+        let close: string = ")"
+        if c.dialect == 1 {
+            if !noeDualTake(c, "(") { return false }
+        } else {
+            if !noeDualTake(c, "{") { return false }
+            close = "}"
+        }
+        let keys: usize = 0 as usize
+        while true {
+            if p.count >= 16 as usize { return false }
+            let i: usize = p.count
+            if !noeDualReadField(c, &p.fields[i]) { return false }
+            if !noeDualAddName(p, p.fields[i].name) { return false }
+            if p.fields[i].primary { keys = keys + 1 as usize }
+            if !noeDualTake(c, ",") { break }
+        }
+        if keys > 1 as usize || !noeDualTake(c, close) { return false }
+    } else if p.operation == 2 {
+        if c.dialect == 1 {
+            if !noeDualTake(c, "(") || !noeDualReadNames(c, p) || !noeDualTake(c, ")") ||
+               !noeDualTake(c, "values") || !noeDualTake(c, "(") { return false }
+            let i: usize = 0 as usize
+            while i < p.count {
+                if i > 0 as usize && !noeDualTake(c, ",") { return false }
+                if !noeDualReadLiteral(c, &p.values[i]) { return false }
+                i = i + 1 as usize
+            }
+            if !noeDualTake(c, ")") { return false }
+        } else {
+            if !noeDualTake(c, "{") { return false }
+            while true {
+                let i: usize = p.count
+                if !noeDualAddName(p, noeDualName(c)) || !noeDualTake(c, ":") ||
+                   !noeDualReadLiteral(c, &p.values[i]) { return false }
+                if !noeDualTake(c, ",") { break }
+            }
+            if !noeDualTake(c, "}") { return false }
+        }
+    } else if p.operation == 3 {
+        if c.dialect == 2 && !noeDualReadProjection(c, p) { return false }
+        if noeDualTake(c, "where") && !noeDualReadWhere(c, p) { return false }
+        if c.dialect == 1 {
+            if noeDualTake(c, "limit") && !noeDualReadLimit(c, p) { return false }
+        } else {
+            if noeDualTake(c, "take") && !noeDualReadLimit(c, p) { return false }
+        }
+    } else if p.operation == 4 {
+        if c.dialect == 1 && !noeDualTake(c, "set") { return false }
+        if !noeDualReadSet(c, p) { return false }
+        if c.dialect == 1 && (!noeDualTake(c, "where") || !noeDualReadWhere(c, p)) { return false }
+    } else if p.operation == 5 {
+        if c.dialect == 1 && (!noeDualTake(c, "where") || !noeDualReadWhere(c, p)) { return false }
+    } else { return false }
+    noeDualTake(c, ";")
+    return c.kind == 0
+}
+export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan): isize {
+    if plan == null || (dialect != 1 && dialect != 2) { return -300 as isize }
+    let c: NoeDualCursor
+    c.dialect = dialect
+    c.offset = 0 as usize
+    c.kind = 0
+    c.count = textLength(source)
+    if c.count == 0 as usize || c.count > 1024 as usize { return -300 as isize }
+    if stringToBytes(source, &c.bytes[0], 1024 as usize) != c.count { return -300 as isize }
+    plan.operation = 0
+    plan.count = 0 as usize
+    plan.wildcard = false
+    plan.hasWhere = false
+    plan.limit = 512 as usize
+    noeDualNext(&c)
+    if !noeDualParse(&c, plan) { plan.operation = 0; return -301 as isize }
+    return 0 as isize
+}
+function noeDualEqual(kind: int, left: *NoeRowCell, right: *NoeRowCell): bool {
+    if left.isNull || right.isNull { return false }
+    if kind == noeTypeInt() { return left.intVal == right.intVal }
+    if kind == noeTypeText() { return left.textVal == right.textVal }
+    if kind == noeTypeBool() { return left.boolVal == right.boolVal }
+    return false
+}
+function noeDualCreate(db: *NoeDatabaseState, p: *NoeDualPlan): isize {
+    let i: usize = 0 as usize
+    while i < p.count {
+        let f: *NoeDualField = &p.fields[i]
+        if f.refTable != "" {
+            let target: isize = noeFindTable(db, f.refTable)
+            if target < 0 as isize { return -302 as isize }
+            let col: isize = noeFindField(db, target as usize, f.refColumn)
+            if col < 0 as isize { return -302 as isize }
+            let key: *NoeFieldDef = &db.tables[target as usize].fields[col as usize]
+            if !key.isKey || key.kind != noeTypeInt() { return -302 as isize }
+        }
+        i = i + 1 as usize
+    }
+    let t: isize = noeCreateTable(db, p.table)
+    if t < 0 as isize { return t }
+    i = 0 as usize
+    while i < p.count {
+        let f: *NoeDualField = &p.fields[i]
+        let added: isize = noeAddField(db, t as usize, f.name, f.kind, f.required, f.unique, f.primary, f.auto, f.refTable)
+        if added < 0 as isize { db.tableCount = db.tableCount - 1 as usize; return added }
+        i = i + 1 as usize
+    }
+    return 0 as isize
+}
+// Caller compiles into a plan immediately before execution against the
+// current catalog. This API is not a trusted ABI for arbitrary plan memory.
+export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResult): isize {
+    if db == null || p == null || out == null { return -300 as isize }
+    out.affected = 0 as usize
+    out.rowCount = 0 as usize
+    out.columnCount = 0 as usize
+    if p.operation < 1 || p.operation > 5 || p.count > 16 as usize { return -301 as isize }
+    if p.operation == 1 {
+        if p.count == 0 as usize { return -301 as isize }
+        return noeDualCreate(db, p)
+    }
+    let ti: isize = noeFindTable(db, p.table)
+    if ti < 0 as isize { return -302 as isize }
+    let t: *NoeTableData = &db.tables[ti as usize]
+    out.tableIndex = ti as usize
+    if t.fieldCount > 16 as usize || t.rowCount > 512 as usize { return -302 as isize }
+    let cols: [usize; 16]
+    let i: usize = 0 as usize
+    while i < p.count {
+        let col: isize = noeFindField(db, ti as usize, p.names[i])
+        if col < 0 as isize { return -302 as isize }
+        cols[i] = col as usize
+        if (p.operation == 2 || p.operation == 4) && p.values[i].kind != t.fields[cols[i]].kind { return -303 as isize }
+        i = i + 1 as usize
+    }
+    if p.operation == 2 {
+        let row: [NoeRowCell; 16]
+        i = 0 as usize
+        while i < t.fieldCount { row[i].isNull = true; i = i + 1 as usize }
+        i = 0 as usize
+        while i < p.count {
+            // Explicit values for auto keys cannot safely advance the legacy sequence.
+            if t.fields[cols[i]].auto { return -303 as isize }
+            row[cols[i]] = p.values[i].cell
+            if t.fields[cols[i]].kind == noeTypeBool() && (t.fields[cols[i]].unique || t.fields[cols[i]].isKey) { return -303 as isize }
+            i = i + 1 as usize
+        }
+        let status: isize = noeInsertRow(db, ti as usize, slice(row, t.fieldCount))
+        if status == 0 as isize { out.affected = 1 as usize }
+        return status
+    }
+    if (p.operation == 4 || p.operation == 5) && !p.hasWhere { return -301 as isize }
+    let pred: usize = 0 as usize
+    if p.hasWhere {
+        let resolved: isize = noeFindField(db, ti as usize, p.whereName)
+        if resolved < 0 as isize { return -302 as isize }
+        pred = resolved as usize
+        if p.whereValue.kind != t.fields[pred].kind { return -303 as isize }
+    }
+    let matches: usize = 0 as usize
+    let r: usize = 0 as usize
+    while r < t.rowCount {
+        if !p.hasWhere || noeDualEqual(t.fields[pred].kind, &t.cells[r * 16 as usize + pred], &p.whereValue.cell) {
+            out.rows[matches] = r
+            matches = matches + 1 as usize
+        }
+        r = r + 1 as usize
+    }
+    if p.operation == 3 {
+        if p.wildcard {
+            i = 0 as usize
+            while i < t.fieldCount { out.columns[i] = i; i = i + 1 as usize }
+            out.columnCount = t.fieldCount
+        } else {
+            i = 0 as usize
+            while i < p.count { out.columns[i] = cols[i]; i = i + 1 as usize }
+            out.columnCount = p.count
+        }
+        out.rowCount = matches
+        if p.limit < matches { out.rowCount = p.limit }
+        return 0 as isize
+    }
+    if p.operation == 4 {
+        if p.count != 1 as usize { return -301 as isize }
+        let col: usize = cols[0]
+        let f: *NoeFieldDef = &t.fields[col]
+        if f.isKey || f.auto { return -304 as isize }
+        if matches == 0 as usize { return 0 as isize }
+        let fk: isize = noeValidateForeignKey(db, ti as usize, col, &p.values[0].cell)
+        if fk < 0 as isize { return fk }
+        if f.unique {
+            if matches > 1 as usize { return -203 as isize }
+            r = 0 as usize
+            while r < t.rowCount {
+                if r != out.rows[0] && noeDualEqual(f.kind, &t.cells[r * 16 as usize + col], &p.values[0].cell) { return -203 as isize }
+                r = r + 1 as usize
+            }
+        }
+        i = 0 as usize
+        while i < matches {
+            t.cells[out.rows[i] * 16 as usize + col] = p.values[0].cell
+            i = i + 1 as usize
+        }
+    } else {
+        // Preflight every matched key before deleting any row.
+        i = 0 as usize
+        while i < t.fieldCount {
+            if t.fields[i].isKey {
+                if t.fields[i].kind != noeTypeInt() { return -304 as isize }
+                r = 0 as usize
+                while r < matches {
+                    let blocked: isize = noeCheckDeleteBlockedByReference(db, ti as usize, t.cells[out.rows[r] * 16 as usize + i].intVal)
+                    if blocked < 0 as isize { return blocked }
+                    r = r + 1 as usize
+                }
+            }
+            i = i + 1 as usize
+        }
+        i = matches
+        while i > 0 as usize {
+            i = i - 1 as usize
+            let deleted: isize = noeDeleteRow(db, ti as usize, out.rows[i])
+            if deleted < 0 as isize { return deleted }
+        }
+    }
+    out.affected = matches
+    return 0 as isize
+}
+export function noeDualExecute(db: *NoeDatabaseState, source: string, dialect: int, out: *NoeDualResult): isize {
+    let plan: NoeDualPlan
+    let parsed: isize = noeDualCompile(source, dialect, &plan)
+    if parsed < 0 as isize { return parsed }
+    return noeDualApply(db, &plan, out)
+}
