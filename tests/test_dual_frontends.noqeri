@@ -101,6 +101,14 @@ function main(): void {
     check(noeDualTranslate("SELECT active, COUNT(*) FROM users GROUP BY active", 1, 2) == "users get active, count(*) group active", "aggregate translation")
     check(noeDualTranslate("SELECT id FROM users WHERE id IN (SELECT owner FROM flags)", 1, 2) == "users get id where id in (flags get owner)", "subquery translation")
     check(noeDualTranslate("SELECT u.name, f.enabled FROM users AS u LEFT JOIN flags AS f ON u.id = f.owner", 1, 2) == "users get u.name, f.enabled as u left join flags as f on u.id == f.owner", "join translation")
+    check(noeDualExecute(&db, "SELECT active, COUNT(*) FROM users GROUP BY active HAVING COUNT(*) > 1", 1, &result) == 0 as isize && result.rowCount == 1 as usize && result.aggregateValues[0].intVal == 2 as i64, "HAVING keeps matching groups")
+    check(noeDualExecute(&db, "users get active, count(*) group active having count(*) > 2", 2, &result) == 0 as isize && result.rowCount == 0 as usize, "HAVING rejects group")
+    check(noeDualExecute(&db, "ALTER TABLE users ADD COLUMN score INTEGER NOT NULL DEFAULT 7", 1, &result) == 0 as isize, "required default backfill")
+    check(noeDualExecute(&db, "users get score where score == 7", 2, &result) == 0 as isize && result.rowCount == 2 as usize, "backfilled rows")
+    check(noeDualExecute(&db, "ALTER TABLE users ADD COLUMN duplicate_default INTEGER UNIQUE DEFAULT 1", 1, &result) < 0 as isize, "duplicate default preflight")
+    check(noeDualExecute(&db, "table defaults {id: int key auto, score: int required = 7}", 2, &result) == 0 as isize, "native scalar default")
+    check(noeDualExecute(&db, "INSERT INTO defaults (score) VALUES (NULL)", 1, &result) < 0 as isize, "explicit NULL does not trigger default")
+    check(noeDualTranslate("CREATE TABLE sample (id INTEGER PRIMARY KEY, score INTEGER DEFAULT 7)", 1, 2) == "table sample {id: int key, score: int = 7}", "default translation")
     print("Dual frontend in-memory cases passed")
 
     let path: string = "tmp_dual_frontends.noedb"
