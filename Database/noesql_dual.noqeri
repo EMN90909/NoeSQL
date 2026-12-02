@@ -15,6 +15,7 @@ record NoeDualCursor {
 }
 record NoeDualLiteral {
     kind: int
+    parameter: usize
     cell: NoeRowCell
 }
 record NoeDualField {
@@ -78,6 +79,15 @@ function noeDualNext(c: *NoeDualCursor): void {
         c.value = bytesToString(&c.bytes[start], c.offset - start)
         return
     }
+    if b == 36 as u8 {
+        c.offset = c.offset + 1 as usize
+        let startNumber: usize = c.offset
+        while c.offset < c.count && noeDualDigit(c.bytes[c.offset]) { c.offset = c.offset + 1 as usize }
+        if c.offset == startNumber || c.offset - startNumber > 2 as usize { c.kind = -1; return }
+        c.kind = 5
+        c.value = bytesToString(&c.bytes[startNumber], c.offset - startNumber)
+        return
+    }
     if noeDualDigit(b) || b == 45 as u8 {
         if b == 45 as u8 { c.offset = c.offset + 1 as usize }
         let digits: usize = c.offset
@@ -138,11 +148,17 @@ function noeDualName(c: *NoeDualCursor): string {
     return name
 }
 function noeDualReadLiteral(c: *NoeDualCursor, v: *NoeDualLiteral): bool {
+    v.parameter = 0 as usize
     v.cell.isNull = false
     v.cell.intVal = 0 as i64
     v.cell.boolVal = false
     v.cell.textVal = ""
-    if c.kind == 2 {
+    if c.kind == 5 {
+        let n: i64 = noeParseI64(c.value)
+        if n <= 0 as i64 || n > 16 as i64 { return false }
+        v.kind = 0
+        v.parameter = n as usize
+    } else if c.kind == 2 {
         v.kind = noeTypeInt()
         v.cell.intVal = noeParseI64(c.value)
     } else if c.kind == 3 {
@@ -368,6 +384,42 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     noeDualNext(&c)
     if !noeDualParse(&c, plan) { plan.operation = 0; return -301 as isize }
     return 0 as isize
+}
+// Resolve positional parameters without text interpolation. Unbound placeholders
+// remain kind=0 and are rejected by the executor. Bound plans are memory-only;
+// WAL serialization of parameters is deliberately not implemented here.
+function noeDualBindOne(v: *NoeDualLiteral, args: []NoeDualLiteral): bool {
+    if v.parameter == 0 as usize { return true }
+    if v.parameter > len(args) { return false }
+    let arg: *NoeDualLiteral = &args[v.parameter - 1 as usize]
+    if arg.parameter != 0 as usize || arg.cell.isNull || !noeValueTypeValid(arg.kind) { return false }
+    if arg.kind == noeTypeText() && textLength(arg.cell.textVal) > 512 as usize { return false }
+    v.kind = arg.kind
+    v.cell = arg.cell
+    v.parameter = 0 as usize
+    return true
+}
+export function noeDualCompileBound(source: string, dialect: int, args: []NoeDualLiteral, plan: *NoeDualPlan): isize {
+    if len(args) > 16 as usize { return -306 as isize }
+    let status: isize = noeDualCompile(source, dialect, plan)
+    if status < 0 as isize { return status }
+    if plan.operation == 2 || plan.operation == 4 {
+        let i: usize = 0 as usize
+        while i < plan.count {
+            if !noeDualBindOne(&plan.values[i], args) { plan.operation = 0; return -306 as isize }
+            i = i + 1 as usize
+        }
+    }
+    if plan.hasWhere && plan.predicate < 7 {
+        if !noeDualBindOne(&plan.whereValue, args) { plan.operation = 0; return -306 as isize }
+    }
+    return 0 as isize
+}
+export function noeDualExecuteBound(db: *NoeDatabaseState, source: string, dialect: int, args: []NoeDualLiteral, out: *NoeDualResult): isize {
+    let plan: NoeDualPlan
+    let status: isize = noeDualCompileBound(source, dialect, args, &plan)
+    if status < 0 as isize { return status }
+    return noeDualApply(db, &plan, out)
 }
 function noeDualEqual(kind: int, left: *NoeRowCell, right: *NoeRowCell): bool {
     if left.isNull || right.isNull { return false }
