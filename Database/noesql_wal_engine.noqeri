@@ -2001,6 +2001,8 @@ export function noeDualSessionExecute(engine: *NoeWalEngine, session: *NoeDualSe
     out.columnCount = 0 as usize
     out.affected = 0 as usize
     out.aggregate = 0
+    out.aggregateCount = 0 as usize
+    out.aggregateKind = 0
     let plan: NoeDualPlan
     let parsed: isize = noeDualCompile(source, dialect, &plan)
     if parsed != 0 as isize { return parsed }
