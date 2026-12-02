@@ -350,6 +350,7 @@ export function noeCheckDeleteBlockedByReference(db: *NoeDatabaseState, tableIdx
 // ----------------------------------------------------------------------------
 
 export function noeInsertRow(db: *NoeDatabaseState, tableIdx: usize, rowVals: []NoeRowCell): isize {
+    if db == null || tableIdx >= db.tableCount { return -1 as isize }
     let t: *NoeTableData = &db.tables[tableIdx]
     if t.rowCount >= 512 as usize {
         return -101 as isize // Table capacity reached
@@ -398,6 +399,9 @@ export function noeInsertRow(db: *NoeDatabaseState, tableIdx: usize, rowVals: []
                     if f.kind == noeTypeInt() && existing.intVal == destCell.intVal {
                         return -203 as isize // NOE203: duplicate unique value
                     }
+                    if f.kind == noeTypeBool() && existing.boolVal == destCell.boolVal {
+                        return -203 as isize
+                    }
                     if f.kind == noeTypeText() && existing.textVal == destCell.textVal {
                         return -203 as isize // NOE203: duplicate unique value
                     }
@@ -421,6 +425,7 @@ export function noeInsertRow(db: *NoeDatabaseState, tableIdx: usize, rowVals: []
 }
 
 export function noeDeleteRow(db: *NoeDatabaseState, tableIdx: usize, rowIdx: usize): isize {
+    if db == null || tableIdx >= db.tableCount { return -1 as isize }
     let t: *NoeTableData = &db.tables[tableIdx]
     if rowIdx >= t.rowCount {
         return -1 as isize
@@ -1148,6 +1153,7 @@ export function noeParseI64(str: string): i64 {
 }
 
 export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize {
+    if textLength(line) > 1024 as usize { return -115 as isize }
     let buf: [u8; 1024]
     let lineLen: usize = stringToBytes(line, &buf[0], 1024 as usize)
     if lineLen == 0 as usize { return 0 as isize }
@@ -1403,12 +1409,40 @@ export function noeSecuredSelectCell(db: *NoeDatabaseState, principal: *NoePrinc
     return &db.tables[tableIdx].cells[rowIdx * 16 as usize + colIdx]
 }
 
+// Preflight a single cell replacement before mutating any visible row.
+export function noeValidateCellUpdate(db: *NoeDatabaseState, tableIdx: usize, rowIdx: usize, colIdx: usize, val: *NoeRowCell): isize {
+    if db == null || val == null || tableIdx >= db.tableCount { return -1 as isize }
+    let t: *NoeTableData = &db.tables[tableIdx]
+    if rowIdx >= t.rowCount || colIdx >= t.fieldCount { return -1 as isize }
+    let f: *NoeFieldDef = &t.fields[colIdx]
+    if f.isKey || f.auto { return -304 as isize }
+    if f.required && val.isNull { return -202 as isize }
+    if !val.isNull && f.kind == noeTypeText() && textLength(val.textVal) > 512 as usize { return -303 as isize }
+    let fk: isize = noeValidateForeignKey(db, tableIdx, colIdx, val)
+    if fk < 0 as isize { return fk }
+    if f.unique && !val.isNull {
+        let r: usize = 0 as usize
+        while r < t.rowCount {
+            let existing: *NoeRowCell = &t.cells[r * 16 as usize + colIdx]
+            if r != rowIdx && !existing.isNull {
+                if f.kind == noeTypeInt() && existing.intVal == val.intVal { return -203 as isize }
+                if f.kind == noeTypeText() && existing.textVal == val.textVal { return -203 as isize }
+                if f.kind == noeTypeBool() && existing.boolVal == val.boolVal { return -203 as isize }
+            }
+            r = r + 1 as usize
+        }
+    }
+    return 0 as isize
+}
+
 export function noeSecuredUpdateCell(db: *NoeDatabaseState, principal: *NoePrincipal, scope: u64, tableIdx: usize, rowIdx: usize, colIdx: usize, val: NoeRowCell): isize {
     let authRes: isize = noeExecuteSecured(db, principal, 3, scope)
     if authRes < 0 as isize { return authRes }
     if tableIdx >= db.tableCount || rowIdx >= db.tables[tableIdx].rowCount || colIdx >= db.tables[tableIdx].fieldCount {
         return -1 as isize
     }
+    let checked: isize = noeValidateCellUpdate(db, tableIdx, rowIdx, colIdx, &val)
+    if checked < 0 as isize { return checked }
     db.tables[tableIdx].cells[rowIdx * 16 as usize + colIdx] = val
     return 0 as isize
 }
