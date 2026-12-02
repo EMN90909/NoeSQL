@@ -25,7 +25,7 @@ CMD="$1"
 shift
 
 case "$CMD" in
-    doctor|check|backup|restore|explain|query|sql|noe)
+    doctor|check|backup|restore|explain|query|sql|noe|format|translate)
         if [ "$CMD" = sql ] || [ "$CMD" = noe ]; then
             if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
                 echo "Usage: noesql $CMD <db_path> '<one statement>'" >&2
@@ -36,6 +36,20 @@ case "$CMD" in
                 echo 'Argument exceeds strict CLI limits' >&2
                 exit 1
             fi
+        fi
+        if [ "$CMD" = format ] || [ "$CMD" = translate ]; then
+            export LC_ALL=C
+            if [ "$CMD" = format ]; then
+                if [ "$#" -ne 2 ]; then echo "Usage: noesql format <sql|noe> '<statement>'" >&2; exit 1; fi
+            else
+                if [ "$#" -ne 3 ]; then echo "Usage: noesql translate <sql|noe> <sql|noe> '<statement>'" >&2; exit 1; fi
+            fi
+            case "$1" in sql|noe) ;; *) echo 'Invalid source dialect' >&2; exit 1;; esac
+            if [ "$CMD" = translate ]; then
+                case "$2" in sql|noe) ;; *) echo 'Invalid target dialect' >&2; exit 1;; esac
+            fi
+            stmt="${!#}"
+            if [ -z "$stmt" ] || [ "${#stmt}" -gt 1024 ]; then echo 'Invalid statement length' >&2; exit 1; fi
         fi
         for arg in "$@"; do
             if [[ "$arg" == *$'\n'* || "$arg" == *$'\r'* ]]; then
@@ -99,6 +113,8 @@ EOF
         echo "  noesql query <db_path> <statement>     Execute a statement or transaction"
         echo "  noesql sql <db_path> <statement>       Execute traditional SQL (experimental)"
         echo "  noesql noe <db_path> <statement>       Execute native DSL (experimental)"
+        echo "  noesql format <sql|noe> <statement>    Canonical query formatting"
+        echo "  noesql translate <from> <to> <statement> Translate supported query syntax"
         echo "  noesql help                            Show this help message"
         exit 0
         ;;
