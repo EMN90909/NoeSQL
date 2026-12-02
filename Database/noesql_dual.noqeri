@@ -131,7 +131,7 @@ function noeDualNext(c: *NoeDualCursor): void {
             let x: u8 = c.bytes[c.offset]
             c.offset = c.offset + 1 as usize
             if x == b {
-                if c.dialect == 1 && c.offset < c.count && c.bytes[c.offset] == b {
+                if c.offset < c.count && c.bytes[c.offset] == b {
                     c.offset = c.offset + 1 as usize
                 } else {
                     c.kind = 3
@@ -761,4 +761,143 @@ export function noeDualExecute(db: *NoeDatabaseState, source: string, dialect: i
     let parsed: isize = noeDualCompile(source, dialect, &plan)
     if parsed < 0 as isize { return parsed }
     return noeDualApply(db, &plan, out)
+}
+
+// Canonical serializer for the supported DML subset. All identifiers must
+// round-trip without folding. No user text is inserted as SQL syntax.
+function noeDualRenderName(name: string, dialect: int): string {
+    let buf: [u8; 63]
+    let n: usize = textLength(name)
+    if n == 0 as usize || n > 63 as usize { return "" }
+    if stringToBytes(name, &buf[0], 63 as usize) != n || !noeDualAlpha(buf[0]) { return "" }
+    let i: usize = 0 as usize
+    while i < n {
+        if !noeDualAlpha(buf[i]) && !noeDualDigit(buf[i]) { return "" }
+        if dialect == 1 && buf[i] >= 65 as u8 && buf[i] <= 90 as u8 { return "" }
+        i = i + 1 as usize
+    }
+    return name
+}
+function noeDualRenderLiteral(v: *NoeDualLiteral, dialect: int): string {
+    if v.parameter > 0 as usize { return "$" + noeIntToString(v.parameter as i64) }
+    if v.cell.isNull { return "null" }
+    if v.kind == noeTypeInt() {
+        if v.cell.intVal == (-9223372036854775807 as i64 - 1 as i64) { return "-9223372036854775808" }
+        return noeIntToString(v.cell.intVal)
+    }
+    if v.kind == noeTypeBool() {
+        if v.cell.boolVal { return "true" }
+        return "false"
+    }
+    if v.kind != noeTypeText() { return "" }
+    let quote: string = "'"
+    let qb: u8 = 39 as u8
+    if dialect == 2 { quote = "\""; qb = 34 as u8 }
+    let buf: [u8; 512]
+    let n: usize = textLength(v.cell.textVal)
+    if n > 512 as usize || stringToBytes(v.cell.textVal, &buf[0], 512 as usize) != n { return "" }
+    let result: string = quote
+    let start: usize = 0 as usize
+    let i: usize = 0 as usize
+    while i < n {
+        if buf[i] == 0 as u8 { return "" }
+        if buf[i] == qb {
+            if i > start { result = result + bytesToString(&buf[start], i - start) }
+            result = result + quote + quote
+            start = i + 1 as usize
+        }
+        i = i + 1 as usize
+    }
+    if start < n { result = result + bytesToString(&buf[start], n - start) }
+    return result + quote
+}
+function noeDualRenderWhere(p: *NoeDualPlan, dialect: int): string {
+    let name: string = noeDualRenderName(p.whereName, dialect)
+    if name == "" { return "" }
+    if p.predicate == 7 { return name + " is null" }
+    if p.predicate == 8 { return name + " is not null" }
+    let op: string = ""
+    if p.predicate == 1 {
+        op = "="
+        if dialect == 2 { op = "==" }
+    } else if p.predicate == 2 { op = "!=" }
+    else if p.predicate == 3 { op = "<" }
+    else if p.predicate == 4 { op = "<=" }
+    else if p.predicate == 5 { op = ">" }
+    else if p.predicate == 6 { op = ">=" }
+    if op == "" { return "" }
+    let v: string = noeDualRenderLiteral(&p.whereValue, dialect)
+    if v == "" { return "" }
+    return name + " " + op + " " + v
+}
+export function noeDualRender(p: *NoeDualPlan, dialect: int): string {
+    if p == null || (dialect != 1 && dialect != 2) || p.count > 16 as usize { return "" }
+    if p.operation < 2 || p.operation > 5 { return "" }
+    let tableName: string = noeDualRenderName(p.table, dialect)
+    if tableName == "" { return "" }
+    let names: string = ""
+    let vals: string = ""
+    let pairs: string = ""
+    let i: usize = 0 as usize
+    while i < p.count {
+        let name: string = noeDualRenderName(p.names[i], dialect)
+        if name == "" { return "" }
+        if i > 0 as usize { names = names + ", "; vals = vals + ", "; pairs = pairs + ", " }
+        names = names + name
+        if p.operation == 2 || p.operation == 4 {
+            let v: string = noeDualRenderLiteral(&p.values[i], dialect)
+            if v == "" { return "" }
+            vals = vals + v
+            if p.operation == 2 { pairs = pairs + name + ": " + v }
+            else { pairs = pairs + name + " = " + v }
+        }
+        i = i + 1 as usize
+    }
+    let whereText: string = ""
+    if p.hasWhere {
+        whereText = noeDualRenderWhere(p, dialect)
+        if whereText == "" { return "" }
+    }
+    let result: string = ""
+    if p.operation == 2 {
+        if p.count == 0 as usize { return "" }
+        if dialect == 1 { result = "insert into " + tableName + " (" + names + ") values (" + vals + ")" }
+        else { result = tableName + " add {" + pairs + "}" }
+    } else if p.operation == 3 {
+        if p.wildcard { names = "*" }
+        if names == "" { return "" }
+        if dialect == 1 { result = "select " + names + " from " + tableName }
+        else { result = tableName + " get " + names }
+        if p.hasWhere { result = result + " where " + whereText }
+        if p.sortName != "" {
+            let order: string = noeDualRenderName(p.sortName, dialect)
+            if order == "" { return "" }
+            if dialect == 1 { result = result + " order by " + order }
+            else { result = result + " sort " + order }
+            if p.descending { result = result + " desc" }
+        }
+        if p.limit < 512 as usize {
+            if dialect == 1 { result = result + " limit " }
+            else { result = result + " take " }
+            result = result + noeIntToString(p.limit as i64)
+        }
+    } else if p.operation == 4 {
+        if p.count != 1 as usize || !p.hasWhere { return "" }
+        if dialect == 1 { result = "update " + tableName + " set " + pairs + " where " + whereText }
+        else { result = tableName + " where " + whereText + " set " + pairs }
+    } else {
+        if !p.hasWhere { return "" }
+        if dialect == 1 { result = "delete from " + tableName + " where " + whereText }
+        else { result = tableName + " where " + whereText + " delete" }
+    }
+    if textLength(result) > 1024 as usize { return "" }
+    // Reject any representation that the destination frontend cannot parse.
+    let verify: NoeDualPlan
+    if noeDualCompile(result, dialect, &verify) != 0 as isize { return "" }
+    return result
+}
+export function noeDualTranslate(source: string, fromDialect: int, toDialect: int): string {
+    let plan: NoeDualPlan
+    if noeDualCompile(source, fromDialect, &plan) != 0 as isize { return "" }
+    return noeDualRender(&plan, toDialect)
 }
