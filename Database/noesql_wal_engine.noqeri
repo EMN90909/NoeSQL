@@ -103,6 +103,7 @@ function noeWalApplyStatement(engine: *NoeWalEngine, statement: string): isize {
     if status < 0 as isize { return status }
     // Reads must never be persisted as mutation images.
     if plan.operation == 3 { return -305 as isize }
+    if (plan.operation == 11 || plan.operation == 12) && engine.db.snapshotFormat < 6 { return -307 as isize }
     let result: NoeDualResult
     return noeDualApply(&engine.db, &plan, &result)
 }
@@ -1426,7 +1427,7 @@ export function noeWalEngineEnableDual(engine: *NoeWalEngine): isize {
     let locked: isize = file_lock(engine.lockFd, true)
     if locked < 0 as isize { return locked }
     let status: isize = noeWalEngineRefresh(engine)
-    if status == 0 as isize && !engine.db.dualFormat {
+    if status == 0 as isize && (!engine.db.dualFormat || engine.db.snapshotFormat < 6) {
         engine.db.dualFormat = true
         engine.db.lastTxId = engine.lastTxId
         status = noeDbSaveV3(&engine.db, engine.dbPath)
@@ -1728,7 +1729,7 @@ export function noeWalEngineCheckpointLocked(engine: *NoeWalEngine, keepLocked: 
         return -19 as isize // Snapshot integrity verification failed: WAL MUST NOT BE RETIRED!
     }
     // Strict state invariant check: generation, watermark and row counts must match expected in-memory state
-    if verifyDb.generation != engine.db.generation || verifyDb.lastTxId != engine.db.lastTxId || verifyDb.tableCount != engine.db.tableCount {
+    if verifyDb.generation != engine.db.generation || verifyDb.lastTxId != engine.db.lastTxId || verifyDb.tableCount != engine.db.tableCount || verifyDb.viewCount != engine.db.viewCount || verifyDb.snapshotFormat != engine.db.snapshotFormat {
         file_unlock(engine.lockFd)
         return -19 as isize
     }
@@ -1741,6 +1742,11 @@ export function noeWalEngineCheckpointLocked(engine: *NoeWalEngine, keepLocked: 
         vT = vT + 1 as usize
     }
 
+    let vView: usize = 0 as usize
+    while vView < engine.db.viewCount {
+        if verifyDb.views[vView].name != engine.db.views[vView].name || verifyDb.views[vView].baseTable != engine.db.views[vView].baseTable || verifyDb.views[vView].definition != engine.db.views[vView].definition { file_unlock(engine.lockFd); return -19 as isize }
+        vView = vView + 1 as usize
+    }
     // Fault-Injection Hook: signal external test harness after snapshot publication, before WAL truncation
     if fs_exists(engine.dbPath + "/.noesql_testing_faults_enabled") && fs_exists(engine.dbPath + "/FAULT_CHECKPOINT_KILL.flag") {
         let sigFd: isize = file_open_create(engine.dbPath + "/SNAPSHOT_PUBLISHED.marker")
