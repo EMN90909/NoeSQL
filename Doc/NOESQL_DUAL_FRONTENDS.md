@@ -94,7 +94,7 @@ are supported; arbitrary subqueries remain outstanding. UPDATE supports
 multiple distinct field assignments with statement-level constraint preflight.
 
 General migrations, quoted identifiers, comments, complex expressions, recursive and general CTEs,
-persistent views, general window functions, stored procedures, LSP and PostgreSQL
+materialized and general views, general window functions, stored procedures, LSP and PostgreSQL
 wire protocol remain outstanding. Full-table mutations and explicit auto-key
 or key mutation remain rejected. Existing engine capacities
 (16 tables, 16 columns, 512 rows per table) still apply.
@@ -116,10 +116,8 @@ replay. SELECT is not logged as a mutation; a locked refresh returns row and
 column indices into the engine's local snapshot, valid until the next engine
 operation. The caller must consume results before reusing the engine.
 
-A source-level compatibility fence now publishes NQDB0004 snapshots before
-tagged WAL writes, using noeWalEngineEnableDual under the writer lock. New
-readers accept both NQDB0003 and NQDB0004; old readers' magic checks reject
-NQDB0004. The CLI upgrades on the first strict mutation; the API requires
+A source-level compatibility fence now publishes NQDB0006 snapshots before
+tagged WAL writes, using noeWalEngineEnableDual under the writer lock. New readers accept NQDB0003 through NQDB0006 (subject to the legacy text-default restriction below); previous binaries reject newer magic versions. The CLI upgrades on the first strict mutation; the API requires
 explicit enablement before a tagged mutation. The upgrade is irreversible
 for older binaries. Stop legacy direct-snapshot writers, back up before
 upgrading, and use disposable databases while qualification is pending.
@@ -182,3 +180,13 @@ The canonical renderer is exposed as `./bin/noesql format sql 'SELECT id FROM us
 ### Local results
 
 Bash syntax passed, and all 11 mock-transport tests passed locally in 3.829 seconds. Git blob hashes were verified: runner `6815ed9726b960392decd5efbc8e5c5e05ede72b`, tests `089f6ac67f487f2c5fe0d330c4641c6850e8f640`. No GitHub Actions tests were invoked. Native compiler absent, DNS unavailable. Native CTE/window/grouping/translation regression cases were added but not executed. PR #30 remains unqualified for merging under the local-test-before-merge requirement.
+
+## Persistent filtered views and snapshot revision 6
+
+`CREATE VIEW names AS SELECT name, id FROM users WHERE active = true` and `view names as (users get name, id where active == true)` create a durable read-only view over one base table. `DROP VIEW names` / `names drop view` remove it. View and table names share a namespace; DROP TABLE RESTRICT rejects a base table referenced by a view. View reads use the same bounded CTE path with projection isolation and the base snapshot's current rows. Definitions are capped at 512 encoded bytes, with up to 16 views. No view-to-view dependencies, joins inside/over views, materialization, recursive views, or view mutation is implemented. View definitions are canonical native statements persisted in snapshots and replayed via tagged WAL DDL. Snapshot checkpoint verification checks the catalog definitions.
+
+The new dual snapshot writer publishes NQDB0006. NQDB0005 introduced field defaultText serialization; NQDB0006 additionally stores a bounded view catalog and uses the former reserved header word for its count. Older 3/4 snapshots with text defaults are rejected because they did not serialize those values and cannot recover them without external evidence. Old 3/4/5 files without that ambiguity remain readable, and an explicit writer-lock upgrade precedes new view WAL operations. Old binaries must not operate on the upgraded database. Snapshot strings reject truncation and reads reject short payloads or unexpected trailing payload bytes. Mixed legacy direct-snapshot writers remain unsupported; stop them before upgrading. Cross-version and crash qualification remains pending.
+
+### Local validation for this follow-up
+
+Bash syntax passed. The 11 SDK-independent CLI tests were run in the local container in 3.774 seconds; the runner and test blobs matched `6815ed9726b960392decd5efbc8e5c5e05ede72b` and `089f6ac67f487f2c5fe0d330c4641c6850e8f640`. `command -v noqeri` returned no path and `git ls-remote https://github.com/EMN90909/Noqeri.git HEAD` failed with DNS resolution error. No GitHub Actions tests were invoked. Native view/format migration/default persistence regression source has been added, but native execution has not occurred. Do not merge under the requested native-local-test gate or publish as production-ready until qualification succeeds.
