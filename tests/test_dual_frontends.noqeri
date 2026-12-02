@@ -61,6 +61,14 @@ function main(): void {
     check(noeDualExecute(&db, "members drop", 2, &result) == 0 as isize, "native drop table")
     check(noeDualExecute(&db, "DROP TABLE teams", 1, &result) == 0 as isize, "SQL drop table")
     check(noeFindTable(&db, "teams") < 0 as isize, "catalog updated")
+    let plan: NoeDualPlan
+    check(noeDualCompile("SELECT * FROM users WHERE id = 9223372036854775807", 1, &plan) == 0 as isize, "maximum signed integer")
+    check(noeDualCompile("SELECT * FROM users WHERE id = -9223372036854775808", 1, &plan) == 0 as isize, "minimum signed integer")
+    check(noeDualCompile("SELECT * FROM users WHERE id = 9223372036854775808", 1, &plan) < 0 as isize, "positive overflow")
+    check(noeDualCompile("SELECT * FROM users WHERE id = -9223372036854775809", 1, &plan) < 0 as isize, "negative overflow")
+    check(noeDualExecute(&db, "table flags {id: int key, enabled: bool unique, owner: ref users}", 2, &result) == 0 as isize, "native foreign key schema")
+    check(noeDualExecute(&db, "flags add {id: 1, enabled: true, owner: 1}", 2, &result) == 0 as isize, "boolean unique insert")
+    check(noeDualExecute(&db, "flags add {id: 2, enabled: true, owner: 1}", 2, &result) < 0 as isize, "boolean duplicate blocked")
     print("Dual frontend in-memory cases passed")
 
     let path: string = "tmp_dual_frontends.noedb"
