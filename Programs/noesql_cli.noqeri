@@ -667,7 +667,10 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
                     source = &engine.db.tables[result.joinTableIndex]
                     row = result.joinRows[r]
                 }
-                let cell: *NoeRowCell = &source.cells[row * 16 as usize + col]
+                let missing: NoeRowCell
+                missing.isNull = true
+                let cell: *NoeRowCell = &missing
+                if row < source.rowCount { cell = &source.cells[row * 16 as usize + col] }
                 let value: string = "NULL"
                 if !cell.isNull {
                     if source.fields[col].kind == noeTypeInt() { value = noeIntToString(cell.intVal) }
