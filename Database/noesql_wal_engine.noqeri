@@ -1977,3 +1977,69 @@ export function noeWalEngineExecuteBound(engine: *NoeWalEngine, tx: *NoeWalTx, s
     if dialect == 1 { return noeWalEngineExecute(engine, tx, "SQL1:" + encoded) }
     return noeWalEngineExecute(engine, tx, "NOE1:" + encoded)
 }
+
+// Trusted local session; one session per open engine, no concurrent calls.
+// The session owns the writer lock between BEGIN and COMMIT/ROLLBACK.
+record NoeDualSession {
+    tx: NoeWalTx
+    active: bool
+}
+export function noeDualSessionInit(session: *NoeDualSession): void {
+    if session == null { return }
+    session.active = false
+    session.tx.inProgress = false
+}
+export function noeDualSessionClose(engine: *NoeWalEngine, session: *NoeDualSession): isize {
+    if engine == null || session == null { return -1 as isize }
+    if !session.active { return 0 as isize }
+    session.active = false
+    return noeWalEngineRollback(engine, &session.tx)
+}
+export function noeDualSessionExecute(engine: *NoeWalEngine, session: *NoeDualSession, source: string, dialect: int, out: *NoeDualResult): isize {
+    if engine == null || session == null || out == null || !engine.walOpen { return -1 as isize }
+    out.rowCount = 0 as usize
+    out.columnCount = 0 as usize
+    out.affected = 0 as usize
+    out.aggregate = 0
+    let plan: NoeDualPlan
+    let parsed: isize = noeDualCompile(source, dialect, &plan)
+    if parsed != 0 as isize { return parsed }
+    if plan.operation == 8 {
+        if session.active { return -310 as isize }
+        let enabled: isize = noeWalEngineEnableDual(engine)
+        if enabled != 0 as isize { return enabled }
+        let begun: isize = noeWalEngineBegin(engine, &session.tx)
+        if begun == 0 as isize { session.active = true }
+        return begun
+    }
+    if plan.operation == 9 || plan.operation == 10 {
+        if !session.active { return -310 as isize }
+        session.active = false
+        if plan.operation == 9 { return noeWalEngineCommit(engine, &session.tx) }
+        return noeWalEngineRollback(engine, &session.tx)
+    }
+    if plan.operation == 3 {
+        if session.active { return noeDualApply(&engine.db, &plan, out) }
+        return noeWalEngineReadDual(engine, source, dialect, out)
+    }
+    let implicit: bool = !session.active
+    if implicit {
+        let enabled: isize = noeWalEngineEnableDual(engine)
+        if enabled != 0 as isize { return enabled }
+        let begun: isize = noeWalEngineBegin(engine, &session.tx)
+        if begun != 0 as isize { return begun }
+        session.active = true
+    }
+    let tag: string = "SQL1:"
+    if dialect == 2 { tag = "NOE1:" }
+    let executed: isize = noeWalEngineExecute(engine, &session.tx, tag + source)
+    if executed != 0 as isize {
+        session.active = false
+        return executed
+    }
+    if implicit {
+        session.active = false
+        return noeWalEngineCommit(engine, &session.tx)
+    }
+    return 0 as isize
+}
