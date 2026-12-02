@@ -126,3 +126,8 @@ python3 Benchmarks/bench_stress.py
 ```sh
 ./bin/noesql
 ```
+
+
+## Experimental dual query frontends
+
+A development milestone introduces traditional SQL and a strict native NoeSQL DSL subset through one shared persistent-engine plan. See [dual frontend status, examples and release gates](Doc/NOESQL_DUAL_FRONTENDS.md). This is not a PostgreSQL compatibility claim or production-qualified feature; tagged WAL images require a compatibility fence before release. Legacy `query` remains available.
