@@ -1,6 +1,7 @@
 module noqeri.database.noesql.wal_engine
 
 import "noesql_engine.noqeri"
+import "noesql_dual.noqeri"
 import "noesql_wal.noqeri"
 import "noesql_btree.noqeri"
 import "../../Noqeri/Lib/std/file.noqeri"
@@ -77,6 +78,48 @@ function noeWalRebuildIndex(engine: *NoeWalEngine): void {
     }
 }
 
+
+// Versioned strict statement tags. Legacy WAL records remain on the old
+// parser path. A new WAL must not be opened by an older engine.
+function noeWalDualDialect(statement: string): int {
+    if textLength(statement) < 5 as usize { return 0 }
+    let tag: [u8; 5]
+    stringToBytes(statement, &tag[0], 5 as usize)
+    if tag[3] != 49 as u8 || tag[4] != 58 as u8 { return 0 }
+    if tag[0] == 83 as u8 && tag[1] == 81 as u8 && tag[2] == 76 as u8 { return 1 }
+    if tag[0] == 78 as u8 && tag[1] == 79 as u8 && tag[2] == 69 as u8 { return 2 }
+    return 0
+}
+function noeWalApplyStatement(engine: *NoeWalEngine, statement: string): isize {
+    let dialect: int = noeWalDualDialect(statement)
+    if dialect == 0 { return noeExecuteStatement(&engine.db, statement) }
+    let buf: [u8; 1029]
+    let n: usize = textLength(statement)
+    if n <= 5 as usize || n > 1029 as usize { return -300 as isize }
+    if stringToBytes(statement, &buf[0], 1029 as usize) != n { return -300 as isize }
+    let plan: NoeDualPlan
+    let status: isize = noeDualCompile(bytesToString(&buf[5], n - 5 as usize), dialect, &plan)
+    if status < 0 as isize { return status }
+    // Reads must never be persisted as mutation images.
+    if plan.operation == 3 { return -305 as isize }
+    let result: NoeDualResult
+    return noeDualApply(&engine.db, &plan, &result)
+}
+// A locked, refreshed read returns a result referencing the engine's local
+// snapshot. Consume it before another operation on the same engine instance.
+export function noeWalEngineReadDual(engine: *NoeWalEngine, source: string, dialect: int, out: *NoeDualResult): isize {
+    if engine == null || !engine.walOpen || out == null { return -300 as isize }
+    let plan: NoeDualPlan
+    let parsed: isize = noeDualCompile(source, dialect, &plan)
+    if parsed < 0 as isize { return parsed }
+    if plan.operation != 3 { return -305 as isize }
+    let locked: isize = file_lock(engine.lockFd, true)
+    if locked < 0 as isize { return locked }
+    let status: isize = noeWalEngineRefresh(engine)
+    if status == 0 as isize { status = noeDualApply(&engine.db, &plan, out) }
+    file_unlock(engine.lockFd)
+    return status
+}
 
 function noeWalGetParentDir(path: string): string {
     let buf: [u8; 1024]
@@ -240,8 +283,10 @@ export function noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize
                         let rStmt: isize = file_read_exact(walFd, slice(&stmtBuf[0], imgLen))
                         if rStmt < 0 as isize { return -110 as isize }
                         let stmt: string = bytesToString(&stmtBuf[0], imgLen)
-                        noeExecuteStatement(&engine.db, stmt)
-                        if engine.db.tableCount > 0 as usize {
+                        let applied: isize = noeWalApplyStatement(engine, stmt)
+                        if applied < 0 as isize { return applied }
+                        if noeWalDualDialect(stmt) != 0 { noeWalRebuildIndex(engine) }
+                        else if engine.db.tableCount > 0 as usize {
                             let t: *NoeTableData = &engine.db.tables[0]
                             if t.rowCount > 0 as usize {
                                 let lastRow: usize = t.rowCount - 1 as usize
@@ -1441,14 +1486,15 @@ export function noeWalEngineExecute(engine: *NoeWalEngine, tx: *NoeWalTx, statem
     }
 
     // 2. Execute statement in active memory
-    let status: isize = noeExecuteStatement(&engine.db, statement)
+    let status: isize = noeWalApplyStatement(engine, statement)
     if status < 0 as isize {
         noeWalEngineRollback(engine, tx)
         return status
     }
 
-    // 3. Update B-Tree index if table 0 row inserted
-    if engine.db.tableCount > 0 as usize {
+    // 3. Rebuild after strict mutations (deletion shifts row offsets).
+    if noeWalDualDialect(statement) != 0 { noeWalRebuildIndex(engine) }
+    else if engine.db.tableCount > 0 as usize {
         let t: *NoeTableData = &engine.db.tables[0]
         if t.rowCount > 0 as usize {
             let lastRow: usize = t.rowCount - 1 as usize
