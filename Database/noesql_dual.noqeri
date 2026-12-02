@@ -189,6 +189,9 @@ function noeDualReadLiteral(c: *NoeDualCursor, v: *NoeDualLiteral): bool {
     } else if c.kind == 3 {
         v.kind = noeTypeText()
         v.cell.textVal = c.value
+    } else if noeDualIs(c, "null") {
+        v.kind = 0
+        v.cell.isNull = true
     } else if noeDualIs(c, "true") || noeDualIs(c, "false") {
         v.kind = noeTypeBool()
         v.cell.boolVal = c.value == "true"
@@ -433,7 +436,7 @@ function noeDualBindOne(v: *NoeDualLiteral, args: []NoeDualLiteral): bool {
     if v.parameter == 0 as usize { return true }
     if v.parameter > len(args) { return false }
     let arg: *NoeDualLiteral = &args[v.parameter - 1 as usize]
-    if arg.parameter != 0 as usize || arg.cell.isNull || !noeValueTypeValid(arg.kind) { return false }
+    if arg.parameter != 0 as usize || (!arg.cell.isNull && !noeValueTypeValid(arg.kind)) { return false }
     if arg.kind == noeTypeText() && textLength(arg.cell.textVal) > 512 as usize { return false }
     v.kind = arg.kind
     v.cell = arg.cell
@@ -631,21 +634,26 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
         let col: isize = noeFindField(db, ti as usize, p.names[i])
         if col < 0 as isize { return -302 as isize }
         cols[i] = col as usize
-        if (p.operation == 2 || p.operation == 4) && p.values[i].kind != t.fields[cols[i]].kind { return -303 as isize }
+        if p.operation == 2 || p.operation == 4 {
+            if p.values[i].parameter != 0 as usize { return -306 as isize }
+            if !p.values[i].cell.isNull && p.values[i].kind != t.fields[cols[i]].kind { return -303 as isize }
+        }
         i = i + 1 as usize
     }
     if p.operation == 2 {
         let row: [NoeRowCell; 16]
+        let present: [bool; 16]
         i = 0 as usize
-        while i < t.fieldCount { row[i].isNull = true; i = i + 1 as usize }
+        while i < t.fieldCount { row[i].isNull = true; present[i] = false; i = i + 1 as usize }
         i = 0 as usize
         while i < p.count {
             // Explicit values for auto keys cannot safely advance the legacy sequence.
             if t.fields[cols[i]].auto { return -303 as isize }
             row[cols[i]] = p.values[i].cell
+            present[cols[i]] = true
             i = i + 1 as usize
         }
-        let status: isize = noeInsertRow(db, ti as usize, slice(row, t.fieldCount))
+        let status: isize = noeInsertRowProvided(db, ti as usize, slice(row, t.fieldCount), slice(present))
         if status == 0 as isize { out.affected = 1 as usize }
         return status
     }
@@ -655,7 +663,10 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
         let resolved: isize = noeFindField(db, ti as usize, p.whereName)
         if resolved < 0 as isize { return -302 as isize }
         pred = resolved as usize
-        if p.predicate < 7 && p.whereValue.kind != t.fields[pred].kind { return -303 as isize }
+        if p.predicate < 7 {
+            if p.whereValue.parameter != 0 as usize { return -306 as isize }
+            if !p.whereValue.cell.isNull && p.whereValue.kind != t.fields[pred].kind { return -303 as isize }
+        }
     }
     let matches: usize = 0 as usize
     let r: usize = 0 as usize
@@ -703,10 +714,11 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
         let col: usize = cols[0]
         let f: *NoeFieldDef = &t.fields[col]
         if f.isKey || f.auto { return -304 as isize }
+        if f.required && p.values[0].cell.isNull { return -202 as isize }
         if matches == 0 as usize { return 0 as isize }
         let fk: isize = noeValidateForeignKey(db, ti as usize, col, &p.values[0].cell)
         if fk < 0 as isize { return fk }
-        if f.unique {
+        if f.unique && !p.values[0].cell.isNull {
             if matches > 1 as usize { return -203 as isize }
             r = 0 as usize
             while r < t.rowCount {
