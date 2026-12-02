@@ -352,8 +352,19 @@ export function noeCheckDeleteBlockedByReference(db: *NoeDatabaseState, tableIdx
 // ----------------------------------------------------------------------------
 
 export function noeInsertRow(db: *NoeDatabaseState, tableIdx: usize, rowVals: []NoeRowCell): isize {
+    let present: [bool; 16]
+    let i: usize = 0 as usize
+    while i < 16 as usize {
+        present[i] = i < len(rowVals) && !rowVals[i].isNull
+        i = i + 1 as usize
+    }
+    return noeInsertRowProvided(db, tableIdx, rowVals, slice(present))
+}
+// Explicit NULL is different from a missing value (which may use a default).
+export function noeInsertRowProvided(db: *NoeDatabaseState, tableIdx: usize, rowVals: []NoeRowCell, present: []bool): isize {
     if db == null || tableIdx >= db.tableCount { return -1 as isize }
     let t: *NoeTableData = &db.tables[tableIdx]
+    if t.fieldCount > len(present) { return -1 as isize }
     if t.rowCount >= 512 as usize {
         return -101 as isize // Table capacity reached
     }
@@ -367,13 +378,14 @@ export function noeInsertRow(db: *NoeDatabaseState, tableIdx: usize, rowVals: []
         let f: *NoeFieldDef = &t.fields[col]
         let destCell: *NoeRowCell = &t.cells[rIdx * 16 as usize + col]
 
-        if col < len(rowVals) && !rowVals[col].isNull {
+        if col < len(rowVals) && present[col] {
             destCell[0] = rowVals[col]
         } else if f.auto {
             destCell.isNull = false
             destCell.intVal = nextSeq
             destCell.textVal = ""
             destCell.boolVal = false
+            if nextSeq == 9223372036854775807 as i64 { return -209 as isize }
             nextSeq = nextSeq + 1 as i64
         } else if f.hasDefault {
             destCell.isNull = false
