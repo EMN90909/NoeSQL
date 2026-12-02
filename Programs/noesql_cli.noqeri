@@ -602,6 +602,14 @@ export function noeCliQuery(dbPath: string, stmt: string): isize {
         return oRes
     }
 
+    if noeWalDualDialect(stmt) != 0 {
+        let enabled: isize = noeWalEngineEnableDual(&engine)
+        if enabled != 0 as isize {
+            print("ERROR:dual_format_upgrade_failed:" + noeIntToString(enabled as i64))
+            noeWalEngineClose(&engine)
+            return enabled
+        }
+    }
     let res: string = noeDaemonHandleRequest(&engine, stmt)
     print(res)
 
