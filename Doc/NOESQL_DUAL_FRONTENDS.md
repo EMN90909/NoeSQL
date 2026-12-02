@@ -46,19 +46,37 @@ and one statement only; result display is human-readable, not a stable wire form
 | Update | UPDATE name SET field = literal WHERE field = literal | name where field == literal set field = literal |
 | Delete | DELETE FROM name WHERE field = literal | name where field == literal delete |
 
-Types: integer subset (at most 18 decimal digits), text, boolean. SQL
-inline NOT NULL, UNIQUE (integer/text), integer PRIMARY KEY, SERIAL PRIMARY KEY,
-and integer REFERENCES to an existing table's primary key are supported in
-source. Native required/unique/key/auto modifiers are supported; native
-foreign-key declaration syntax is not added yet. No explicit NULL literal,
-defaults, quoted identifiers, comments, expression evaluation, multiple
-assignments, joins, sorting, aggregates, CTEs, ALTER/DROP, transaction
-statements, parameter binding, translator, formatter, LSP or PostgreSQL wire
-protocol. Unsupported syntax is rejected rather than silently ignored by the
-new parser. Existing legacy parser behavior and audit issues are not globally
-fixed. Existing engine capacities (16 tables, 16 columns/table, 512 rows/table)
-still apply. Full-table mutations, explicit inserts into auto keys, key updates,
-and unsupported boolean uniqueness are rejected by the strict path.
+Types: signed 64-bit integer (checked decimal parsing), text and boolean.
+Inline NOT NULL, UNIQUE (including boolean), integer PRIMARY KEY, SERIAL
+PRIMARY KEY, and integer REFERENCES to an existing primary key are implemented
+in source. Native `ref table_name` declarations resolve the single integer key.
+Single-column ORDER BY / sort, = / ==, !=, SQL <>, <, <=, >, >= and
+IS [NOT] NULL predicates are implemented. Text ordering is bytewise, not
+locale-sensitive. NULL sorts last ascending and first descending. Only one
+predicate and one order column are supported.
+
+ALTER TABLE name ADD COLUMN field type and native name alter add field: type
+append a restricted non-key field; populated tables accept nullable additions
+only. DROP TABLE name / name drop use RESTRICT and reject dependent schemas.
+No cascade, rename, column removal, general migration or default expressions.
+
+Positional $1 through $16 placeholders can be bound using noeDualCompileBound
+and noeDualExecuteBound with typed NoeDualLiteral arguments. The bound plan
+is in-memory only: durable parameter serialization, CLI bindings and driver
+integration remain unimplemented. Do not interpolate untrusted parameters.
+Explicit NULL values, defaults, quoted identifiers, comments, expressions,
+multiple assignments, JOIN, aggregates, CTEs, views, transaction SQL
+statements, translator, formatter, LSP and wire protocol remain outstanding.
+Full-table mutations and explicit auto-key or key mutation remain rejected.
+The existing 16-table, 16-column, 512-row-per-table caps still apply.
+
+Legacy improvements: parser size and WAL limits now align, direct insert and
+delete check table bounds, boolean uniqueness is checked on insert, secured
+cell updates validate constraints, and legacy filtered updates preflight
+all matched rows before mutation. This is not a complete remediation of the
+historical audit, particularly parser strictness, authorization, crash
+recovery, downgrade compatibility and persistent index correctness.
+
 
 ## Durability and compatibility
 
@@ -84,7 +102,7 @@ make test NOQERI=/path/to/noqeri
 /path/to/noqeri run tests/test_dual_frontends.noqeri
 ```
 
-Regression tests exercise SQL/native interoperability, exact literals, rejected
+Regression tests exercise sorting, checked integer boundaries, schema changes, typed bindings, SQL/native interoperability, exact literals, rejected
 stacked queries, unknown syntax, typed predicates, unique and FK preflight,
 mixed-language transaction commit, reopen/replay and rollback. They are included
 in the existing Makefile CI target. Test source is committed; execution results
@@ -98,11 +116,15 @@ NoeSQL audit remains applicable until individually remediated and qualified.
 2. Enforce durable compatibility fence, crash injection, replay validation,
    index correctness and legacy/strict parity; fix the outstanding P0 engine issues.
 3. Add typed parameter binding and a single trusted catalog-bound IR;
-   support full i64, NULL semantics, constraints, schema migrations and session
+   qualify full i64, expand NULL semantics, constraints, schema migrations and session
    transaction statements; secure all execution entrypoints.
-4. Implement ORDER BY, JOIN, GROUP BY, aggregates, subqueries, CTEs, views
+4. Qualify ORDER BY; implement JOIN, GROUP BY, aggregates, subqueries, CTEs, views
    and cost-based plans; compare supported SQL semantics with PostgreSQL.
 5. Add translation from the typed plan, formal grammar, formatter and LSP;
    integrate Noebase only after a stable driver API exists.
 6. Implement protocol, ORM and transaction compatibility independently;
    do not advertise PostgreSQL compatibility before conformance testing.
+
+## Follow-up validation record
+
+The repaired CLI shell blob `0786bbd02653dfd126f0c0c66b005a936be0fba3` passed `bash -n` and eight isolated transport cases using a mock SDK (SQL/DSL dispatch, arity, multiline, ASCII and UTF-8 byte limits, failure status and help). These checks do not execute query semantics. Native regression and CI results remain pending. The branch must not be merged as production-qualified until the compiler and downgrade/replay gates pass.
