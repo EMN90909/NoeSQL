@@ -1,0 +1,63 @@
+# NoeSQL v0.9.6 strict dual frontend grammar (development)
+
+This grammar describes the bounded source implementation in Database/noesql_dual.noqeri, not a PostgreSQL conformance claim. Native compilation and semantic regression qualification remain pending. The legacy parser is separate.
+
+## Shared lexical rules
+
+Identifiers are ASCII letters or underscores followed by ASCII letters, digits or underscores (up to 63 bytes). SQL unquoted identifiers are folded to lowercase; native names are case-sensitive. A qualified name contains one dot. SQL strings use single quotes and doubled single quotes; native strings use double quotes and doubled double quotes. Signed 64-bit decimal literals, boolean values, NULL and positional parameters $1 through $16 are supported. A statement may have one trailing semicolon. No stacked statements. The implementation is bounded to 1024 source bytes, 512 decoded text bytes, 16 tables, 16 fields, 512 base rows and 512 joined result rows.
+
+## SQL grammar (EBNF)
+
+```ebnf
+statement = (create | alter | drop | insert | select | update | delete | control), [";"];
+create = "create", "table", name, "(", field, {",", field}, ")";
+alter = "alter", "table", name, "add", ["column"], field;
+drop = "drop", "table", name;
+field = name, ("int" | "integer" | "bigint" | "serial" | "text" | "bool" | "boolean"), {modifier};
+modifier = "primary", "key" | "not", "null" | "unique" | "default", scalar | "references", name, "(", name, ")";
+insert = "insert", "into", name, "(", names, ")", "values", "(", literal, {",", literal}, ")";
+select = "select", projection, "from", name, ["as", name], [join], ["where", predicate], ["group", "by", names], ["having", aggregate, comparison, literal], ["order", "by", qualified, ["asc" | "desc"]], ["limit", integer];
+join = ["inner" | ("left" | "right" | "full"), ["outer"]], "join", name, ["as", name], "on", qualified, "=", qualified;
+projection = "*" | [qualified, {",", qualified}, ","], aggregate, {",", aggregate} | qualified, {",", qualified};
+aggregate = ("count", "(", "*" | name, ")") | ("sum" | "min" | "max"), "(", name, ")";
+update = "update", name, "set", assignments, "where", predicate;
+delete = "delete", "from", name, "where", predicate;
+predicate = qualified, (comparison, literal | "is", ["not"], "null" | "in", "(", "select", name, "from", name, ")");
+comparison = "=" | "!=" | "<>" | "<" | "<=" | ">" | ">=";
+control = "begin", ["transaction"] | "commit" | "rollback";
+assignments = name, "=", literal, {",", name, "=", literal};
+names = name, {",", name};
+qualified = name, [".", name];
+literal = scalar | "null" | parameter;
+```
+
+## NoeSQL DSL grammar (EBNF)
+
+```ebnf
+statement = (create | alter | drop | insert | select | update | delete | control), [";"];
+create = "table", name, "{", field, {",", field}, "}";
+alter = name, "alter", "add", field;
+drop = name, "drop";
+field = name, ":", ("int" | "text" | "bool" | "ref", name, ["(", name, ")"]), {modifier};
+modifier = "key" | "auto" | "required" | "unique" | "=", scalar;
+insert = name, "add", "{", name, ":", literal, {",", name, ":", literal}, "}";
+select = name, "get", projection, ["as", name], [join], ["where", predicate], ["group", names], ["having", aggregate, comparison, literal], ["sort", qualified, ["asc" | "desc"]], ["take", integer];
+join = ["inner" | ("left" | "right" | "full"), ["outer"]], "join", name, ["as", name], "on", qualified, "==", qualified;
+update = name, "where", predicate, "set", assignments;
+delete = name, "where", predicate, "delete";
+predicate = qualified, (comparison, literal | "is", ["not"], "null" | "in", "(", name, "get", name, ")");
+comparison = "==" | "!=" | "<" | "<=" | ">" | ">=";
+control = "begin" | "commit" | "rollback";
+```
+
+The shared projection, aggregate, assignments, names and literal productions are as above, with native string quoting and equality.
+
+## Semantic restrictions
+
+- One two-input equijoin; aliases must be explicit AS and distinct. Self-joins require distinct visible names. Outer joins NULL-extend missing sides; joined results use a sentinel row reference, not a stored row. Overflow of the bounded result set is an error before limit application.
+- Up to eight grouping keys and eight aggregates, with a combined projection cap of 16. Group key projections precede aggregates. All selected scalar columns must appear in GROUP BY. HAVING compares an aggregate already present in the projection with a typed literal or bound parameter. COUNT, SUM, MIN and MAX are supported; SUM is checked signed integer arithmetic. AVG and exact decimal types are not implemented. Grouped ordering and grouping over joins are not supported.
+- IN accepts one uncorrelated single-column table scan, without nested filters or recursive subqueries. NULL comparisons do not match.
+- UPDATE may assign multiple distinct non-key, non-auto fields; all constraints are preflighted before mutation. A WHERE predicate is mandatory.
+- Additive ALTER accepts scalar literal defaults and preflights backfill constraints; no destructive column migrations. DROP TABLE is RESTRICT only. One integer primary key per table. Native inferred foreign-key column names cannot translate to SQL without catalog context; explicit ref table(column) is translatable.
+- The canonical serializer provides formatting and translation of supported plans; no LSP service, PostgreSQL wire protocol, CTEs, persistent views, window functions or stored procedures are implemented.
+- Transaction control is session-only; one-shot CLI commands do not retain sessions. The compatibility fence and native regression tests must pass before production use.
