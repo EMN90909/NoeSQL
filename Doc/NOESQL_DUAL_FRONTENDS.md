@@ -56,18 +56,20 @@ locale-sensitive. NULL sorts last ascending and first descending. Only one
 predicate and one order column are supported.
 
 ALTER TABLE name ADD COLUMN field type and native name alter add field: type
-append a restricted non-key field; populated tables accept nullable additions
-only. DROP TABLE name / name drop use RESTRICT and reject dependent schemas.
-No cascade, rename, column removal, general migration or default expressions.
+append restricted non-key fields with optional scalar literal defaults, including
+preflighted backfills of populated tables. DROP TABLE name / name drop use
+RESTRICT and reject dependent schemas. No cascade, rename, column removal,
+general migration or nonliteral default expressions.
 
 Positional $1 through $16 placeholders are bound through noeDualCompileBound
 and noeDualExecuteBound with typed NoeDualLiteral arguments. The WAL API
 noeWalEngineExecuteBound serializes a validated bound DML plan into the same
 dialect with escaped literals. This is not a binary bind protocol and is not
-exposed through the CLI or network. NoeDualTranslate translates the supported
-unaggregated, unjoined SELECT/INSERT/UPDATE/DELETE subset in both directions;
-unsupported DDL, join and aggregate plans return an empty string. Identifiers
-whose SQL case folding would change their meaning are rejected.
+exposed through the CLI or network. noeDualTranslate serializes supported DML, DDL, joins, grouped aggregates,
+IN subqueries and transaction statements in both directions. Identifiers whose
+SQL case folding would change meaning are rejected. Inferred native FK target
+columns cannot translate without catalog resolution; explicit ref table(column)
+is supported.
 
 Explicit NULL in INSERT/UPDATE is distinguished from omitted values; equality
 with NULL never matches. BEGIN/COMMIT/ROLLBACK are available through
@@ -75,28 +77,26 @@ NoeDualSessionExecute, with one session per engine and read-your-writes.
 The one-shot CLI rejects transaction control rather than claiming to retain
 a session across invocations.
 
-A bounded inner equijoin accepts qualified projections and one equality
-condition across two distinct tables. Example:
-```sql
-SELECT users.name, orders.amount FROM users JOIN orders ON users.id = orders.user_id
-```
-```noe
-users get users.name, orders.amount join orders on users.id == orders.user_id
-```
-Joins do not yet support aliases, self/outer joins, sorting, filtering,
-aggregation, or wildcard projections. Results are bounded to fewer than 512
-joined rows unless a smaller limit is supplied.
+A bounded two-table equijoin supports INNER, LEFT, RIGHT and FULL joins,
+explicit aliases, self-joins, wildcard projections, single predicates and
+ordering. Missing outer rows are represented by a NULL sentinel. Result
+cardinality above 512 is rejected before LIMIT; multiple joins and joined
+aggregates are not implemented.
 
-COUNT(*), COUNT(column), SUM(integer), MIN and MAX and one GROUP BY/group
-key are supported in source. Only one aggregate, optionally preceded by
-the group column, is allowed. Empty SUM/MIN/MAX return NULL, COUNT returns
-zero, and signed SUM overflow is rejected. Grouped ORDER BY is unsupported.
+COUNT(*), COUNT(column), SUM(integer), MIN and MAX support up to eight
+aggregate expressions and eight group keys, with a total projection cap of
+16. HAVING compares a selected aggregate with a typed literal or bound
+parameter. Empty SUM/MIN/MAX return NULL, COUNT returns zero, and signed SUM
+overflow is rejected. Grouped ORDER BY and AVG remain unsupported.
 
-Defaults in the strict grammar, quoted identifiers, comments, complex
-expressions, multiple assignments, general migrations, CTEs, subqueries,
-views, window functions, stored procedures, formatter, LSP and PostgreSQL
-wire protocol remain outstanding. Full-table mutations and explicit
-auto-key or key mutation remain rejected. Existing engine capacities
+Uncorrelated IN (SELECT column FROM table) and native IN (table get column)
+are supported; arbitrary subqueries remain outstanding. UPDATE supports
+multiple distinct field assignments with statement-level constraint preflight.
+
+General migrations, quoted identifiers, comments, complex expressions, CTEs,
+persistent views, window functions, stored procedures, LSP and PostgreSQL
+wire protocol remain outstanding. Full-table mutations and explicit auto-key
+or key mutation remain rejected. Existing engine capacities
 (16 tables, 16 columns, 512 rows per table) still apply.
 
 Legacy improvements: parser size and WAL limits now align, direct insert and
@@ -154,7 +154,7 @@ NoeSQL audit remains applicable until individually remediated and qualified.
 3. Qualify typed parameter binding and consolidate into a single trusted catalog-bound IR;
    qualify full i64, expand NULL semantics, constraints, schema migrations and session
    transaction statements; secure all execution entrypoints.
-4. Qualify ORDER BY, bounded JOIN/GROUP BY/aggregates; implement subqueries, CTEs, views
+4. Qualify ORDER BY, joins, grouped aggregates, HAVING and IN subqueries; implement general subqueries, CTEs and views
    and cost-based plans; compare supported SQL semantics with PostgreSQL.
 5. Qualify and extend translation from the typed plan, formal grammar, formatter and LSP;
    integrate Noebase only after a stable driver API exists.
@@ -168,3 +168,7 @@ The repaired CLI shell blob `0786bbd02653dfd126f0c0c66b005a936be0fba3` passed `b
 ## v0.9.6 local validation record
 
 Local `bash -n bin/noesql` passed. All eight transport tests passed locally in 2.711 seconds with a mock runtime. The exact tested Git blobs are `0786bbd02653dfd126f0c0c66b005a936be0fba3` (runner) and `d654705855f41224341067675eb10d3d0c6f31db` (test). No GitHub Actions tests were invoked for this milestone. The local environment does not contain the Noqeri SDK and cannot resolve github.com to clone the compiler. Consequently native query execution, downgrade, durability, conformance, and AOT qualification have not been performed. v0.9.6 is a development milestone, not a production release.
+
+## Advanced-query follow-up
+
+The formal bounded grammar is in `Grammar/noesql-dual-v0.9.6.md`. Native regression source now covers outer/self joins, multi-column grouping, multiple aggregates, HAVING, IN subqueries, multi-column update atomicity, literal defaults, additive backfill and canonical translation. Local Bash validation and all eight SDK-independent CLI transport tests passed again (2.162 seconds), with exact Git blob hashes matching the earlier record. No Actions tests were invoked. Native execution remains blocked by the missing local SDK and DNS failure; no production or full PostgreSQL compatibility claim is made.
