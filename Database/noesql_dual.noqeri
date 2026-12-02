@@ -52,6 +52,8 @@ record NoeDualPlan {
     joinRight: string
     hasWhere: bool
     whereName: string
+    subTable: string
+    subColumn: string
     predicate: int
     sortName: string
     descending: bool
@@ -296,6 +298,21 @@ function noeDualReadWhere(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     p.hasWhere = true
     p.whereName = noeDualQualifiedName(c)
     if p.whereName == "" { return false }
+    if noeDualTake(c, "in") {
+        p.predicate = 9
+        if !noeDualTake(c, "(") { return false }
+        if c.dialect == 1 {
+            if !noeDualTake(c, "select") { return false }
+            p.subColumn = noeDualName(c)
+            if !noeDualTake(c, "from") { return false }
+            p.subTable = noeDualName(c)
+        } else {
+            p.subTable = noeDualName(c)
+            if !noeDualTake(c, "get") { return false }
+            p.subColumn = noeDualName(c)
+        }
+        return p.subTable != "" && p.subColumn != "" && noeDualTake(c, ")")
+    }
     if noeDualTake(c, "is") {
         p.predicate = 7
         if noeDualTake(c, "not") { p.predicate = 8 }
@@ -513,7 +530,7 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
             }
             p.groupName = p.groupNames[0]
         }
-        if p.joinTable != "" && p.groupName != "" { return false }
+        if p.joinTable != "" && (p.groupName != "" || p.predicate == 9) { return false }
         if p.joinTable == "" && p.tableAlias != "" { return false }
         if p.aggregate != 0 {
             if p.count != p.groupCount || p.count + p.aggregateCount > 16 as usize { return false }
@@ -582,6 +599,8 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     plan.joinRight = ""
     plan.hasWhere = false
     plan.predicate = 0
+    plan.subTable = ""
+    plan.subColumn = ""
     plan.sortName = ""
     plan.descending = false
     plan.limit = 512 as usize
@@ -1113,10 +1132,32 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
             if !p.whereValue.cell.isNull && p.whereValue.kind != t.fields[pred].kind { return -303 as isize }
         }
     }
+    let sub: *NoeTableData = null
+    let subCol: usize = 0 as usize
+    if p.hasWhere && p.predicate == 9 {
+        let st: isize = noeFindTable(db, p.subTable)
+        if st < 0 as isize { return -302 as isize }
+        let sc: isize = noeFindField(db, st as usize, p.subColumn)
+        if sc < 0 as isize { return -302 as isize }
+        sub = &db.tables[st as usize]
+        subCol = sc as usize
+        if sub.rowCount > 512 as usize || sub.fields[subCol].kind != t.fields[pred].kind { return -303 as isize }
+    }
     let matches: usize = 0 as usize
     let r: usize = 0 as usize
     while r < t.rowCount {
-        if !p.hasWhere || noeDualMatches(p, t.fields[pred].kind, &t.cells[r * 16 as usize + pred]) {
+        let matched: bool = !p.hasWhere
+        if p.hasWhere {
+            let cell: *NoeRowCell = &t.cells[r * 16 as usize + pred]
+            if p.predicate == 9 {
+                let j: usize = 0 as usize
+                while j < sub.rowCount {
+                    if noeDualEqual(t.fields[pred].kind, cell, &sub.cells[j * 16 as usize + subCol]) { matched = true; break }
+                    j = j + 1 as usize
+                }
+            } else { matched = noeDualMatches(p, t.fields[pred].kind, cell) }
+        }
+        if matched {
             out.rows[matches] = r
             matches = matches + 1 as usize
         }
@@ -1280,6 +1321,13 @@ function noeDualRenderWhere(p: *NoeDualPlan, dialect: int): string {
     if name == "" { return "" }
     if p.predicate == 7 { return name + " is null" }
     if p.predicate == 8 { return name + " is not null" }
+    if p.predicate == 9 {
+        let tbl: string = noeDualRenderName(p.subTable, dialect)
+        let col: string = noeDualRenderName(p.subColumn, dialect)
+        if tbl == "" || col == "" { return "" }
+        if dialect == 1 { return name + " in (select " + col + " from " + tbl + ")" }
+        return name + " in (" + tbl + " get " + col + ")"
+    }
     let op: string = ""
     if p.predicate == 1 {
         op = "="
