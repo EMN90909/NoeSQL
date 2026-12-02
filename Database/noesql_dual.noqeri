@@ -255,6 +255,10 @@ function noeDualReadField(c: *NoeDualCursor, f: *NoeDualField): bool {
         f.kind = noeTypeInt()
         f.refTable = noeDualName(c)
         if f.refTable == "" { return false }
+        if noeDualTake(c, "(") {
+            f.refColumn = noeDualName(c)
+            if f.refColumn == "" || !noeDualTake(c, ")") { return false }
+        }
     } else if noeDualTake(c, "int") { f.kind = noeTypeInt() }
     else if c.dialect == 1 && (noeDualTake(c, "integer") || noeDualTake(c, "bigint")) { f.kind = noeTypeInt() }
     else if c.dialect == 1 && noeDualTake(c, "serial") { f.kind = noeTypeInt(); f.auto = true; f.required = true }
@@ -467,7 +471,7 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
         }
     } else if p.operation == 3 {
         if c.dialect == 2 && !noeDualReadProjection(c, p) { return false }
-        if c.dialect == 1 && noeDualTake(c, "as") {
+        if noeDualTake(c, "as") {
             p.tableAlias = noeDualName(c)
             if p.tableAlias == "" { return false }
         }
@@ -1218,13 +1222,21 @@ export function noeDualExecute(db: *NoeDatabaseState, source: string, dialect: i
 // Canonical serializer for the supported DML subset. All identifiers must
 // round-trip without folding. No user text is inserted as SQL syntax.
 function noeDualRenderName(name: string, dialect: int): string {
-    let buf: [u8; 63]
+    let buf: [u8; 127]
     let n: usize = textLength(name)
-    if n == 0 as usize || n > 63 as usize { return "" }
-    if stringToBytes(name, &buf[0], 63 as usize) != n || !noeDualAlpha(buf[0]) { return "" }
+    if n == 0 as usize || n > 127 as usize { return "" }
+    if stringToBytes(name, &buf[0], 127 as usize) != n || !noeDualAlpha(buf[0]) { return "" }
     let i: usize = 0 as usize
+    let dotted: bool = false
+    let segment: usize = 0 as usize
     while i < n {
+        if buf[i] == 46 as u8 {
+            if dotted || segment == 0 as usize || i + 1 as usize >= n || !noeDualAlpha(buf[i + 1 as usize]) { return "" }
+            dotted = true; segment = 0 as usize; i = i + 1 as usize; continue
+        }
         if !noeDualAlpha(buf[i]) && !noeDualDigit(buf[i]) { return "" }
+        segment = segment + 1 as usize
+        if segment > 63 as usize { return "" }
         if dialect == 1 && buf[i] >= 65 as u8 && buf[i] <= 90 as u8 { return "" }
         i = i + 1 as usize
     }
@@ -1282,11 +1294,87 @@ function noeDualRenderWhere(p: *NoeDualPlan, dialect: int): string {
     if v == "" { return "" }
     return name + " " + op + " " + v
 }
+function noeDualRenderField(f: *NoeDualField, dialect: int): string {
+    let name: string = noeDualRenderName(f.name, dialect)
+    if name == "" { return "" }
+    let kind: string = ""
+    if f.kind == noeTypeInt() { kind = "int" }
+    else if f.kind == noeTypeText() { kind = "text" }
+    else if f.kind == noeTypeBool() { kind = "boolean"; if dialect == 2 { kind = "bool" } }
+    else { return "" }
+    if dialect == 1 && f.auto { kind = "serial" }
+    let result: string = name + " " + kind
+    if dialect == 2 {
+        if f.refTable != "" {
+            let target: string = noeDualRenderName(f.refTable, dialect)
+            if target == "" { return "" }
+            kind = "ref " + target
+            if f.refColumn != "" {
+                let col: string = noeDualRenderName(f.refColumn, dialect)
+                if col == "" { return "" }
+                kind = kind + "(" + col + ")"
+            }
+        }
+        result = name + ": " + kind
+        if f.primary { result = result + " key" }
+        if f.auto { result = result + " auto" }
+        if f.required && !f.primary { result = result + " required" }
+    } else {
+        if f.primary { result = result + " primary key" }
+        if f.required && !f.primary { result = result + " not null" }
+        if f.refTable != "" {
+            let target: string = noeDualRenderName(f.refTable, dialect)
+            let col: string = noeDualRenderName(f.refColumn, dialect)
+            // Native inferred references require catalog information to translate.
+            if target == "" || col == "" { return "" }
+            result = result + " references " + target + "(" + col + ")"
+        }
+    }
+    if f.unique { result = result + " unique" }
+    return result
+}
+function noeDualRenderDDL(p: *NoeDualPlan, dialect: int, tableName: string): string {
+    let result: string = ""
+    if p.operation == 7 {
+        if dialect == 1 { result = "drop table " + tableName }
+        else { result = tableName + " drop" }
+    } else if p.operation == 6 {
+        if p.count != 1 as usize { return "" }
+        let field: string = noeDualRenderField(&p.fields[0], dialect)
+        if field == "" { return "" }
+        if dialect == 1 { result = "alter table " + tableName + " add column " + field }
+        else { result = tableName + " alter add " + field }
+    } else {
+        if p.count == 0 as usize { return "" }
+        if dialect == 1 { result = "create table " + tableName + " (" }
+        else { result = "table " + tableName + " {" }
+        let i: usize = 0 as usize
+        while i < p.count {
+            let field: string = noeDualRenderField(&p.fields[i], dialect)
+            if field == "" { return "" }
+            if i > 0 as usize { result = result + ", " }
+            result = result + field
+            i = i + 1 as usize
+        }
+        if dialect == 1 { result = result + ")" }
+        else { result = result + "}" }
+    }
+    if textLength(result) > 1024 as usize { return "" }
+    let verify: NoeDualPlan
+    if noeDualCompile(result, dialect, &verify) != 0 as isize { return "" }
+    return result
+}
 export function noeDualRender(p: *NoeDualPlan, dialect: int): string {
     if p == null || (dialect != 1 && dialect != 2) || p.count > 16 as usize { return "" }
-    if p.operation < 2 || p.operation > 5 || p.aggregate != 0 || p.joinTable != "" { return "" }
+    if p.operation == 8 { return "begin" }
+    if p.operation == 9 { return "commit" }
+    if p.operation == 10 { return "rollback" }
+    if p.operation < 1 || p.operation > 7 { return "" }
     let tableName: string = noeDualRenderName(p.table, dialect)
     if tableName == "" { return "" }
+    if p.operation == 1 || p.operation == 6 || p.operation == 7 {
+        return noeDualRenderDDL(p, dialect, tableName)
+    }
     let names: string = ""
     let vals: string = ""
     let pairs: string = ""
@@ -1317,10 +1405,58 @@ export function noeDualRender(p: *NoeDualPlan, dialect: int): string {
         else { result = tableName + " add {" + pairs + "}" }
     } else if p.operation == 3 {
         if p.wildcard { names = "*" }
+        i = 0 as usize
+        while i < p.aggregateCount {
+            let func: string = "count"
+            if p.aggregateOps[i] == 2 { func = "sum" }
+            else if p.aggregateOps[i] == 3 { func = "min" }
+            else if p.aggregateOps[i] == 4 { func = "max" }
+            let col: string = p.aggregateNames[i]
+            if col != "*" { col = noeDualRenderName(col, dialect) }
+            if col == "" { return "" }
+            if names != "" { names = names + ", " }
+            names = names + func + "(" + col + ")"
+            i = i + 1 as usize
+        }
         if names == "" { return "" }
         if dialect == 1 { result = "select " + names + " from " + tableName }
         else { result = tableName + " get " + names }
+        if p.tableAlias != "" {
+            let alias: string = noeDualRenderName(p.tableAlias, dialect)
+            if alias == "" { return "" }
+            result = result + " as " + alias
+        }
+        if p.joinTable != "" {
+            let jt: string = noeDualRenderName(p.joinTable, dialect)
+            let jl: string = noeDualRenderName(p.joinLeft, dialect)
+            let jr: string = noeDualRenderName(p.joinRight, dialect)
+            if jt == "" || jl == "" || jr == "" { return "" }
+            if p.joinKind == 2 { result = result + " left join " }
+            else if p.joinKind == 3 { result = result + " right join " }
+            else if p.joinKind == 4 { result = result + " full join " }
+            else { result = result + " join " }
+            result = result + jt
+            if p.joinAlias != "" {
+                let alias: string = noeDualRenderName(p.joinAlias, dialect)
+                if alias == "" { return "" }
+                result = result + " as " + alias
+            }
+            if dialect == 1 { result = result + " on " + jl + " = " + jr }
+            else { result = result + " on " + jl + " == " + jr }
+        }
         if p.hasWhere { result = result + " where " + whereText }
+        if p.groupCount > 0 as usize {
+            if dialect == 1 { result = result + " group by " }
+            else { result = result + " group " }
+            i = 0 as usize
+            while i < p.groupCount {
+                let group: string = noeDualRenderName(p.groupNames[i], dialect)
+                if group == "" { return "" }
+                if i > 0 as usize { result = result + ", " }
+                result = result + group
+                i = i + 1 as usize
+            }
+        }
         if p.sortName != "" {
             let order: string = noeDualRenderName(p.sortName, dialect)
             if order == "" { return "" }
