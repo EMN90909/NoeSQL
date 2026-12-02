@@ -346,6 +346,23 @@ function noeDualReadLimit(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     return true
 }
 function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    // Transaction control is handled by a session, not the row executor.
+    if noeDualTake(c, "begin") {
+        p.operation = 8
+        if c.dialect == 1 { noeDualTake(c, "transaction") }
+        noeDualTake(c, ";")
+        return c.kind == 0
+    }
+    if noeDualTake(c, "commit") {
+        p.operation = 9
+        noeDualTake(c, ";")
+        return c.kind == 0
+    }
+    if noeDualTake(c, "rollback") {
+        p.operation = 10
+        noeDualTake(c, ";")
+        return c.kind == 0
+    }
     if c.dialect == 1 {
         if noeDualTake(c, "create") {
             if !noeDualTake(c, "table") { return false }
