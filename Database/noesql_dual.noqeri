@@ -56,6 +56,32 @@ function noeDualAlpha(c: u8): bool {
     return (c >= 65 as u8 && c <= 90 as u8) || (c >= 97 as u8 && c <= 122 as u8) || c == 95 as u8
 }
 function noeDualDigit(c: u8): bool { return c >= 48 as u8 && c <= 57 as u8 }
+// Accumulate negatively so INT64_MIN is representable, without signed overflow.
+function noeDualParseInteger(source: string, out: *i64): bool {
+    let buf: [u8; 20]
+    let n: usize = textLength(source)
+    if out == null || n == 0 as usize || n > 20 as usize { return false }
+    if stringToBytes(source, &buf[0], 20 as usize) != n { return false }
+    let neg: bool = buf[0] == 45 as u8
+    let i: usize = 0 as usize
+    if neg { i = 1 as usize }
+    if i == n { return false }
+    let value: i64 = 0 as i64
+    while i < n {
+        if !noeDualDigit(buf[i]) { return false }
+        let digit: i64 = (buf[i] - 48 as u8) as i64
+        if value < -922337203685477580 as i64 { return false }
+        if value == -922337203685477580 as i64 {
+            if digit > 7 as i64 && !neg { return false }
+            if digit > 8 as i64 { return false }
+        }
+        value = value * 10 as i64 - digit
+        i = i + 1 as usize
+    }
+    if neg { out[0] = value }
+    else { out[0] = 0 as i64 - value }
+    return true
+}
 function noeDualNext(c: *NoeDualCursor): void {
     if c.kind == -1 { return }
     c.value = ""
@@ -92,8 +118,7 @@ function noeDualNext(c: *NoeDualCursor): void {
         if b == 45 as u8 { c.offset = c.offset + 1 as usize }
         let digits: usize = c.offset
         while c.offset < c.count && noeDualDigit(c.bytes[c.offset]) { c.offset = c.offset + 1 as usize }
-        // Bound to 18 decimal digits until the full checked i64 parser lands.
-        if c.offset == digits || c.offset - digits > 18 as usize { c.kind = -1; return }
+        if c.offset == digits || c.offset - digits > 19 as usize { c.kind = -1; return }
         c.kind = 2
         c.value = bytesToString(&c.bytes[start], c.offset - start)
         return
@@ -160,7 +185,7 @@ function noeDualReadLiteral(c: *NoeDualCursor, v: *NoeDualLiteral): bool {
         v.parameter = n as usize
     } else if c.kind == 2 {
         v.kind = noeTypeInt()
-        v.cell.intVal = noeParseI64(c.value)
+        if !noeDualParseInteger(c.value, &v.cell.intVal) { return false }
     } else if c.kind == 3 {
         v.kind = noeTypeText()
         v.cell.textVal = c.value
@@ -262,7 +287,8 @@ function noeDualReadProjection(c: *NoeDualCursor, p: *NoeDualPlan): bool {
 }
 function noeDualReadLimit(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     if c.kind != 2 { return false }
-    let n: i64 = noeParseI64(c.value)
+    let n: i64 = 0 as i64
+    if !noeDualParseInteger(c.value, &n) { return false }
     if n < 0 as i64 || n > 512 as i64 { return false }
     p.limit = n as usize
     noeDualNext(c)
