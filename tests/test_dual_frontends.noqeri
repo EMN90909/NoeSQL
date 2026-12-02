@@ -1,0 +1,72 @@
+import "../Database/noesql_engine.noqeri"
+import "../Database/noesql_dual.noqeri"
+import "../Database/noesql_wal_engine.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+
+function check(ok: bool, msg: string): void {
+    if !ok {
+        print("FAIL: " + msg)
+        let trap: *u8 = 0 as *u8
+        print(trap[0])
+    }
+}
+function main(): void {
+    let db: NoeDatabaseState
+    noeEngineInit(&db, "dual")
+    let result: NoeDualResult
+    check(noeDualExecute(&db, "CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE, active BOOLEAN)", 1, &result) == 0 as isize, "SQL schema")
+    check(noeDualExecute(&db, "users add {name: \"Alice\", email: \"a@example.com\", active: true}", 2, &result) == 0 as isize, "DSL insert into SQL table")
+    check(noeDualExecute(&db, "INSERT INTO users (name, email, active) VALUES ('O''Brien', 'b@example.com', false)", 1, &result) == 0 as isize, "SQL escaped literal")
+    check(noeDualExecute(&db, "users get name, email where active == false take 1", 2, &result) == 0 as isize, "DSL read SQL insert")
+    check(result.rowCount == 1 as usize && result.columnCount == 2 as usize, "projection")
+    check(db.tables[result.tableIndex].cells[result.rows[0] * 16 as usize + result.columns[0]].textVal == "O'Brien", "escaped text parity")
+    check(noeDualExecute(&db, "SELECT name FROM users WHERE active = TRUE LIMIT 1;", 1, &result) == 0 as isize, "SQL read DSL insert")
+    check(result.rowCount == 1 as usize, "boolean equality")
+    check(db.tables[0].cells[result.rows[0] * 16 as usize + result.columns[0]].textVal == "Alice", "cross language result")
+    check(noeDualExecute(&db, "UPDATE users SET email = 'b@example.com' WHERE id = 1", 1, &result) < 0 as isize, "duplicate update rejected")
+    check(db.tables[0].cells[2].textVal == "a@example.com", "failed update unchanged")
+    check(noeDualExecute(&db, "users where id == 1 set name = \"Amina\"", 2, &result) == 0 as isize, "native update")
+    check(noeDualExecute(&db, "UPDATE users SET id = 9 WHERE id = 1", 1, &result) < 0 as isize, "key updates rejected")
+    check(noeDualExecute(&db, "DELETE FROM users", 1, &result) < 0 as isize, "unfiltered mutation rejected")
+    check(noeDualExecute(&db, "INSERT INTO users (name, active) VALUES ('bad', 'true')", 1, &result) < 0 as isize, "typed literal")
+    check(noeDualExecute(&db, "INSERT INTO users (name, name) VALUES ('a','b')", 1, &result) < 0 as isize, "duplicate names")
+    check(noeDualExecute(&db, "INSERT INTO users (name) VALUES (''); DELETE FROM users", 1, &result) < 0 as isize, "stacked query rejected")
+    check(noeDualExecute(&db, "SELECT * FROM users WHERE id = 1 OR id = 2", 1, &result) < 0 as isize, "unsupported predicate rejected")
+    check(noeDualExecute(&db, "SELECT * FROM users WHERE id = 1 garbage", 1, &result) < 0 as isize, "trailing token rejected")
+    check(noeDualExecute(&db, "SELECT * FROM users LIMIT 0", 1, &result) == 0 as isize && result.rowCount == 0 as usize, "limit zero")
+    check(noeDualExecute(&db, "table teams {id: int key, title: text required}", 2, &result) == 0 as isize, "DSL schema")
+    check(noeDualExecute(&db, "INSERT INTO teams (id, title) VALUES (1, 'Team')", 1, &result) == 0 as isize, "SQL into DSL schema")
+    check(noeDualExecute(&db, "CREATE TABLE members (id INTEGER PRIMARY KEY, team INTEGER REFERENCES teams(id))", 1, &result) == 0 as isize, "foreign key schema")
+    check(noeDualExecute(&db, "INSERT INTO members (id, team) VALUES (1, 9)", 1, &result) < 0 as isize, "invalid foreign key")
+    check(noeDualExecute(&db, "INSERT INTO members (id, team) VALUES (1, 1)", 1, &result) == 0 as isize, "valid foreign key")
+    check(noeDualExecute(&db, "UPDATE members SET team = 9 WHERE id = 1", 1, &result) < 0 as isize, "foreign key update")
+    check(noeDualExecute(&db, "DELETE FROM teams WHERE id = 1", 1, &result) < 0 as isize, "foreign key delete")
+    check(noeDualExecute(&db, "DELETE FROM users WHERE id = 2", 1, &result) == 0 as isize && db.tables[0].rowCount == 1 as usize, "SQL delete")
+    print("Dual frontend in-memory cases passed")
+
+    let path: string = "tmp_dual_frontends.noedb"
+    fs_remove_tree(path)
+    fs_remove(path + ".lck")
+    let eng: NoeWalEngine
+    check(noeWalEngineOpen(&eng, path) == 0 as isize, "open")
+    let tx: NoeWalTx
+    check(noeWalEngineBegin(&eng, &tx) == 0 as isize, "begin")
+    check(noeWalEngineExecute(&eng, &tx, "SQL1:CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL)") == 0 as isize, "WAL SQL schema")
+    check(noeWalEngineExecute(&eng, &tx, "NOE1:users add {name: \"Alice\"}") == 0 as isize, "WAL DSL insert")
+    check(noeWalEngineCommit(&eng, &tx) == 0 as isize, "mixed commit")
+    let second: NoeWalEngine
+    check(noeWalEngineOpen(&second, path) == 0 as isize, "open second engine for replay")
+    check(noeWalEngineReadDual(&second, "SELECT name FROM users", 1, &result) == 0 as isize, "SQL WAL replay read")
+    check(result.rowCount == 1 as usize && second.db.tables[0].cells[1].textVal == "Alice", "durable cross-language data")
+    check(noeWalEngineBegin(&second, &tx) == 0 as isize, "begin rollback")
+    check(noeWalEngineExecute(&second, &tx, "SQL1:UPDATE users SET name = 'changed' WHERE id = 1") == 0 as isize, "WAL update")
+    check(noeWalEngineRollback(&second, &tx) == 0 as isize, "rollback")
+    check(noeWalEngineReadDual(&second, "users get name", 2, &result) == 0 as isize, "native read after rollback")
+    check(result.rowCount == 1 as usize && second.db.tables[0].cells[1].textVal == "Alice", "rollback parity")
+    check(noeWalEngineClose(&second) == 0 as isize, "close second")
+    check(noeWalEngineClose(&eng) == 0 as isize, "close first")
+    fs_remove_tree(path)
+    fs_remove(path + ".lck")
+    print("Dual frontend WAL cases passed")
+}
+main()
