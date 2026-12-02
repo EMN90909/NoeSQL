@@ -669,6 +669,22 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
                 print(t.fields[col].name + ": " + value)
                 c = c + 1 as usize
             }
+            if result.aggregate != 0 {
+                let cell: *NoeRowCell = &result.aggregateValues[r]
+                let name: string = "count"
+                if result.aggregate == 2 { name = "sum" }
+                else if result.aggregate == 3 { name = "min" }
+                else if result.aggregate == 4 { name = "max" }
+                let value: string = "NULL"
+                if !cell.isNull {
+                    if result.aggregateKind == noeTypeInt() { value = noeIntToString(cell.intVal) }
+                    else if result.aggregateKind == noeTypeBool() {
+                        value = "false"
+                        if cell.boolVal { value = "true" }
+                    } else { value = cell.textVal }
+                }
+                print(name + ": " + value)
+            }
             r = r + 1 as usize
         }
     } else { print("ERROR:read_failed:" + noeIntToString(status as i64)) }
