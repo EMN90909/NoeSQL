@@ -23,7 +23,7 @@ export function noeIntToString(val: i64): string {
 // ============================================================================
 
 export function noeEngineVersion(): string {
-    return "0.9.5-pure-noqeri"
+    return "0.9.6-pure-noqeri"
 }
 
 // ----------------------------------------------------------------------------
