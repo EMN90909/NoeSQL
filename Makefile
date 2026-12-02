@@ -3,6 +3,8 @@ NOQERI ?= /home/antigravity/EMN90909/Noqeri/build/noqeri
 .PHONY: test no-js no-c-family no-rust-zig clean run
 
 test: no-js no-c-family no-rust-zig
+	@bash -n bin/noesql
+	@python3 tests/test_dual_cli_transport.py || exit 1
 	@echo "=== Running NoeSQL Pure Noqeri Test Suite ==="
 	@for f in tests/noesql_lexer.noqeri \
 	          tests/noesql_native_api.noqeri \
