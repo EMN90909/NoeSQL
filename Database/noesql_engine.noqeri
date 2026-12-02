@@ -1306,6 +1306,7 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
         if colIdx < 0 as isize { return -1 as isize }
 
         if nextVerb == "delete" {
+            if opEq != "==" { return -1 as isize }
             let r: usize = 0 as usize
             while r < t.rowCount {
                 let cell: *NoeRowCell = &t.cells[r * 16 as usize + colIdx as usize]
@@ -1343,28 +1344,43 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
             }
             if setIdx < 0 as isize { return -1 as isize }
 
+            if opEq != "==" || eqTok != "=" { return -1 as isize }
+            let replacement: NoeRowCell
+            replacement.isNull = false
+            replacement.intVal = 0 as i64
+            replacement.boolVal = false
+            replacement.textVal = ""
+            let kind: int = t.fields[setIdx as usize].kind
+            if kind == noeTypeInt() { replacement.intVal = noeParseI64(setVal) }
+            else if kind == noeTypeBool() {
+                if setVal != "true" && setVal != "false" { return -1 as isize }
+                replacement.boolVal = setVal == "true"
+            } else if kind == noeTypeText() { replacement.textVal = setVal }
+            else { return -1 as isize }
+            let matched: [usize; 512]
+            let n: usize = 0 as usize
             let r: usize = 0 as usize
             while r < t.rowCount {
                 let cell: *NoeRowCell = &t.cells[r * 16 as usize + colIdx as usize]
                 let matchCond: bool = false
                 if !cell.isNull {
-                    if t.fields[colIdx as usize].kind == noeTypeInt() && cell.intVal == noeParseI64(condVal) {
-                        matchCond = true
-                    } else if t.fields[colIdx as usize].kind == noeTypeText() && cell.textVal == condVal {
-                        matchCond = true
-                    }
+                    if t.fields[colIdx as usize].kind == noeTypeInt() && cell.intVal == noeParseI64(condVal) { matchCond = true }
+                    else if t.fields[colIdx as usize].kind == noeTypeText() && cell.textVal == condVal { matchCond = true }
+                    else if t.fields[colIdx as usize].kind == noeTypeBool() && ((condVal == "true" && cell.boolVal) || (condVal == "false" && !cell.boolVal)) { matchCond = true }
                 }
                 if matchCond {
-                    let targetCell: *NoeRowCell = &t.cells[r * 16 as usize + setIdx as usize]
-                    targetCell.isNull = false
-                    if t.fields[setIdx as usize].kind == noeTypeInt() {
-                        targetCell.intVal = noeParseI64(setVal)
-                    } else if t.fields[setIdx as usize].kind == noeTypeBool() {
-                        targetCell.boolVal = (setVal == "true")
-                    } else if t.fields[setIdx as usize].kind == noeTypeText() {
-                        targetCell.textVal = setVal
-                    }
+                    let checked: isize = noeValidateCellUpdate(db, tIdx as usize, r, setIdx as usize, &replacement)
+                    if checked < 0 as isize { return checked }
+                    if n >= 512 as usize { return -1 as isize }
+                    matched[n] = r
+                    n = n + 1 as usize
                 }
+                r = r + 1 as usize
+            }
+            if n > 1 as usize && t.fields[setIdx as usize].unique { return -203 as isize }
+            r = 0 as usize
+            while r < n {
+                t.cells[matched[r] * 16 as usize + setIdx as usize] = replacement
                 r = r + 1 as usize
             }
             return 0 as isize
