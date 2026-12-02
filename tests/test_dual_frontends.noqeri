@@ -109,6 +109,10 @@ function main(): void {
     check(noeDualExecute(&db, "table defaults {id: int key auto, score: int required = 7}", 2, &result) == 0 as isize, "native scalar default")
     check(noeDualExecute(&db, "INSERT INTO defaults (score) VALUES (NULL)", 1, &result) < 0 as isize, "explicit NULL does not trigger default")
     check(noeDualTranslate("CREATE TABLE sample (id INTEGER PRIMARY KEY, score INTEGER DEFAULT 7)", 1, 2) == "table sample {id: int key, score: int = 7}", "default translation")
+    check(noeDualExecute(&db, "SELECT id, row_number() OVER (ORDER BY id DESC) FROM users ORDER BY id ASC", 1, &result) == 0 as isize && result.rowCount == 2 as usize && result.aggregateValues[0].intVal == 2 as i64 && result.aggregateValues[1].intVal == 1 as i64, "window row numbers follow window order not output order")
+    check(noeDualExecute(&db, "users get id, rank() over (order by active) sort id", 2, &result) == 0 as isize && result.aggregateValues[0].intVal == 1 as i64 && result.aggregateValues[1].intVal == 1 as i64, "window ties")
+    check(noeDualExecute(&db, "SELECT id, dense_rank() OVER (PARTITION BY active ORDER BY id DESC) FROM users ORDER BY id LIMIT 1", 1, &result) == 0 as isize && result.rowCount == 1 as usize && result.aggregateValues[0].intVal == 2 as i64, "window computed before limit")
+    check(noeDualExecute(&db, "SELECT active, COUNT(*) FROM users GROUP BY active ORDER BY active DESC", 1, &result) == 0 as isize && result.aggregateValues[0].intVal == 2 as i64, "group order keeps aggregate association")
     print("Dual frontend in-memory cases passed")
 
     let path: string = "tmp_dual_frontends.noedb"
