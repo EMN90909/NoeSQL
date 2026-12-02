@@ -40,6 +40,9 @@ record NoeDualPlan {
     aggregateName: string
     groupName: string
     joinTable: string
+    joinKind: int
+    tableAlias: string
+    joinAlias: string
     joinLeft: string
     joinRight: string
     hasWhere: bool
@@ -278,7 +281,7 @@ function noeDualReadField(c: *NoeDualCursor, f: *NoeDualField): bool {
 }
 function noeDualReadWhere(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     p.hasWhere = true
-    p.whereName = noeDualName(c)
+    p.whereName = noeDualQualifiedName(c)
     if p.whereName == "" { return false }
     if noeDualTake(c, "is") {
         p.predicate = 7
@@ -295,8 +298,13 @@ function noeDualReadWhere(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     return noeDualReadLiteral(c, &p.whereValue)
 }
 function noeDualReadSet(c: *NoeDualCursor, p: *NoeDualPlan): bool {
-    if !noeDualAddName(p, noeDualName(c)) || !noeDualTake(c, "=") { return false }
-    return noeDualReadLiteral(c, &p.values[0])
+    while true {
+        let i: usize = p.count
+        if !noeDualAddName(p, noeDualName(c)) || !noeDualTake(c, "=") { return false }
+        if !noeDualReadLiteral(c, &p.values[i]) { return false }
+        if !noeDualTake(c, ",") { return true }
+    }
+    return false
 }
 function noeDualQualifiedName(c: *NoeDualCursor): string {
     let name: string = noeDualName(c)
@@ -443,9 +451,20 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
         }
     } else if p.operation == 3 {
         if c.dialect == 2 && !noeDualReadProjection(c, p) { return false }
-        if noeDualTake(c, "join") {
+        if c.dialect == 1 && noeDualTake(c, "as") {
+            p.tableAlias = noeDualName(c)
+            if p.tableAlias == "" { return false }
+        }
+        if noeDualTake(c, "inner") { p.joinKind = 1; if !noeDualTake(c, "join") { return false } }
+        else if noeDualTake(c, "left") { p.joinKind = 2; noeDualTake(c, "outer"); if !noeDualTake(c, "join") { return false } }
+        else if noeDualTake(c, "right") { p.joinKind = 3; noeDualTake(c, "outer"); if !noeDualTake(c, "join") { return false } }
+        else if noeDualTake(c, "full") { p.joinKind = 4; noeDualTake(c, "outer"); if !noeDualTake(c, "join") { return false } }
+        else if noeDualTake(c, "join") { p.joinKind = 1 }
+        if p.joinKind != 0 {
             p.joinTable = noeDualName(c)
-            if p.joinTable == "" || p.joinTable == p.table || !noeDualTake(c, "on") { return false }
+            if p.joinTable == "" { return false }
+            if noeDualTake(c, "as") { p.joinAlias = noeDualName(c); if p.joinAlias == "" { return false } }
+            if !noeDualTake(c, "on") { return false }
             p.joinLeft = noeDualQualifiedName(c)
             if p.joinLeft == "" { return false }
             if c.dialect == 1 {
@@ -454,7 +473,7 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
                 if !noeDualTake(c, "==") { return false }
             }
             p.joinRight = noeDualQualifiedName(c)
-            if p.joinRight == "" || p.aggregate != 0 || p.wildcard { return false }
+            if p.joinRight == "" || p.aggregate != 0 { return false }
         }
         if noeDualTake(c, "where") && !noeDualReadWhere(c, p) { return false }
         if (c.dialect == 1 && noeDualTake(c, "group")) || (c.dialect == 2 && noeDualTake(c, "group")) {
@@ -462,15 +481,16 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
             p.groupName = noeDualName(c)
             if p.groupName == "" { return false }
         }
-        if p.joinTable != "" && (p.hasWhere || p.groupName != "") { return false }
+        if p.joinTable != "" && p.groupName != "" { return false }
+        if p.joinTable == "" && p.tableAlias != "" { return false }
         if p.aggregate != 0 {
             if p.groupName == "" && p.count != 0 as usize { return false }
             if p.groupName != "" && (p.count != 1 as usize || p.names[0] != p.groupName) { return false }
         } else if p.groupName != "" { return false }
         if (c.dialect == 1 && noeDualTake(c, "order")) || (c.dialect == 2 && noeDualTake(c, "sort")) {
-            if p.aggregate != 0 || p.joinTable != "" { return false }
+            if p.aggregate != 0 { return false }
             if c.dialect == 1 && !noeDualTake(c, "by") { return false }
-            p.sortName = noeDualName(c)
+            p.sortName = noeDualQualifiedName(c)
             if p.sortName == "" { return false }
             if noeDualTake(c, "desc") { p.descending = true }
             else { noeDualTake(c, "asc") }
@@ -511,6 +531,9 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     plan.aggregateName = ""
     plan.groupName = ""
     plan.joinTable = ""
+    plan.joinKind = 0
+    plan.tableAlias = ""
+    plan.joinAlias = ""
     plan.joinLeft = ""
     plan.joinRight = ""
     plan.hasWhere = false
@@ -728,7 +751,7 @@ function noeDualAggregate(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPl
 
 // Resolve one qualified identifier against the two catalog entries.
 // Unqualified names are allowed only when unique across both tables.
-function noeDualJoinColumn(db: *NoeDatabaseState, left: usize, right: usize, name: string, side: *int): isize {
+function noeDualJoinColumn(db: *NoeDatabaseState, left: usize, right: usize, p: *NoeDualPlan, name: string, side: *int): isize {
     let buf: [u8; 127]
     let n: usize = textLength(name)
     if n == 0 as usize || n > 127 as usize || stringToBytes(name, &buf[0], 127 as usize) != n { return -302 as isize }
@@ -738,8 +761,12 @@ function noeDualJoinColumn(db: *NoeDatabaseState, left: usize, right: usize, nam
         if i == 0 as usize || i + 1 as usize == n { return -302 as isize }
         let prefix: string = bytesToString(&buf[0], i)
         let field: string = bytesToString(&buf[i + 1 as usize], n - i - 1 as usize)
-        if prefix == db.tables[left].name { side[0] = 0; return noeFindField(db, left, field) }
-        if prefix == db.tables[right].name { side[0] = 1; return noeFindField(db, right, field) }
+        let leftName: string = db.tables[left].name
+        let rightName: string = db.tables[right].name
+        if p.tableAlias != "" { leftName = p.tableAlias }
+        if p.joinAlias != "" { rightName = p.joinAlias }
+        if prefix == leftName { side[0] = 0; return noeFindField(db, left, field) }
+        if prefix == rightName { side[0] = 1; return noeFindField(db, right, field) }
         return -302 as isize
     }
     let lc: isize = noeFindField(db, left, name)
@@ -748,53 +775,139 @@ function noeDualJoinColumn(db: *NoeDatabaseState, left: usize, right: usize, nam
     if rc >= 0 as isize && lc < 0 as isize { side[0] = 1; return rc }
     return -302 as isize
 }
+// Sentinel 512 represents the NULL-extended side of an outer join.
+function noeDualJoinValue(left: *NoeTableData, right: *NoeTableData, lr: usize, rr: usize, side: int, col: usize, out: *NoeRowCell): void {
+    out.isNull = true
+    out.intVal = 0 as i64; out.boolVal = false; out.textVal = ""
+    if side == 0 && lr < left.rowCount { out[0] = left.cells[lr * 16 as usize + col] }
+    if side == 1 && rr < right.rowCount { out[0] = right.cells[rr * 16 as usize + col] }
+}
+function noeDualJoinFilter(left: *NoeTableData, right: *NoeTableData, p: *NoeDualPlan, lr: usize, rr: usize, side: int, col: usize, kind: int): bool {
+    if !p.hasWhere { return true }
+    let cell: NoeRowCell
+    noeDualJoinValue(left, right, lr, rr, side, col, &cell)
+    return noeDualMatches(p, kind, &cell)
+}
 function noeDualJoin(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResult): isize {
     let found: isize = noeFindTable(db, p.joinTable)
     if found < 0 as isize { return -302 as isize }
     let li: usize = out.tableIndex
     let ri: usize = found as usize
-    if li == ri { return -301 as isize }
+    let leftName: string = db.tables[li].name
+    let rightName: string = db.tables[ri].name
+    if p.tableAlias != "" { leftName = p.tableAlias }
+    if p.joinAlias != "" { rightName = p.joinAlias }
+    if leftName == rightName { return -301 as isize }
     let left: *NoeTableData = &db.tables[li]
     let right: *NoeTableData = &db.tables[ri]
     if right.rowCount > 512 as usize || right.fieldCount > 16 as usize { return -302 as isize }
     let ls: int = 0
     let rs: int = 0
-    let lc: isize = noeDualJoinColumn(db, li, ri, p.joinLeft, &ls)
-    let rc: isize = noeDualJoinColumn(db, li, ri, p.joinRight, &rs)
+    let lc: isize = noeDualJoinColumn(db, li, ri, p, p.joinLeft, &ls)
+    let rc: isize = noeDualJoinColumn(db, li, ri, p, p.joinRight, &rs)
     if lc < 0 as isize || rc < 0 as isize || ls == rs { return -302 as isize }
     if ls == 1 { let tmp: isize = lc; lc = rc; rc = tmp }
     let kind: int = left.fields[lc as usize].kind
     if kind != right.fields[rc as usize].kind { return -303 as isize }
     let c: usize = 0 as usize
-    while c < p.count {
-        let side: int = 0
-        let resolved: isize = noeDualJoinColumn(db, li, ri, p.names[c], &side)
-        if resolved < 0 as isize { return -302 as isize }
-        out.columns[c] = resolved as usize
-        out.columnSources[c] = side
-        c = c + 1 as usize
+    if p.wildcard {
+        if left.fieldCount + right.fieldCount > 16 as usize { return -300 as isize }
+        while c < left.fieldCount { out.columns[c] = c; out.columnSources[c] = 0; c = c + 1 as usize }
+        let k: usize = 0 as usize
+        while k < right.fieldCount { out.columns[c] = k; out.columnSources[c] = 1; c = c + 1 as usize; k = k + 1 as usize }
+    } else {
+        while c < p.count {
+            let side: int = 0
+            let resolved: isize = noeDualJoinColumn(db, li, ri, p, p.names[c], &side)
+            if resolved < 0 as isize { return -302 as isize }
+            out.columns[c] = resolved as usize
+            out.columnSources[c] = side
+            c = c + 1 as usize
+        }
     }
     out.joinTableIndex = ri
-    out.columnCount = p.count
+    out.columnCount = c
+    let predSide: int = 0
+    let pred: isize = 0 as isize
+    let predKind: int = 0
+    if p.hasWhere {
+        pred = noeDualJoinColumn(db, li, ri, p, p.whereName, &predSide)
+        if pred < 0 as isize { return -302 as isize }
+        if predSide == 0 { predKind = left.fields[pred as usize].kind }
+        else { predKind = right.fields[pred as usize].kind }
+        if p.predicate < 7 {
+            if p.whereValue.parameter != 0 as usize { return -306 as isize }
+            if !p.whereValue.cell.isNull && p.whereValue.kind != predKind { return -303 as isize }
+        }
+    }
+    let sortSide: int = 0
+    let sortCol: isize = 0 as isize
+    let sortKind: int = 0
+    if p.sortName != "" {
+        sortCol = noeDualJoinColumn(db, li, ri, p, p.sortName, &sortSide)
+        if sortCol < 0 as isize { return -302 as isize }
+        if sortSide == 0 { sortKind = left.fields[sortCol as usize].kind }
+        else { sortKind = right.fields[sortCol as usize].kind }
+    }
     let n: usize = 0 as usize
+    let rightMatched: [bool; 512]
     let i: usize = 0 as usize
-    while i < left.rowCount && n < p.limit {
+    while i < right.rowCount { rightMatched[i] = false; i = i + 1 as usize }
+    i = 0 as usize
+    while i < left.rowCount {
+        let matched: bool = false
         let j: usize = 0 as usize
-        while j < right.rowCount && n < p.limit {
+        while j < right.rowCount {
             if noeDualEqual(kind, &left.cells[i * 16 as usize + lc as usize], &right.cells[j * 16 as usize + rc as usize]) {
-                if n >= 512 as usize { return -300 as isize }
-                out.rows[n] = i
-                out.joinRows[n] = j
-                n = n + 1 as usize
+                matched = true
+                rightMatched[j] = true
+                if noeDualJoinFilter(left, right, p, i, j, predSide, pred as usize, predKind) {
+                    if n >= 512 as usize { return -300 as isize }
+                    out.rows[n] = i; out.joinRows[n] = j; n = n + 1 as usize
+                }
             }
             j = j + 1 as usize
         }
+        if !matched && (p.joinKind == 2 || p.joinKind == 4) {
+            if noeDualJoinFilter(left, right, p, i, 512 as usize, predSide, pred as usize, predKind) {
+                if n >= 512 as usize { return -300 as isize }
+                out.rows[n] = i; out.joinRows[n] = 512 as usize; n = n + 1 as usize
+            }
+        }
         i = i + 1 as usize
     }
-    // Default engine result cap is explicit; an unspecified LIMIT may not
-    // silently return a partial join. Conservatively fail at capacity.
-    if n == 512 as usize { return -300 as isize }
+    if p.joinKind == 3 || p.joinKind == 4 {
+        i = 0 as usize
+        while i < right.rowCount {
+            if !rightMatched[i] && noeDualJoinFilter(left, right, p, 512 as usize, i, predSide, pred as usize, predKind) {
+                if n >= 512 as usize { return -300 as isize }
+                out.rows[n] = 512 as usize; out.joinRows[n] = i; n = n + 1 as usize
+            }
+            i = i + 1 as usize
+        }
+    }
+    if p.sortName != "" {
+        i = 1 as usize
+        while i < n {
+            let lr: usize = out.rows[i]
+            let rr: usize = out.joinRows[i]
+            let key: NoeRowCell
+            noeDualJoinValue(left, right, lr, rr, sortSide, sortCol as usize, &key)
+            let j: usize = i
+            while j > 0 as usize {
+                let prev: NoeRowCell
+                noeDualJoinValue(left, right, out.rows[j - 1 as usize], out.joinRows[j - 1 as usize], sortSide, sortCol as usize, &prev)
+                if !noeDualSortBefore(sortKind, &key, &prev, p.descending) { break }
+                out.rows[j] = out.rows[j - 1 as usize]
+                out.joinRows[j] = out.joinRows[j - 1 as usize]
+                j = j - 1 as usize
+            }
+            out.rows[j] = lr; out.joinRows[j] = rr
+            i = i + 1 as usize
+        }
+    }
     out.rowCount = n
+    if p.limit < n { out.rowCount = p.limit }
     return 0 as isize
 }
 
@@ -957,26 +1070,36 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
         return 0 as isize
     }
     if p.operation == 4 {
-        if p.count != 1 as usize { return -301 as isize }
-        let col: usize = cols[0]
-        let f: *NoeFieldDef = &t.fields[col]
-        if f.isKey || f.auto { return -304 as isize }
-        if f.required && p.values[0].cell.isNull { return -202 as isize }
-        if matches == 0 as usize { return 0 as isize }
-        let fk: isize = noeValidateForeignKey(db, ti as usize, col, &p.values[0].cell)
-        if fk < 0 as isize { return fk }
-        if f.unique && !p.values[0].cell.isNull {
-            if matches > 1 as usize { return -203 as isize }
-            r = 0 as usize
-            while r < t.rowCount {
-                if r != out.rows[0] && noeDualEqual(f.kind, &t.cells[r * 16 as usize + col], &p.values[0].cell) { return -203 as isize }
-                r = r + 1 as usize
-            }
-        }
+        if p.count == 0 as usize { return -301 as isize }
+        // Validate every assignment before modifying any matched row.
         i = 0 as usize
-        while i < matches {
-            t.cells[out.rows[i] * 16 as usize + col] = p.values[0].cell
+        while i < p.count {
+            let col: usize = cols[i]
+            let f: *NoeFieldDef = &t.fields[col]
+            if f.isKey || f.auto { return -304 as isize }
+            if f.required && p.values[i].cell.isNull { return -202 as isize }
+            if matches > 0 as usize {
+                let fk: isize = noeValidateForeignKey(db, ti as usize, col, &p.values[i].cell)
+                if fk < 0 as isize { return fk }
+                if f.unique && !p.values[i].cell.isNull {
+                    if matches > 1 as usize { return -203 as isize }
+                    r = 0 as usize
+                    while r < t.rowCount {
+                        if r != out.rows[0] && noeDualEqual(f.kind, &t.cells[r * 16 as usize + col], &p.values[i].cell) { return -203 as isize }
+                        r = r + 1 as usize
+                    }
+                }
+            }
             i = i + 1 as usize
+        }
+        r = 0 as usize
+        while r < matches {
+            i = 0 as usize
+            while i < p.count {
+                t.cells[out.rows[r] * 16 as usize + cols[i]] = p.values[i].cell
+                i = i + 1 as usize
+            }
+            r = r + 1 as usize
         }
     } else {
         // Preflight every matched key before deleting any row.
@@ -1129,7 +1252,7 @@ export function noeDualRender(p: *NoeDualPlan, dialect: int): string {
             result = result + noeIntToString(p.limit as i64)
         }
     } else if p.operation == 4 {
-        if p.count != 1 as usize || !p.hasWhere { return "" }
+        if p.count == 0 as usize || !p.hasWhere { return "" }
         if dialect == 1 { result = "update " + tableName + " set " + pairs + " where " + whereText }
         else { result = tableName + " where " + whereText + " set " + pairs }
     } else {
