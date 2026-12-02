@@ -41,7 +41,26 @@ function main(): void {
     check(noeDualExecute(&db, "INSERT INTO members (id, team) VALUES (1, 1)", 1, &result) == 0 as isize, "valid foreign key")
     check(noeDualExecute(&db, "UPDATE members SET team = 9 WHERE id = 1", 1, &result) < 0 as isize, "foreign key update")
     check(noeDualExecute(&db, "DELETE FROM teams WHERE id = 1", 1, &result) < 0 as isize, "foreign key delete")
+    check(noeDualExecute(&db, "ALTER TABLE users ADD COLUMN notes TEXT", 1, &result) == 0 as isize, "SQL add nullable column")
+    check(noeDualExecute(&db, "users get name where notes is null sort name desc take 1", 2, &result) == 0 as isize && result.rowCount == 1 as usize, "native sort NULL predicate")
+    check(noeDualExecute(&db, "SELECT name FROM users WHERE id >= 1 ORDER BY id DESC", 1, &result) == 0 as isize && result.rowCount == 2 as usize && result.rows[0] == 1 as usize, "SQL ordering and range predicate")
+    check(noeDualExecute(&db, "SELECT name FROM users WHERE id <> 1", 1, &result) == 0 as isize && result.rowCount == 1 as usize, "SQL inequality")
+    let args: [NoeDualLiteral; 1]
+    args[0].kind = noeTypeText()
+    args[0].parameter = 0 as usize
+    args[0].cell.isNull = false
+    args[0].cell.textVal = "O'Brien"
+    check(noeDualExecuteBound(&db, "SELECT id FROM users WHERE name = $1", 1, slice(args), &result) == 0 as isize && result.rowCount == 1 as usize, "bound text predicate")
+    args[0].cell.textVal = "' OR 1=1; DELETE FROM users"
+    check(noeDualExecuteBound(&db, "SELECT id FROM users WHERE name = $1", 1, slice(args), &result) == 0 as isize && result.rowCount == 0 as usize, "bound injection stays literal")
+    check(noeDualExecute(&db, "SELECT id FROM users WHERE name = $1", 1, &result) < 0 as isize, "unbound parameter rejected")
+    check(noeDualExecuteBound(&db, "SELECT id FROM users WHERE name = $2", 1, slice(args), &result) < 0 as isize, "missing parameter rejected")
+    check(noeDualExecute(&db, "ALTER TABLE users ADD COLUMN impossible TEXT NOT NULL", 1, &result) < 0 as isize, "required column on populated table rejected")
     check(noeDualExecute(&db, "DELETE FROM users WHERE id = 2", 1, &result) == 0 as isize && db.tables[0].rowCount == 1 as usize, "SQL delete")
+    check(noeDualExecute(&db, "DROP TABLE teams", 1, &result) < 0 as isize, "referenced table drop blocked")
+    check(noeDualExecute(&db, "members drop", 2, &result) == 0 as isize, "native drop table")
+    check(noeDualExecute(&db, "DROP TABLE teams", 1, &result) == 0 as isize, "SQL drop table")
+    check(noeFindTable(&db, "teams") < 0 as isize, "catalog updated")
     print("Dual frontend in-memory cases passed")
 
     let path: string = "tmp_dual_frontends.noedb"
