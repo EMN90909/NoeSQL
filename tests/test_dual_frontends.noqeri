@@ -113,6 +113,11 @@ function main(): void {
     check(noeDualExecute(&db, "users get id, rank() over (order by active) sort id", 2, &result) == 0 as isize && result.aggregateValues[0].intVal == 1 as i64 && result.aggregateValues[1].intVal == 1 as i64, "window ties")
     check(noeDualExecute(&db, "SELECT id, dense_rank() OVER (PARTITION BY active ORDER BY id DESC) FROM users ORDER BY id LIMIT 1", 1, &result) == 0 as isize && result.rowCount == 1 as usize && result.aggregateValues[0].intVal == 2 as i64, "window computed before limit")
     check(noeDualExecute(&db, "SELECT active, COUNT(*) FROM users GROUP BY active ORDER BY active DESC", 1, &result) == 0 as isize && result.aggregateValues[0].intVal == 2 as i64, "group order keeps aggregate association")
+    check(noeDualExecute(&db, "WITH selected AS (SELECT name, id FROM users WHERE id = 1) SELECT * FROM selected", 1, &result) == 0 as isize && result.rowCount == 1 as usize && result.columnCount == 2 as usize && result.columns[0] == 1 as usize, "CTE projection isolation and order")
+    check(noeDualExecute(&db, "with selected as (users get id where active == false) selected get count(*) where id >= 1", 2, &result) == 0 as isize && result.aggregateValues[0].intVal == 2 as i64, "native CTE with aggregate")
+    check(noeDualExecute(&db, "WITH selected AS (SELECT id FROM users) SELECT name FROM selected", 1, &result) < 0 as isize, "CTE hides unprojected fields")
+    check(noeDualExecute(&db, "WITH selected AS (SELECT id FROM users) DELETE FROM selected WHERE id = 1", 1, &result) < 0 as isize, "CTE mutation rejected")
+    check(noeDualTranslate("WITH selected AS (SELECT id FROM users WHERE id = 1) SELECT id FROM selected", 1, 2) == "with selected as (users get id where id == 1) selected get id", "CTE translation")
     print("Dual frontend in-memory cases passed")
 
     let path: string = "tmp_dual_frontends.noedb"
