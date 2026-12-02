@@ -689,6 +689,9 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
                 if result.aggregateOps[ai] == 2 { name = "sum" }
                 else if result.aggregateOps[ai] == 3 { name = "min" }
                 else if result.aggregateOps[ai] == 4 { name = "max" }
+                else if result.aggregateOps[ai] == 5 { name = "row_number" }
+                else if result.aggregateOps[ai] == 6 { name = "rank" }
+                else if result.aggregateOps[ai] == 7 { name = "dense_rank" }
                 let value: string = "NULL"
                 if !cell.isNull {
                     if result.aggregateKinds[ai] == noeTypeInt() { value = noeIntToString(cell.intVal) }
