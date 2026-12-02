@@ -25,7 +25,142 @@ CMD="$1"
 shift
 
 case "$CMD" in
-    doctor|check|backup|restore|explain|query)
+    doctor|check|backup|restore|explain|query|sql|noe)
+        if [ "$CMD" = sql ] || [ "$CMD" = noe ]; then
+            if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
+                echo "Usage: noesql $CMD <db_path> '<one statement>'" >&2; exit 1
+            fi
+            for arg in "$@"; do
+                if [[ "$arg" == *
+        PID="$$"
+        ARG_FILE="/tmp/.noesql_cli_cmd_${PID}.txt"
+        STATUS_FILE="/tmp/.noesql_cli_status_${PID}.txt"
+        RUNNER_FILE="$SCRIPT_DIR/Programs/.noesql_runner_${PID}.noqeri"
+
+        cleanup() {
+            rm -f "$ARG_FILE" "$STATUS_FILE" "$RUNNER_FILE"
+        }
+        trap cleanup EXIT INT TERM
+
+        printf "%s\n" "$CMD" > "$ARG_FILE"
+        for arg in "$@"; do
+            printf "%s\n" "$arg" >> "$ARG_FILE"
+        done
+
+        cat <<EOF > "$RUNNER_FILE"
+import "./noesql_cli.noqeri"
+
+function main(): void {
+    let req: string = "$ARG_FILE"
+    let status: string = "$STATUS_FILE"
+    noeCliDispatch(req, status)
+}
+
+main()
+EOF
+
+        "$NOQERI_BIN" run "$RUNNER_FILE"
+        EXIT_CODE=0
+        if [ -f "$STATUS_FILE" ]; then
+            STATUS_VAL="$(cat "$STATUS_FILE" | tr -d ' \r\n')"
+            if [ -n "$STATUS_VAL" ] && [ "$STATUS_VAL" != "0" ]; then
+                EXIT_CODE=1
+            fi
+        else
+            EXIT_CODE=1
+        fi
+        exit $EXIT_CODE
+        ;;
+    help|--help|-h)
+        echo "NoeSQL - Relational Database Management System (Pure Noqeri)"
+        echo ""
+        echo "Usage:"
+        echo "  noesql test                            Run built-in verification suite"
+        echo "  noesql doctor [db_path]                Run deep integrity & health check"
+        echo "  noesql check [db_path]                 Verify relational & index integrity"
+        echo "  noesql backup <src_path> <target_path> Create consistent point-in-time backup"
+        echo "  noesql restore <backup_path> <target>  Safely restore from verified backup"
+        echo "  noesql explain <db_path> <query>       Inspect query execution plan (O(log N) vs O(N))"
+        echo "  noesql query <db_path> <statement>     Execute a statement or transaction"
+        echo "  noesql sql <db_path> <statement>       Execute experimental traditional SQL"
+        echo "  noesql noe <db_path> <statement>       Execute experimental strict native DSL"
+        echo "  noesql help                            Show this help message"
+        exit 0
+        ;;
+    *)
+        echo "Error: Unknown command '$CMD'" >&2
+        echo "Run 'noesql help' for usage instructions." >&2
+        exit 1
+        ;;
+esac
+\n'* || "$arg" == *
+        PID="$$"
+        ARG_FILE="/tmp/.noesql_cli_cmd_${PID}.txt"
+        STATUS_FILE="/tmp/.noesql_cli_status_${PID}.txt"
+        RUNNER_FILE="$SCRIPT_DIR/Programs/.noesql_runner_${PID}.noqeri"
+
+        cleanup() {
+            rm -f "$ARG_FILE" "$STATUS_FILE" "$RUNNER_FILE"
+        }
+        trap cleanup EXIT INT TERM
+
+        printf "%s\n" "$CMD" > "$ARG_FILE"
+        for arg in "$@"; do
+            printf "%s\n" "$arg" >> "$ARG_FILE"
+        done
+
+        cat <<EOF > "$RUNNER_FILE"
+import "./noesql_cli.noqeri"
+
+function main(): void {
+    let req: string = "$ARG_FILE"
+    let status: string = "$STATUS_FILE"
+    noeCliDispatch(req, status)
+}
+
+main()
+EOF
+
+        "$NOQERI_BIN" run "$RUNNER_FILE"
+        EXIT_CODE=0
+        if [ -f "$STATUS_FILE" ]; then
+            STATUS_VAL="$(cat "$STATUS_FILE" | tr -d ' \r\n')"
+            if [ -n "$STATUS_VAL" ] && [ "$STATUS_VAL" != "0" ]; then
+                EXIT_CODE=1
+            fi
+        else
+            EXIT_CODE=1
+        fi
+        exit $EXIT_CODE
+        ;;
+    help|--help|-h)
+        echo "NoeSQL - Relational Database Management System (Pure Noqeri)"
+        echo ""
+        echo "Usage:"
+        echo "  noesql test                            Run built-in verification suite"
+        echo "  noesql doctor [db_path]                Run deep integrity & health check"
+        echo "  noesql check [db_path]                 Verify relational & index integrity"
+        echo "  noesql backup <src_path> <target_path> Create consistent point-in-time backup"
+        echo "  noesql restore <backup_path> <target>  Safely restore from verified backup"
+        echo "  noesql explain <db_path> <query>       Inspect query execution plan (O(log N) vs O(N))"
+        echo "  noesql query <db_path> <statement>     Execute a statement or transaction"
+        echo "  noesql help                            Show this help message"
+        exit 0
+        ;;
+    *)
+        echo "Error: Unknown command '$CMD'" >&2
+        echo "Run 'noesql help' for usage instructions." >&2
+        exit 1
+        ;;
+esac
+\r'* ]]; then
+                    echo 'Multiline arguments are not supported by this CLI transport' >&2; exit 1
+                fi
+            done
+            if [ "${#2}" -gt 1024 ] || [ "${#1}" -gt 2048 ]; then
+                echo 'Argument exceeds strict CLI limits' >&2; exit 1
+            fi
+        fi
         PID="$$"
         ARG_FILE="/tmp/.noesql_cli_cmd_${PID}.txt"
         STATUS_FILE="/tmp/.noesql_cli_status_${PID}.txt"
