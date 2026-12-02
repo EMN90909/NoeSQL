@@ -44,6 +44,9 @@ record NoeDualPlan {
     groupCount: usize
     groupNames: [string; 8]
     groupName: string
+    havingIndex: isize
+    havingOp: int
+    havingValue: NoeDualLiteral
     joinTable: string
     joinKind: int
     tableAlias: string
@@ -546,6 +549,35 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
                 k = k + 1 as usize
             }
         } else if p.groupName != "" { return false }
+        if noeDualTake(c, "having") {
+            if p.aggregateCount == 0 as usize { return false }
+            let func: string = noeDualName(c)
+            let op: int = 0
+            if func == "count" { op = 1 }
+            else if func == "sum" { op = 2 }
+            else if func == "min" { op = 3 }
+            else if func == "max" { op = 4 }
+            else { return false }
+            if !noeDualTake(c, "(") { return false }
+            let field: string = ""
+            if noeDualTake(c, "*") { field = "*" }
+            else { field = noeDualName(c) }
+            if field == "" || !noeDualTake(c, ")") { return false }
+            let k: usize = 0 as usize
+            while k < p.aggregateCount {
+                if p.aggregateOps[k] == op && p.aggregateNames[k] == field { p.havingIndex = k as isize; break }
+                k = k + 1 as usize
+            }
+            if p.havingIndex < 0 as isize { return false }
+            if (c.dialect == 1 && noeDualTake(c, "=")) || (c.dialect == 2 && noeDualTake(c, "==")) { p.havingOp = 1 }
+            else if noeDualTake(c, "!=") || (c.dialect == 1 && noeDualTake(c, "<>")) { p.havingOp = 2 }
+            else if noeDualTake(c, "<") { p.havingOp = 3 }
+            else if noeDualTake(c, "<=") { p.havingOp = 4 }
+            else if noeDualTake(c, ">") { p.havingOp = 5 }
+            else if noeDualTake(c, ">=") { p.havingOp = 6 }
+            else { return false }
+            if !noeDualReadLiteral(c, &p.havingValue) { return false }
+        }
         if (c.dialect == 1 && noeDualTake(c, "order")) || (c.dialect == 2 && noeDualTake(c, "sort")) {
             if p.aggregate != 0 { return false }
             if c.dialect == 1 && !noeDualTake(c, "by") { return false }
@@ -591,6 +623,8 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     plan.aggregateCount = 0 as usize
     plan.groupCount = 0 as usize
     plan.groupName = ""
+    plan.havingIndex = -1 as isize
+    plan.havingOp = 0
     plan.joinTable = ""
     plan.joinKind = 0
     plan.tableAlias = ""
@@ -632,6 +666,9 @@ export function noeDualCompileBound(source: string, dialect: int, args: []NoeDua
             if !noeDualBindOne(&plan.values[i], args) { plan.operation = 0; return -306 as isize }
             i = i + 1 as usize
         }
+    }
+    if plan.havingIndex >= 0 as isize {
+        if !noeDualBindOne(&plan.havingValue, args) { plan.operation = 0; return -306 as isize }
     }
     if plan.hasWhere && plan.predicate < 7 {
         if !noeDualBindOne(&plan.whereValue, args) { plan.operation = 0; return -306 as isize }
@@ -847,6 +884,35 @@ function noeDualAggregate(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPl
     if p.groupCount > 0 as usize {
         i = 0 as usize
         while i < groups { out.rows[i] = keys[i]; i = i + 1 as usize }
+    }
+    if p.havingIndex >= 0 as isize {
+        let h: usize = p.havingIndex as usize
+        if h >= out.aggregateCount || p.havingValue.parameter != 0 as usize { return -306 as isize }
+        let kind: int = out.aggregateKinds[h]
+        if !p.havingValue.cell.isNull && p.havingValue.kind != kind { return -303 as isize }
+        let kept: usize = 0 as usize
+        i = 0 as usize
+        while i < groups {
+            let cell: *NoeRowCell = noeDualAggregateCell(out, i, h)
+            let pass: bool = false
+            if !cell.isNull && !p.havingValue.cell.isNull {
+                let cmp: int = noeDualCompare(kind, cell, &p.havingValue.cell)
+                pass = (p.havingOp == 1 && cmp == 0) || (p.havingOp == 2 && cmp != 0) || (p.havingOp == 3 && cmp < 0) || (p.havingOp == 4 && cmp <= 0) || (p.havingOp == 5 && cmp > 0) || (p.havingOp == 6 && cmp >= 0)
+            }
+            if pass {
+                if p.groupCount > 0 as usize { out.rows[kept] = out.rows[i] }
+                a = 0 as usize
+                while a < out.aggregateCount {
+                    let dest: *NoeRowCell = noeDualAggregateCell(out, kept, a)
+                    let src: *NoeRowCell = noeDualAggregateCell(out, i, a)
+                    dest[0] = src[0]
+                    a = a + 1 as usize
+                }
+                kept = kept + 1 as usize
+            }
+            i = i + 1 as usize
+        }
+        groups = kept
     }
     out.rowCount = groups
     if p.limit < groups { out.rowCount = p.limit }
@@ -1504,6 +1570,27 @@ export function noeDualRender(p: *NoeDualPlan, dialect: int): string {
                 result = result + group
                 i = i + 1 as usize
             }
+        }
+        if p.havingIndex >= 0 as isize {
+            let h: usize = p.havingIndex as usize
+            if h >= p.aggregateCount { return "" }
+            let func: string = "count"
+            if p.aggregateOps[h] == 2 { func = "sum" }
+            else if p.aggregateOps[h] == 3 { func = "min" }
+            else if p.aggregateOps[h] == 4 { func = "max" }
+            let col: string = p.aggregateNames[h]
+            if col != "*" { col = noeDualRenderName(col, dialect) }
+            if col == "" { return "" }
+            let op: string = "="
+            if dialect == 2 { op = "==" }
+            if p.havingOp == 2 { op = "!=" }
+            else if p.havingOp == 3 { op = "<" }
+            else if p.havingOp == 4 { op = "<=" }
+            else if p.havingOp == 5 { op = ">" }
+            else if p.havingOp == 6 { op = ">=" }
+            let val: string = noeDualRenderLiteral(&p.havingValue, dialect)
+            if val == "" { return "" }
+            result = result + " having " + func + "(" + col + ") " + op + " " + val
         }
         if p.sortName != "" {
             let order: string = noeDualRenderName(p.sortName, dialect)
