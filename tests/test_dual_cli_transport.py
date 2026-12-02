@@ -1,0 +1,72 @@
+"""Test the CLI request transport independently of the Noqeri SDK."""
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+import shutil
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+class TransportTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        (self.root / "bin").mkdir()
+        (self.root / "Programs").mkdir()
+        self.cli = self.root / "bin" / "noesql"
+        shutil.copy2(ROOT / "bin" / "noesql", self.cli)
+        self.cli.chmod(0o700)
+        self.mock = self.root / "mock"
+        self.mock.write_text('''#!/usr/bin/env python3
+import sys,re,pathlib,os
+s=pathlib.Path(sys.argv[2]).read_text()
+req=pathlib.Path(re.search(r'let req: string = "([^"]+)"',s)[1])
+status=pathlib.Path(re.search(r'let status: string = "([^"]+)"',s)[1])
+assert req.stat().st_mode & 0o077 == 0
+assert req.parent.stat().st_mode & 0o077 == 0
+print(req.read_text(),end='')
+status.write_text(os.environ.get('MOCK_STATUS','0'))
+''')
+        self.mock.chmod(0o700)
+
+    def invoke(self, *args, status="0"):
+        result = subprocess.run([str(self.cli), *args],
+            env={**os.environ, "NOQERI": str(self.mock), "MOCK_STATUS": status},
+            capture_output=True, text=True, timeout=10)
+        self.assertFalse(list((self.root / "Programs").glob(".noesql_runner*")))
+        return result
+
+    def test_sql(self):
+        result = self.invoke("sql", "demo.noedb", "SELECT * FROM users")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "sql\ndemo.noedb\nSELECT * FROM users\n")
+
+    def test_native(self):
+        result = self.invoke("noe", "demo.noedb", "users get *")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "noe\ndemo.noedb\nusers get *\n")
+
+    def test_arity(self):
+        self.assertNotEqual(self.invoke("sql", "db").returncode, 0)
+
+    def test_newline(self):
+        self.assertNotEqual(self.invoke("sql", "db", "SELECT\n*").returncode, 0)
+
+    def test_length(self):
+        self.assertNotEqual(self.invoke("sql", "db", "x"*1025).returncode, 0)
+
+    def test_utf8_byte_length(self):
+        self.assertNotEqual(self.invoke("sql", "db", "\u00e9"*513).returncode, 0)
+
+    def test_error(self):
+        self.assertNotEqual(self.invoke("sql", "db", "SELECT *", status="-1").returncode, 0)
+
+    def test_help(self):
+        result = self.invoke("help")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("noesql sql", result.stdout)
+
+if __name__ == "__main__":
+    unittest.main()
