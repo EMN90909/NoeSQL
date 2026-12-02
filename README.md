@@ -130,4 +130,6 @@ python3 Benchmarks/bench_stress.py
 
 ## Experimental dual query frontends
 
-A development milestone introduces traditional SQL and a strict native NoeSQL DSL subset through one shared persistent-engine plan. See [dual frontend status, examples and release gates](Doc/NOESQL_DUAL_FRONTENDS.md). This is not a PostgreSQL compatibility claim or production-qualified feature; tagged WAL images require a compatibility fence before release. Legacy `query` remains available.
+A development milestone introduces traditional SQL and a strict native NoeSQL DSL subset through one shared persistent-engine plan. See [dual frontend status, examples and release gates](Doc/NOESQL_DUAL_FRONTENDS.md). This is not a PostgreSQL compatibility claim or production-qualified feature; the new NQDB0004 compatibility fence requires local cross-version and crash qualification before release. Legacy `query` remains available.
+
+Local verification (no GitHub Actions): `NOQERI=/path/to/noqeri bash scripts/test-dual-local.sh`. Version 0.9.6 is experimental until native tests pass.
