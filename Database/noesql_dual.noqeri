@@ -224,7 +224,11 @@ function noeDualReadField(c: *NoeDualCursor, f: *NoeDualField): bool {
     f.auto = false
     f.refTable = ""
     f.refColumn = ""
-    if noeDualTake(c, "int") { f.kind = noeTypeInt() }
+    if c.dialect == 2 && noeDualTake(c, "ref") {
+        f.kind = noeTypeInt()
+        f.refTable = noeDualName(c)
+        if f.refTable == "" { return false }
+    } else if noeDualTake(c, "int") { f.kind = noeTypeInt() }
     else if c.dialect == 1 && (noeDualTake(c, "integer") || noeDualTake(c, "bigint")) { f.kind = noeTypeInt() }
     else if c.dialect == 1 && noeDualTake(c, "serial") { f.kind = noeTypeInt(); f.auto = true; f.required = true }
     else if noeDualTake(c, "text") { f.kind = noeTypeText() }
@@ -251,11 +255,9 @@ function noeDualReadField(c: *NoeDualCursor, f: *NoeDualField): bool {
             if f.refColumn == "" || !noeDualTake(c, ")") { return false }
         } else { break }
     }
-    // Existing persistent engine supports only single integer primary keys
-    // and cannot enforce bool uniqueness on the legacy path.
+    // Existing persistent engine supports only single integer primary keys.
     if f.primary && f.kind != noeTypeInt() { return false }
     if f.auto && !f.primary { return false }
-    if f.unique && f.kind == noeTypeBool() { return false }
     if f.refTable != "" && f.kind != noeTypeInt() { return false }
     return true
 }
@@ -521,7 +523,18 @@ function noeDualCreate(db: *NoeDatabaseState, p: *NoeDualPlan): isize {
         if f.refTable != "" {
             let target: isize = noeFindTable(db, f.refTable)
             if target < 0 as isize { return -302 as isize }
-            let col: isize = noeFindField(db, target as usize, f.refColumn)
+            let col: isize = -1 as isize
+            if f.refColumn != "" { col = noeFindField(db, target as usize, f.refColumn) }
+            else {
+                let k: usize = 0 as usize
+                while k < db.tables[target as usize].fieldCount {
+                    if db.tables[target as usize].fields[k].isKey {
+                        if col >= 0 as isize { return -302 as isize }
+                        col = k as isize
+                    }
+                    k = k + 1 as usize
+                }
+            }
             if col < 0 as isize { return -302 as isize }
             let key: *NoeFieldDef = &db.tables[target as usize].fields[col as usize]
             if !key.isKey || key.kind != noeTypeInt() { return -302 as isize }
@@ -630,7 +643,6 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
             // Explicit values for auto keys cannot safely advance the legacy sequence.
             if t.fields[cols[i]].auto { return -303 as isize }
             row[cols[i]] = p.values[i].cell
-            if t.fields[cols[i]].kind == noeTypeBool() && (t.fields[cols[i]].unique || t.fields[cols[i]].isKey) { return -303 as isize }
             i = i + 1 as usize
         }
         let status: isize = noeInsertRow(db, ti as usize, slice(row, t.fieldCount))
