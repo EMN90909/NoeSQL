@@ -1,4 +1,4 @@
-# Dual query frontends — experimental milestone
+# Dual query frontends — v0.9.6 experimental milestone
 
 **Status:** source implementation; compilation, runtime, durability and cross-version
 compatibility qualification pending. Do not use a production database with this branch.
@@ -9,7 +9,7 @@ The older untagged DSL parser is retained for legacy WAL replay and the legacy
 
 Both syntaxes lower to `NoeDualPlan` in Database/noesql_dual.noqeri. The plan carries
 typed literals, an operation, table, projection/assignment names and a single
-optional equality predicate. The common executor resolves catalog names and
+optional typed comparison predicate. The common executor resolves catalog names and
 checks value types before operating on the existing NoeDatabaseState and
 relational primitives. This is distinct from the older bounded in-memory
 NoeIrPlan API; unifying those two IRs and adding an optimizer are future work.
@@ -33,7 +33,7 @@ for this experimental auto-key behavior. SERIAL is not a full PostgreSQL
 sequence implementation. Native schema/insert field separators are commas.
 SQL folds unquoted ASCII identifiers to lowercase; native identifiers are
 case-sensitive. SQL text uses single quotes with doubled apostrophes.
-Native text uses double quotes without escape syntax. CLI accepts one line
+Native text uses double quotes with doubled double quotes. CLI accepts one line
 and one statement only; result display is human-readable, not a stable wire format.
 
 ## Implemented source surface (not a compatibility certification)
@@ -60,15 +60,44 @@ append a restricted non-key field; populated tables accept nullable additions
 only. DROP TABLE name / name drop use RESTRICT and reject dependent schemas.
 No cascade, rename, column removal, general migration or default expressions.
 
-Positional $1 through $16 placeholders can be bound using noeDualCompileBound
-and noeDualExecuteBound with typed NoeDualLiteral arguments. The bound plan
-is in-memory only: durable parameter serialization, CLI bindings and driver
-integration remain unimplemented. Do not interpolate untrusted parameters.
-Explicit NULL values, defaults, quoted identifiers, comments, expressions,
-multiple assignments, JOIN, aggregates, CTEs, views, transaction SQL
-statements, translator, formatter, LSP and wire protocol remain outstanding.
-Full-table mutations and explicit auto-key or key mutation remain rejected.
-The existing 16-table, 16-column, 512-row-per-table caps still apply.
+Positional $1 through $16 placeholders are bound through noeDualCompileBound
+and noeDualExecuteBound with typed NoeDualLiteral arguments. The WAL API
+noeWalEngineExecuteBound serializes a validated bound DML plan into the same
+dialect with escaped literals. This is not a binary bind protocol and is not
+exposed through the CLI or network. NoeDualTranslate translates the supported
+unaggregated, unjoined SELECT/INSERT/UPDATE/DELETE subset in both directions;
+unsupported DDL, join and aggregate plans return an empty string. Identifiers
+whose SQL case folding would change their meaning are rejected.
+
+Explicit NULL in INSERT/UPDATE is distinguished from omitted values; equality
+with NULL never matches. BEGIN/COMMIT/ROLLBACK are available through
+NoeDualSessionExecute, with one session per engine and read-your-writes.
+The one-shot CLI rejects transaction control rather than claiming to retain
+a session across invocations.
+
+A bounded inner equijoin accepts qualified projections and one equality
+condition across two distinct tables. Example:
+```sql
+SELECT users.name, orders.amount FROM users JOIN orders ON users.id = orders.user_id
+```
+```noe
+users get users.name, orders.amount join orders on users.id == orders.user_id
+```
+Joins do not yet support aliases, self/outer joins, sorting, filtering,
+aggregation, or wildcard projections. Results are bounded to fewer than 512
+joined rows unless a smaller limit is supplied.
+
+COUNT(*), COUNT(column), SUM(integer), MIN and MAX and one GROUP BY/group
+key are supported in source. Only one aggregate, optionally preceded by
+the group column, is allowed. Empty SUM/MIN/MAX return NULL, COUNT returns
+zero, and signed SUM overflow is rejected. Grouped ORDER BY is unsupported.
+
+Defaults in the strict grammar, quoted identifiers, comments, complex
+expressions, multiple assignments, general migrations, CTEs, subqueries,
+views, window functions, stored procedures, formatter, LSP and PostgreSQL
+wire protocol remain outstanding. Full-table mutations and explicit
+auto-key or key mutation remain rejected. Existing engine capacities
+(16 tables, 16 columns, 512 rows per table) still apply.
 
 Legacy improvements: parser size and WAL limits now align, direct insert and
 delete check table bounds, boolean uniqueness is checked on insert, secured
@@ -87,13 +116,20 @@ replay. SELECT is not logged as a mutation; a locked refresh returns row and
 column indices into the engine's local snapshot, valid until the next engine
 operation. The caller must consume results before reusing the engine.
 
-**Critical release blocker:** older engines do not recognize these tagged WAL
-images and do not reliably reject incompatible WALs. A durable format version
-or capability fence and downgrade tests must land before enabling this on
-production databases. Back up existing databases and use a separate test database.
-This branch does not make authorization, parameterization, or network API
-claims. The strict frontend is for trusted local calls only, not an untrusted
-network boundary. Do not concatenate untrusted values into query text.
+A source-level compatibility fence now publishes NQDB0004 snapshots before
+tagged WAL writes, using noeWalEngineEnableDual under the writer lock. New
+readers accept both NQDB0003 and NQDB0004; old readers' magic checks reject
+NQDB0004. The CLI upgrades on the first strict mutation; the API requires
+explicit enablement before a tagged mutation. The upgrade is irreversible
+for older binaries. Stop legacy direct-snapshot writers, back up before
+upgrading, and use disposable databases while qualification is pending.
+Previously generated tagged WALs without the fence are rejected, not silently
+replayed. Cross-version and crash tests have not yet verified this fence.
+The direct-snapshot writer lock differs from the WAL lock, so mixed-version
+direct writes are not covered by the fence. This remains a release blocker.
+
+The strict frontend is for trusted local calls only, not an untrusted network
+boundary. Full authorization and parameter protocol qualification remain open.
 
 ## Verification
 
@@ -105,22 +141,22 @@ make test NOQERI=/path/to/noqeri
 Regression tests exercise sorting, checked integer boundaries, schema changes, typed bindings, SQL/native interoperability, exact literals, rejected
 stacked queries, unknown syntax, typed predicates, unique and FK preflight,
 mixed-language transaction commit, reopen/replay and rollback. They are included
-in the existing Makefile CI target. Test source is committed; execution results
-must be obtained from CI with the exact compiler revision. The historical
+in the Makefile test target. Test source is committed; execute locally using
+an installed, pinned Noqeri compiler. No GitHub Actions run is required. The historical
 NoeSQL audit remains applicable until individually remediated and qualified.
 
 ## Remaining release gates
 
 1. Compile and run all tests with pinned Noqeri SDK; run native AOT and
    single-binary qualification, fuzz parser/lexer and validate resource bounds.
-2. Enforce durable compatibility fence, crash injection, replay validation,
+2. Qualify the new compatibility fence, crash injection, replay validation,
    index correctness and legacy/strict parity; fix the outstanding P0 engine issues.
-3. Add typed parameter binding and a single trusted catalog-bound IR;
+3. Qualify typed parameter binding and consolidate into a single trusted catalog-bound IR;
    qualify full i64, expand NULL semantics, constraints, schema migrations and session
    transaction statements; secure all execution entrypoints.
-4. Qualify ORDER BY; implement JOIN, GROUP BY, aggregates, subqueries, CTEs, views
+4. Qualify ORDER BY, bounded JOIN/GROUP BY/aggregates; implement subqueries, CTEs, views
    and cost-based plans; compare supported SQL semantics with PostgreSQL.
-5. Add translation from the typed plan, formal grammar, formatter and LSP;
+5. Qualify and extend translation from the typed plan, formal grammar, formatter and LSP;
    integrate Noebase only after a stable driver API exists.
 6. Implement protocol, ORM and transaction compatibility independently;
    do not advertise PostgreSQL compatibility before conformance testing.
@@ -128,3 +164,7 @@ NoeSQL audit remains applicable until individually remediated and qualified.
 ## Follow-up validation record
 
 The repaired CLI shell blob `0786bbd02653dfd126f0c0c66b005a936be0fba3` passed `bash -n` and eight isolated transport cases using a mock SDK (SQL/DSL dispatch, arity, multiline, ASCII and UTF-8 byte limits, failure status and help). These checks do not execute query semantics. Native regression and CI results remain pending. The branch must not be merged as production-qualified until the compiler and downgrade/replay gates pass.
+
+## v0.9.6 local validation record
+
+Local `bash -n bin/noesql` passed. All eight transport tests passed locally in 2.711 seconds with a mock runtime. The exact tested Git blobs are `0786bbd02653dfd126f0c0c66b005a936be0fba3` (runner) and `d654705855f41224341067675eb10d3d0c6f31db` (test). No GitHub Actions tests were invoked for this milestone. The local environment does not contain the Noqeri SDK and cannot resolve github.com to clone the compiler. Consequently native query execution, downgrade, durability, conformance, and AOT qualification have not been performed. v0.9.6 is a development milestone, not a production release.
