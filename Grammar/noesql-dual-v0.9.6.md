@@ -59,7 +59,7 @@ The shared projection, aggregate, assignments, names and literal productions are
 - IN accepts one uncorrelated single-column table scan, without nested filters or recursive subqueries. NULL comparisons do not match.
 - UPDATE may assign multiple distinct non-key, non-auto fields; all constraints are preflighted before mutation. A WHERE predicate is mandatory.
 - Additive ALTER accepts scalar literal defaults and preflights backfill constraints; no destructive column migrations. DROP TABLE is RESTRICT only. One integer primary key per table. Native inferred foreign-key column names cannot translate to SQL without catalog context; explicit ref table(column) is translatable.
-- The canonical serializer provides formatting and translation of supported plans; no LSP service, PostgreSQL wire protocol, persistent views or stored procedures are implemented. Restricted CTEs and ranking windows are described below.
+- The canonical serializer provides formatting and translation of supported plans; no LSP service, PostgreSQL wire protocol, materialized views or stored procedures are implemented. Restricted CTEs and ranking windows are described below.
 - Transaction control is session-only; one-shot CLI commands do not retain sessions. The compatibility fence and native regression tests must pass before production use.
 
 ## Additional bounded read grammar
@@ -72,3 +72,14 @@ window_projection = [qualified, {",", qualified}, ","], window;
 ```
 
 A CTE is one nonrecursive projection/filter over one base table; its outer SELECT must name that CTE. No CTE joins or nested CTE predicates. The window projection may have scalar columns before one ranking window and may not combine with joins or aggregates. Ranking is computed before final LIMIT. Group ordering accepts a single group key. The formatter/translator CLI uses the shared plan renderer. Native qualification remains pending.
+
+## Persistent view DDL (bounded)
+
+```ebnf
+sql_create_view = "create", "view", name, "as", "select", names, "from", name, ["where", predicate];
+noe_create_view = "view", name, "as", "(", name, "get", names, ["where", predicate], ")";
+sql_drop_view = "drop", "view", name;
+noe_drop_view = name, "drop", "view";
+```
+
+One base table, named columns and one optional non-subquery predicate; parameters in definitions are forbidden. A view is read-only, and shares the table namespace. A dependent view prevents dropping its base table. Up to 16 persisted views, each definition no more than 512 bytes. Native qualification pending.
