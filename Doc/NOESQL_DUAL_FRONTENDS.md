@@ -87,14 +87,14 @@ COUNT(*), COUNT(column), SUM(integer), MIN and MAX support up to eight
 aggregate expressions and eight group keys, with a total projection cap of
 16. HAVING compares a selected aggregate with a typed literal or bound
 parameter. Empty SUM/MIN/MAX return NULL, COUNT returns zero, and signed SUM
-overflow is rejected. Grouped ORDER BY and AVG remain unsupported.
+overflow is rejected. Grouped ORDER BY on one grouping key is supported; aggregate-expression ordering and AVG remain unsupported.
 
 Uncorrelated IN (SELECT column FROM table) and native IN (table get column)
 are supported; arbitrary subqueries remain outstanding. UPDATE supports
 multiple distinct field assignments with statement-level constraint preflight.
 
-General migrations, quoted identifiers, comments, complex expressions, CTEs,
-persistent views, window functions, stored procedures, LSP and PostgreSQL
+General migrations, quoted identifiers, comments, complex expressions, recursive and general CTEs,
+persistent views, general window functions, stored procedures, LSP and PostgreSQL
 wire protocol remain outstanding. Full-table mutations and explicit auto-key
 or key mutation remain rejected. Existing engine capacities
 (16 tables, 16 columns, 512 rows per table) still apply.
@@ -172,3 +172,13 @@ Local `bash -n bin/noesql` passed. All eight transport tests passed locally in 2
 ## Advanced-query follow-up
 
 The formal bounded grammar is in `Grammar/noesql-dual-v0.9.6.md`. Native regression source now covers outer/self joins, multi-column grouping, multiple aggregates, HAVING, IN subqueries, multi-column update atomicity, literal defaults, additive backfill and canonical translation. Local Bash validation and all eight SDK-independent CLI transport tests passed again (2.162 seconds), with exact Git blob hashes matching the earlier record. No Actions tests were invoked. Native execution remains blocked by the missing local SDK and DNS failure; no production or full PostgreSQL compatibility claim is made.
+
+## Follow-up: CTE, grouped ordering, windows and tooling
+
+The native source implements grouped ordering by one projected group key, sorting group values and aggregate cells together before LIMIT. One nonrecursive, read-only CTE may project named columns from a base table and apply one typed predicate; its outer SELECT reads only those columns and combines the CTE filter with its own. Nested/recursive CTEs, CTE joins and mutation CTEs are rejected. Single-table ROW_NUMBER, RANK and DENSE_RANK support one optional partition key and one required window order key. Rankings run over filtered rows before LIMIT; window ordering is independent from final output ordering. Multiple windows, joined windows, frames and analytic aggregates remain unsupported.
+
+The canonical renderer is exposed as `./bin/noesql format sql 'SELECT id FROM users'` and `./bin/noesql translate sql noe 'SELECT id FROM users'`. The native compiler must execute the actual renderer; shell transport tests use a mock. The CLI has a one-line argument transport and is not a language server.
+
+### Local results
+
+Bash syntax passed, and all 11 mock-transport tests passed locally in 3.829 seconds. Git blob hashes were verified: runner `6815ed9726b960392decd5efbc8e5c5e05ede72b`, tests `089f6ac67f487f2c5fe0d330c4641c6850e8f640`. No GitHub Actions tests were invoked. Native compiler absent, DNS unavailable. Native CTE/window/grouping/translation regression cases were added but not executed. PR #30 remains unqualified for merging under the local-test-before-merge requirement.
