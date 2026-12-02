@@ -639,7 +639,7 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
         print("ERROR:parse_failed:" + noeIntToString(parsed as i64))
         return parsed
     }
-    if plan.operation >= 8 {
+    if plan.operation >= 8 && plan.operation <= 10 {
         print("ERROR:transaction_requires_persistent_session")
         return -310 as isize
     }
