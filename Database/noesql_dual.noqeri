@@ -27,6 +27,8 @@ record NoeDualField {
     auto: bool
     refTable: string
     refColumn: string
+    hasDefault: bool
+    defaultValue: NoeDualLiteral
 }
 record NoeDualPlan {
     operation: int
@@ -256,6 +258,7 @@ function noeDualReadField(c: *NoeDualCursor, f: *NoeDualField): bool {
     f.auto = false
     f.refTable = ""
     f.refColumn = ""
+    f.hasDefault = false
     if c.dialect == 2 && noeDualTake(c, "ref") {
         f.kind = noeTypeInt()
         f.refTable = noeDualName(c)
@@ -281,6 +284,11 @@ function noeDualReadField(c: *NoeDualCursor, f: *NoeDualField): bool {
             if !noeDualTake(c, "null") { return false }
             f.required = true
         } else if c.dialect == 2 && noeDualTake(c, "required") { f.required = true }
+        else if (c.dialect == 1 && noeDualTake(c, "default")) || (c.dialect == 2 && noeDualTake(c, "=")) {
+            if f.hasDefault || !noeDualReadLiteral(c, &f.defaultValue) { return false }
+            if f.defaultValue.parameter != 0 as usize || f.defaultValue.cell.isNull || f.defaultValue.kind != f.kind { return false }
+            f.hasDefault = true
+        }
         else if noeDualTake(c, "unique") { f.unique = true }
         else if c.dialect == 2 && noeDualTake(c, "auto") { f.auto = true; f.required = true }
         else if c.dialect == 1 && noeDualTake(c, "references") {
@@ -293,7 +301,7 @@ function noeDualReadField(c: *NoeDualCursor, f: *NoeDualField): bool {
     }
     // Existing persistent engine supports only single integer primary keys.
     if f.primary && f.kind != noeTypeInt() { return false }
-    if f.auto && !f.primary { return false }
+    if f.auto && (!f.primary || f.hasDefault) { return false }
     if f.refTable != "" && f.kind != noeTypeInt() { return false }
     return true
 }
@@ -735,6 +743,12 @@ function noeDualSortBefore(kind: int, a: *NoeRowCell, b: *NoeRowCell, desc: bool
     return order < 0
 }
 
+function noeDualInstallDefault(db: *NoeDatabaseState, ti: usize, ci: usize, f: *NoeDualField): void {
+    if !f.hasDefault { return }
+    if f.kind == noeTypeInt() { noeSetFieldDefaultInt(db, ti, ci, f.defaultValue.cell.intVal) }
+    else if f.kind == noeTypeText() { noeSetFieldDefaultText(db, ti, ci, f.defaultValue.cell.textVal) }
+    else if f.kind == noeTypeBool() { noeSetFieldDefaultBool(db, ti, ci, f.defaultValue.cell.boolVal) }
+}
 function noeDualCreate(db: *NoeDatabaseState, p: *NoeDualPlan): isize {
     let i: usize = 0 as usize
     while i < p.count {
@@ -767,6 +781,7 @@ function noeDualCreate(db: *NoeDatabaseState, p: *NoeDualPlan): isize {
         let f: *NoeDualField = &p.fields[i]
         let added: isize = noeAddField(db, t as usize, f.name, f.kind, f.required, f.unique, f.primary, f.auto, f.refTable)
         if added < 0 as isize { db.tableCount = db.tableCount - 1 as usize; return added }
+        noeDualInstallDefault(db, t as usize, added as usize, f)
         i = i + 1 as usize
     }
     return 0 as isize
@@ -1105,10 +1120,14 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
         if p.count != 1 as usize || t.fieldCount >= 16 as usize { return -301 as isize }
         let f: *NoeDualField = &p.fields[0]
         if noeFindField(db, ti as usize, f.name) >= 0 as isize { return -302 as isize }
-        // Only nullable non-key fields can be appended to a populated table.
-        if f.primary || f.auto || f.refTable != "" || (f.required && t.rowCount > 0 as usize) { return -304 as isize }
+        // Additive migration preflight: an existing row needs a non-null
+        // default for a required field; identical unique defaults cannot
+        // be backfilled across more than one row.
+        if f.primary || f.auto || f.refTable != "" || (f.required && !f.hasDefault && t.rowCount > 0 as usize) { return -304 as isize }
+        if f.unique && f.hasDefault && t.rowCount > 1 as usize { return -203 as isize }
         let added: isize = noeAddField(db, ti as usize, f.name, f.kind, f.required, f.unique, false, false, "")
         if added < 0 as isize { return added }
+        noeDualInstallDefault(db, ti as usize, added as usize, f)
         let r: usize = 0 as usize
         while r < t.rowCount {
             let cell: *NoeRowCell = &t.cells[r * 16 as usize + added as usize]
@@ -1116,6 +1135,7 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
             cell.intVal = 0 as i64
             cell.boolVal = false
             cell.textVal = ""
+            if f.hasDefault { cell[0] = f.defaultValue.cell }
             r = r + 1 as usize
         }
         return 0 as isize
@@ -1445,6 +1465,12 @@ function noeDualRenderField(f: *NoeDualField, dialect: int): string {
         }
     }
     if f.unique { result = result + " unique" }
+    if f.hasDefault {
+        let value: string = noeDualRenderLiteral(&f.defaultValue, dialect)
+        if value == "" { return "" }
+        if dialect == 1 { result = result + " default " + value }
+        else { result = result + " = " + value }
+    }
     return result
 }
 function noeDualRenderDDL(p: *NoeDualPlan, dialect: int, tableName: string): string {
