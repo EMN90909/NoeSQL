@@ -55,9 +55,20 @@ The shared projection, aggregate, assignments, names and literal productions are
 ## Semantic restrictions
 
 - One two-input equijoin; aliases must be explicit AS and distinct. Self-joins require distinct visible names. Outer joins NULL-extend missing sides; joined results use a sentinel row reference, not a stored row. Overflow of the bounded result set is an error before limit application.
-- Up to eight grouping keys and eight aggregates, with a combined projection cap of 16. Group key projections precede aggregates. All selected scalar columns must appear in GROUP BY. HAVING compares an aggregate already present in the projection with a typed literal or bound parameter. COUNT, SUM, MIN and MAX are supported; SUM is checked signed integer arithmetic. AVG and exact decimal types are not implemented. Grouped ordering and grouping over joins are not supported.
+- Up to eight grouping keys and eight aggregates, with a combined projection cap of 16. Group key projections precede aggregates. All selected scalar columns must appear in GROUP BY. HAVING compares an aggregate already present in the projection with a typed literal or bound parameter. COUNT, SUM, MIN and MAX are supported; SUM is checked signed integer arithmetic. AVG and exact decimal types are not implemented. Grouped ordering by one group key is supported; grouping over joins is not supported.
 - IN accepts one uncorrelated single-column table scan, without nested filters or recursive subqueries. NULL comparisons do not match.
 - UPDATE may assign multiple distinct non-key, non-auto fields; all constraints are preflighted before mutation. A WHERE predicate is mandatory.
 - Additive ALTER accepts scalar literal defaults and preflights backfill constraints; no destructive column migrations. DROP TABLE is RESTRICT only. One integer primary key per table. Native inferred foreign-key column names cannot translate to SQL without catalog context; explicit ref table(column) is translatable.
-- The canonical serializer provides formatting and translation of supported plans; no LSP service, PostgreSQL wire protocol, CTEs, persistent views, window functions or stored procedures are implemented.
+- The canonical serializer provides formatting and translation of supported plans; no LSP service, PostgreSQL wire protocol, persistent views or stored procedures are implemented. Restricted CTEs and ranking windows are described below.
 - Transaction control is session-only; one-shot CLI commands do not retain sessions. The compatibility fence and native regression tests must pass before production use.
+
+## Additional bounded read grammar
+
+```ebnf
+sql_cte = "with", name, "as", "(", "select", names, "from", name, ["where", predicate], ")", select;
+noe_cte = "with", name, "as", "(", name, "get", names, ["where", predicate], ")", select;
+window = ("row_number" | "rank" | "dense_rank"), "(", ")", "over", "(", ["partition", "by", name], "order", "by", name, ["asc" | "desc"], ")";
+window_projection = [qualified, {",", qualified}, ","], window;
+```
+
+A CTE is one nonrecursive projection/filter over one base table; its outer SELECT must name that CTE. No CTE joins or nested CTE predicates. The window projection may have scalar columns before one ranking window and may not combine with joins or aggregates. Ranking is computed before final LIMIT. Group ordering accepts a single group key. The formatter/translator CLI uses the shared plan renderer. Native qualification remains pending.
