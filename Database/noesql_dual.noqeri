@@ -43,6 +43,10 @@ record NoeDualPlan {
     aggregateCount: usize
     aggregateOps: [int; 8]
     aggregateNames: [string; 8]
+    windowOp: int
+    windowPartition: string
+    windowOrder: string
+    windowDescending: bool
     groupCount: usize
     groupNames: [string; 8]
     groupName: string
@@ -363,6 +367,25 @@ function noeDualReadProjection(c: *NoeDualCursor, p: *NoeDualPlan): bool {
         let name: string = noeDualQualifiedName(c)
         if name == "" { return false }
         if noeDualTake(c, "(") {
+            if name == "row_number" || name == "rank" || name == "dense_rank" {
+                if p.aggregateCount != 0 as usize || p.windowOp != 0 || p.count >= 16 as usize { return false }
+                if !noeDualTake(c, ")") || !noeDualTake(c, "over") || !noeDualTake(c, "(") { return false }
+                if noeDualTake(c, "partition") {
+                    if !noeDualTake(c, "by") { return false }
+                    p.windowPartition = noeDualName(c)
+                    if p.windowPartition == "" { return false }
+                }
+                if !noeDualTake(c, "order") || !noeDualTake(c, "by") { return false }
+                p.windowOrder = noeDualName(c)
+                if p.windowOrder == "" { return false }
+                if noeDualTake(c, "desc") { p.windowDescending = true }
+                else { noeDualTake(c, "asc") }
+                if !noeDualTake(c, ")") { return false }
+                p.windowOp = 5
+                if name == "rank" { p.windowOp = 6 }
+                else if name == "dense_rank" { p.windowOp = 7 }
+                return true
+            }
             if p.aggregateCount >= 8 as usize { return false }
             let op: int = 0
             if name == "count" { op = 1 }
@@ -541,7 +564,7 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
             }
             p.groupName = p.groupNames[0]
         }
-        if p.joinTable != "" && (p.groupName != "" || p.predicate == 9) { return false }
+        if p.joinTable != "" && (p.groupName != "" || p.predicate == 9 || p.windowOp != 0) { return false }
         if p.joinTable == "" && p.tableAlias != "" { return false }
         if p.aggregate != 0 {
             if p.count != p.groupCount || p.count + p.aggregateCount > 16 as usize { return false }
@@ -628,6 +651,10 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     plan.aggregate = 0
     plan.aggregateName = ""
     plan.aggregateCount = 0 as usize
+    plan.windowOp = 0
+    plan.windowPartition = ""
+    plan.windowOrder = ""
+    plan.windowDescending = false
     plan.groupCount = 0 as usize
     plan.groupName = ""
     plan.havingIndex = -1 as isize
@@ -1128,6 +1155,82 @@ function noeDualJoin(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResult
     return 0 as isize
 }
 
+// Window rank is evaluated over the full filtered input, before LIMIT.
+function noeDualWindow(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPlan, out: *NoeDualResult, matches: usize): isize {
+    let order: isize = noeFindField(db, out.tableIndex, p.windowOrder)
+    if order < 0 as isize { return -302 as isize }
+    let oc: usize = order as usize
+    let part: isize = -1 as isize
+    if p.windowPartition != "" {
+        part = noeFindField(db, out.tableIndex, p.windowPartition)
+        if part < 0 as isize { return -302 as isize }
+    }
+    let sorted: [usize; 512]
+    let i: usize = 0 as usize
+    while i < matches {
+        sorted[i] = out.rows[i]
+        let j: usize = i
+        while j > 0 as usize {
+            let a: usize = sorted[j]
+            let b: usize = sorted[j - 1 as usize]
+            let av: *NoeRowCell = &t.cells[a * 16 as usize + oc]
+            let bv: *NoeRowCell = &t.cells[b * 16 as usize + oc]
+            let peer: bool = (av.isNull && bv.isNull) || noeDualEqual(t.fields[oc].kind, av, bv)
+            if !noeDualSortBefore(t.fields[oc].kind, av, bv, p.windowDescending) && !(peer && a < b) { break }
+            sorted[j] = b; sorted[j - 1 as usize] = a; j = j - 1 as usize
+        }
+        i = i + 1 as usize
+    }
+    out.aggregateCount = 1 as usize
+    out.aggregate = p.windowOp
+    out.aggregateKind = noeTypeInt()
+    out.aggregateOps[0] = p.windowOp
+    out.aggregateKinds[0] = noeTypeInt()
+    i = 0 as usize
+    while i < matches {
+        let row: usize = out.rows[i]
+        let key: *NoeRowCell = &t.cells[row * 16 as usize + oc]
+        let position: i64 = 1 as i64
+        let rank: i64 = 1 as i64
+        let dense: i64 = 1 as i64
+        let previous: usize = 512 as usize
+        let j: usize = 0 as usize
+        while j < matches {
+            let candidate: usize = sorted[j]
+            if candidate == row { break }
+            let samePartition: bool = true
+            if part >= 0 as isize {
+                let pc: usize = part as usize
+                let a: *NoeRowCell = &t.cells[row * 16 as usize + pc]
+                let b: *NoeRowCell = &t.cells[candidate * 16 as usize + pc]
+                samePartition = (a.isNull && b.isNull) || noeDualEqual(t.fields[pc].kind, a, b)
+            }
+            if samePartition {
+                position = position + 1 as i64
+                let val: *NoeRowCell = &t.cells[candidate * 16 as usize + oc]
+                let peer: bool = (key.isNull && val.isNull) || noeDualEqual(t.fields[oc].kind, key, val)
+                if !peer {
+                    rank = rank + 1 as i64
+                    let distinct: bool = true
+                    if previous < 512 as usize {
+                        let prior: *NoeRowCell = &t.cells[previous * 16 as usize + oc]
+                        distinct = !((val.isNull && prior.isNull) || noeDualEqual(t.fields[oc].kind, val, prior))
+                    }
+                    if distinct { dense = dense + 1 as i64 }
+                    previous = candidate
+                }
+            }
+            j = j + 1 as usize
+        }
+        let cell: *NoeRowCell = &out.aggregateValues[i]
+        cell.isNull = false; cell.textVal = ""; cell.boolVal = false
+        cell.intVal = position
+        if p.windowOp == 6 { cell.intVal = rank }
+        else if p.windowOp == 7 { cell.intVal = dense }
+        i = i + 1 as usize
+    }
+    return 0 as isize
+}
 export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResult): isize {
     if db == null || p == null || out == null { return -300 as isize }
     out.affected = 0 as usize
@@ -1309,6 +1412,10 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
             i = 0 as usize
             while i < p.count { out.columns[i] = cols[i]; i = i + 1 as usize }
             out.columnCount = p.count
+        }
+        if p.windowOp != 0 {
+            let status: isize = noeDualWindow(db, t, p, out, matches)
+            if status != 0 as isize { return status }
         }
         out.rowCount = matches
         if p.limit < matches { out.rowCount = p.limit }
@@ -1589,6 +1696,23 @@ export function noeDualRender(p: *NoeDualPlan, dialect: int): string {
             if names != "" { names = names + ", " }
             names = names + func + "(" + col + ")"
             i = i + 1 as usize
+        }
+        if p.windowOp != 0 {
+            let func: string = "row_number"
+            if p.windowOp == 6 { func = "rank" }
+            else if p.windowOp == 7 { func = "dense_rank" }
+            let order: string = noeDualRenderName(p.windowOrder, dialect)
+            if order == "" { return "" }
+            if names != "" { names = names + ", " }
+            names = names + func + "() over ("
+            if p.windowPartition != "" {
+                let part: string = noeDualRenderName(p.windowPartition, dialect)
+                if part == "" { return "" }
+                names = names + "partition by " + part + " "
+            }
+            names = names + "order by " + order
+            if p.windowDescending { names = names + " desc" }
+            names = names + ")"
         }
         if names == "" { return "" }
         if dialect == 1 { result = "select " + names + " from " + tableName }
