@@ -1472,7 +1472,9 @@ export function noeWalEngineExecute(engine: *NoeWalEngine, tx: *NoeWalTx, statem
     // 1. Validate statement size against durable WAL frame capacity BEFORE memory execution
     let stmtLen: usize = textLength(statement)
     if stmtLen == 0 as usize { return 0 as isize }
-    if stmtLen > 2000 as usize {
+    let maxStatement: usize = 1024 as usize
+    if noeWalDualDialect(statement) != 0 { maxStatement = 1029 as usize }
+    if stmtLen > maxStatement {
         // Reject oversized statement immediately: rollback transaction to release lock & prevent dangling state
         noeWalEngineRollback(engine, tx)
         return -115 as isize
