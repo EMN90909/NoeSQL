@@ -1,6 +1,6 @@
 # NoeSQL: Pure Noqeri Relational Database Engine
 
-**Engine Version:** 0.9.5-pure-noqeri  
+**Engine Version:** 0.9.6-pure-noqeri  
 **Architecture:** 100% Pure Noqeri Native Execution (Zero Rust, Zero Zig, Zero C/C++, Zero JS)  
 **Primary Repository:** `EMN90909/NoeSQL` (branch `main`)  
 **License:** GPL-3.0-only  
