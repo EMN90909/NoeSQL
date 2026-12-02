@@ -587,7 +587,6 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
             if !noeDualReadLiteral(c, &p.havingValue) { return false }
         }
         if (c.dialect == 1 && noeDualTake(c, "order")) || (c.dialect == 2 && noeDualTake(c, "sort")) {
-            if p.aggregate != 0 { return false }
             if c.dialect == 1 && !noeDualTake(c, "by") { return false }
             p.sortName = noeDualQualifiedName(c)
             if p.sortName == "" { return false }
@@ -929,6 +928,39 @@ function noeDualAggregate(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPl
         }
         groups = kept
     }
+    // GROUP BY ordering uses an output key, not an arbitrary base row.
+    if p.sortName != "" {
+        let order: isize = -1 as isize
+        a = 0 as usize
+        while a < p.groupCount {
+            if p.groupNames[a] == p.sortName { order = groupCols[a] as isize; break }
+            a = a + 1 as usize
+        }
+        if order < 0 as isize { return -302 as isize }
+        let col: usize = order as usize
+        i = 1 as usize
+        while i < groups {
+            let j: usize = i
+            while j > 0 as usize {
+                let lr: usize = out.rows[j]
+                let rr: usize = out.rows[j - 1 as usize]
+                if !noeDualSortBefore(t.fields[col].kind, &t.cells[lr * 16 as usize + col], &t.cells[rr * 16 as usize + col], p.descending) { break }
+                out.rows[j] = rr
+                out.rows[j - 1 as usize] = lr
+                a = 0 as usize
+                while a < out.aggregateCount {
+                    let left: *NoeRowCell = noeDualAggregateCell(out, j, a)
+                    let right: *NoeRowCell = noeDualAggregateCell(out, j - 1 as usize, a)
+                    let tmp: NoeRowCell = left[0]
+                    left[0] = right[0]
+                    right[0] = tmp
+                    a = a + 1 as usize
+                }
+                j = j - 1 as usize
+            }
+            i = i + 1 as usize
+        }
+    }
     out.rowCount = groups
     if p.limit < groups { out.rowCount = p.limit }
     return 0 as isize
@@ -1106,7 +1138,7 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
     while initCol < 16 as usize { out.columnSources[initCol] = 0; initCol = initCol + 1 as usize }
     out.rowCount = 0 as usize
     out.columnCount = 0 as usize
-    if p.operation < 1 || p.operation > 7 || p.count > 16 as usize { return -301 as isize }
+    if p.operation < 1 || p.operation > 7 || p.count > 16 as usize || p.aggregateCount > 8 as usize || p.groupCount > 8 as usize || p.limit > 512 as usize { return -301 as isize }
     if p.operation == 1 {
         if p.count == 0 as usize { return -301 as isize }
         return noeDualCreate(db, p)
