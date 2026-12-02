@@ -170,6 +170,11 @@ record NoeTableData {
     cells: [NoeRowCell; 8192]
 }
 
+record NoeStoredView {
+    name: string
+    baseTable: string
+    definition: string
+}
 record NoeDatabaseState {
     name: string
     tableCount: usize
@@ -177,6 +182,9 @@ record NoeDatabaseState {
     generation: u64
     inTransaction: bool
     dualFormat: bool
+    snapshotFormat: int
+    viewCount: usize
+    views: [NoeStoredView; 16]
     lastTxId: u64
 }
 
@@ -190,6 +198,8 @@ export function noeEngineInit(db: *NoeDatabaseState, dbName: string): void {
     db.generation = 1 as u64
     db.inTransaction = false
     db.dualFormat = false
+    db.snapshotFormat = 3
+    db.viewCount = 0 as usize
     db.lastTxId = 0 as u64
 }
 
@@ -216,8 +226,16 @@ export function noeFindField(db: *NoeDatabaseState, tableIdx: usize, fieldName: 
     return -1 as isize
 }
 
+export function noeFindView(db: *NoeDatabaseState, name: string): isize {
+    let i: usize = 0 as usize
+    while i < db.viewCount {
+        if db.views[i].name == name { return i as isize }
+        i = i + 1 as usize
+    }
+    return -1 as isize
+}
 export function noeCreateTable(db: *NoeDatabaseState, name: string): isize {
-    if noeFindTable(db, name) >= 0 as isize {
+    if noeFindTable(db, name) >= 0 as isize || noeFindView(db, name) >= 0 as isize {
         return -1 as isize // Table already exists
     }
     if db.tableCount >= 16 as usize {
@@ -541,13 +559,17 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     // Magic: "NQDB0003"
     let magic: [u8; 8] = [78 as u8, 81 as u8, 68 as u8, 66 as u8, 48 as u8, 48 as u8, 48 as u8, 51 as u8]
     // NQDB0005 adds defaultText to the field record. Older readers must reject it.
-    if db.dualFormat { magic[7] = 53 as u8 }
+    // NQDB0006 adds a view catalog after the table payload.
+    if db.dualFormat { magic[7] = 54 as u8 }
     let wMagic: isize = file_write_all(genHandle as usize, slice(magic))
     if wMagic < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return wMagic }
     if noeWriteI64(genHandle as usize, nextGen as i64) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -20 as isize }
     if noeWriteU32(genHandle as usize, db.tableCount as u32) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -21 as isize }
     if noeWriteI64(genHandle as usize, db.lastTxId as i64) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -22 as isize }
-    if noeWriteU32(genHandle as usize, 0 as u32) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -23 as isize }
+    if db.viewCount > 16 as usize || (!db.dualFormat && db.viewCount != 0 as usize) {
+        file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -23 as isize
+    }
+    if noeWriteU32(genHandle as usize, db.viewCount as u32) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -23 as isize }
 
     // 5. Serialize Tables, Field Definitions, and Actual Rows
     let tIdx: usize = 0 as usize
@@ -630,6 +652,14 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
         tIdx = tIdx + 1 as usize
     }
 
+    let vIdx: usize = 0 as usize
+    while vIdx < db.viewCount {
+        let view: *NoeStoredView = &db.views[vIdx]
+        if noeWriteString(genHandle as usize, view.name) < 0 as isize || noeWriteString(genHandle as usize, view.baseTable) < 0 as isize || noeWriteString(genHandle as usize, view.definition) < 0 as isize {
+            file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -43 as isize
+        }
+        vIdx = vIdx + 1 as usize
+    }
     // 6. Fsync and compute authentic SHA-256 checksum over entire snapshot payload
     let syncPages: isize = file_sync(genHandle as usize)
     file_close(genHandle as usize)
@@ -755,6 +785,8 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     // 9. Release lock
     file_unlock(lockHandle as usize)
     file_close(lockHandle as usize)
+    db.snapshotFormat = 3
+    if db.dualFormat { db.snapshotFormat = 6 }
     return 0 as isize
 }
 
@@ -785,7 +817,7 @@ export function noeDbCheckV3(db: *NoeDatabaseState, dbPath: string): isize {
 
     // Check NQDB0003
     if buf[0] != 78 as u8 || buf[1] != 81 as u8 || buf[2] != 68 as u8 || buf[3] != 66 as u8 ||
-       buf[4] != 48 as u8 || buf[5] != 48 as u8 || buf[6] != 48 as u8 || (buf[7] != 51 as u8 && buf[7] != 52 as u8 && buf[7] != 53 as u8) {
+       buf[4] != 48 as u8 || buf[5] != 48 as u8 || buf[6] != 48 as u8 || (buf[7] != 51 as u8 && buf[7] != 52 as u8 && buf[7] != 53 as u8 && buf[7] != 54 as u8) {
         return -5 as isize // Bad magic
     }
     return 0 as isize // Verified
@@ -866,8 +898,10 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         return -60 as isize // Failed to read magic
     }
 
-    db.dualFormat = magicBuf[7] == 52 as u8 || magicBuf[7] == 53 as u8
-    let hasTextDefaults: bool = magicBuf[7] == 53 as u8
+    db.snapshotFormat = (magicBuf[7] - 48 as u8) as int
+    db.dualFormat = db.snapshotFormat >= 4
+    let hasTextDefaults: bool = db.snapshotFormat >= 5
+    db.viewCount = 0 as usize
     let genI64: i64 = 0 as i64
     let rGen: isize = noeReadI64(h as usize, &genI64)
     if rGen < 0 as isize {
@@ -905,6 +939,10 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         return -64 as isize // Failed to read padding
     }
 
+    if (db.snapshotFormat < 6 && padU32 != 0 as u32) || padU32 > 16 as u32 {
+        file_close(h as usize)
+        return -64 as isize
+    }
     // Deserialize each table
     let tIdx: usize = 0 as usize
     while tIdx < db.tableCount {
@@ -1060,6 +1098,24 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         tIdx = tIdx + 1 as usize
     }
 
+    let vIdx: usize = 0 as usize
+    while vIdx < padU32 as usize {
+        let st: isize = 0 as isize
+        let name: string = noeReadStringChecked(h as usize, &st)
+        if st < 0 as isize || name == "" || noeFindTable(db, name) >= 0 as isize || noeFindView(db, name) >= 0 as isize {
+            file_close(h as usize); return -78 as isize
+        }
+        let base: string = noeReadStringChecked(h as usize, &st)
+        if st < 0 as isize || noeFindTable(db, base) < 0 as isize { file_close(h as usize); return -78 as isize }
+        let definition: string = noeReadStringChecked(h as usize, &st)
+        if st < 0 as isize || definition == "" { file_close(h as usize); return -78 as isize }
+        db.views[vIdx].name = name
+        db.views[vIdx].baseTable = base
+        db.views[vIdx].definition = definition
+        db.viewCount = db.viewCount + 1 as usize
+        vIdx = vIdx + 1 as usize
+    }
+    if file_seek(h as usize, 0 as i64, 1) != payloadSize as isize { file_close(h as usize); return -78 as isize }
     file_close(h as usize)
     return 0 as isize // Successfully reconstructed
 }
