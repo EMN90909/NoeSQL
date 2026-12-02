@@ -8,6 +8,7 @@ test: no-js no-c-family no-rust-zig
 	          tests/noesql_native_api.noqeri \
 	          tests/noesql_native_index.noqeri \
 	          tests/noesql_native_ir.noqeri \
+	          tests/test_dual_frontends.noqeri \
 	          tests/noesql_native_security.noqeri \
 	          tests/noesql_zig_relational.noqeri \
 	          tests/test_wal_noqeri.noqeri \
