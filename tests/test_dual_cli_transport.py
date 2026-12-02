@@ -63,6 +63,23 @@ status.write_text(os.environ.get('MOCK_STATUS','0'))
     def test_error(self):
         self.assertNotEqual(self.invoke("sql", "db", "SELECT *", status="-1").returncode, 0)
 
+    def test_format(self):
+        result = self.invoke("format", "sql", "SELECT * FROM users")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "format\nsql\nSELECT * FROM users\n")
+
+    def test_translate(self):
+        result = self.invoke("translate", "sql", "noe", "SELECT * FROM users")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "translate\nsql\nnoe\nSELECT * FROM users\n")
+
+    def test_invalid_translate(self):
+        for args in [("translate", "sql", "noe"), ("translate", "invalid", "noe", "x"),
+                     ("translate", "sql", "invalid", "x"), ("format", "sql", "x"*1025),
+                     ("format", "noe", ""), ("format", "sql", "SELECT\n*")]:
+            with self.subTest(args=args):
+                self.assertNotEqual(self.invoke(*args).returncode, 0)
+
     def test_help(self):
         result = self.invoke("help")
         self.assertEqual(result.returncode, 0)
