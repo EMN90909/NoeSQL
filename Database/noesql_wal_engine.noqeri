@@ -1956,3 +1956,24 @@ export function noeDaemonHandleRequest(engine: *NoeWalEngine, request: string): 
 }
 
 
+
+// Bind typed values first, then encode a canonical literal-only WAL statement.
+// This uses the same grammar and quoting rules as the shared query translator.
+// Reject oversized or unsupported plans before mutation.
+export function noeWalEngineExecuteBound(engine: *NoeWalEngine, tx: *NoeWalTx, source: string, dialect: int, args: []NoeDualLiteral): isize {
+    if engine == null || tx == null || !tx.inProgress { return -1 as isize }
+    let plan: NoeDualPlan
+    let parsed: isize = noeDualCompileBound(source, dialect, args, &plan)
+    if parsed != 0 as isize || (plan.operation != 2 && plan.operation != 4 && plan.operation != 5) {
+        noeWalEngineRollback(engine, tx)
+        if parsed != 0 as isize { return parsed }
+        return -305 as isize
+    }
+    let encoded: string = noeDualRender(&plan, dialect)
+    if encoded == "" {
+        noeWalEngineRollback(engine, tx)
+        return -306 as isize
+    }
+    if dialect == 1 { return noeWalEngineExecute(engine, tx, "SQL1:" + encoded) }
+    return noeWalEngineExecute(engine, tx, "NOE1:" + encoded)
+}
