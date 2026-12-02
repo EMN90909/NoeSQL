@@ -657,16 +657,22 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
             let c: usize = 0 as usize
             while c < result.columnCount {
                 let col: usize = result.columns[c]
-                let cell: *NoeRowCell = &t.cells[result.rows[r] * 16 as usize + col]
+                let source: *NoeTableData = t
+                let row: usize = result.rows[r]
+                if result.columnSources[c] == 1 {
+                    source = &engine.db.tables[result.joinTableIndex]
+                    row = result.joinRows[r]
+                }
+                let cell: *NoeRowCell = &source.cells[row * 16 as usize + col]
                 let value: string = "NULL"
                 if !cell.isNull {
-                    if t.fields[col].kind == noeTypeInt() { value = noeIntToString(cell.intVal) }
-                    else if t.fields[col].kind == noeTypeBool() {
+                    if source.fields[col].kind == noeTypeInt() { value = noeIntToString(cell.intVal) }
+                    else if source.fields[col].kind == noeTypeBool() {
                         value = "false"
                         if cell.boolVal { value = "true" }
                     } else { value = cell.textVal }
                 }
-                print(t.fields[col].name + ": " + value)
+                print(source.fields[col].name + ": " + value)
                 c = c + 1 as usize
             }
             if result.aggregate != 0 {
