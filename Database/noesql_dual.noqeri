@@ -33,6 +33,13 @@ record NoeDualField {
 record NoeDualPlan {
     operation: int
     table: string
+    cteName: string
+    cteTable: string
+    cteCount: usize
+    cteColumns: [string; 16]
+    cteWhereName: string
+    ctePredicate: int
+    cteValue: NoeDualLiteral
     count: usize
     names: [string; 16]
     fields: [NoeDualField; 16]
@@ -636,6 +643,63 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     noeDualTake(c, ";")
     return c.kind == 0
 }
+// One read-only, nonrecursive CTE over a projected base table. The outer
+// plan reads the same snapshot, with the CTE filter applied before its own.
+function noeDualReadCte(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    p.cteName = noeDualName(c)
+    if p.cteName == "" || !noeDualTake(c, "as") || !noeDualTake(c, "(") { return false }
+    if c.dialect == 1 {
+        if !noeDualTake(c, "select") || !noeDualReadNames(c, p) || !noeDualTake(c, "from") { return false }
+        p.cteTable = noeDualName(c)
+    } else {
+        p.cteTable = noeDualName(c)
+        if !noeDualTake(c, "get") || !noeDualReadNames(c, p) { return false }
+    }
+    if p.cteTable == "" || p.cteTable == p.cteName || p.count == 0 as usize { return false }
+    p.cteCount = p.count
+    let i: usize = 0 as usize
+    while i < p.count { p.cteColumns[i] = p.names[i]; i = i + 1 as usize }
+    p.count = 0 as usize
+    if noeDualTake(c, "where") {
+        if !noeDualReadWhere(c, p) || p.predicate == 9 { return false }
+        p.cteWhereName = p.whereName
+        p.ctePredicate = p.predicate
+        if p.predicate < 7 { p.cteValue = p.whereValue }
+        p.hasWhere = false
+        p.predicate = 0
+    }
+    return noeDualTake(c, ")")
+}
+function noeDualCteAllows(p: *NoeDualPlan, name: string): bool {
+    if name == "" || name == "*" { return true }
+    let i: usize = 0 as usize
+    while i < p.cteCount {
+        if p.cteColumns[i] == name { return true }
+        i = i + 1 as usize
+    }
+    return false
+}
+function noeDualCteCheck(p: *NoeDualPlan): bool {
+    if p.operation != 3 || p.table != p.cteName || p.joinTable != "" || p.predicate == 9 { return false }
+    if p.hasWhere && !noeDualCteAllows(p, p.whereName) { return false }
+    if !noeDualCteAllows(p, p.sortName) || !noeDualCteAllows(p, p.windowPartition) || !noeDualCteAllows(p, p.windowOrder) { return false }
+    let i: usize = 0 as usize
+    while i < p.count {
+        if !noeDualCteAllows(p, p.names[i]) { return false }
+        i = i + 1 as usize
+    }
+    i = 0 as usize
+    while i < p.aggregateCount {
+        if !noeDualCteAllows(p, p.aggregateNames[i]) { return false }
+        i = i + 1 as usize
+    }
+    i = 0 as usize
+    while i < p.groupCount {
+        if !noeDualCteAllows(p, p.groupNames[i]) { return false }
+        i = i + 1 as usize
+    }
+    return true
+}
 export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan): isize {
     if plan == null || (dialect != 1 && dialect != 2) { return -300 as isize }
     let c: NoeDualCursor
@@ -646,6 +710,11 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     if c.count == 0 as usize || c.count > 1024 as usize { return -300 as isize }
     if stringToBytes(source, &c.bytes[0], 1024 as usize) != c.count { return -300 as isize }
     plan.operation = 0
+    plan.cteName = ""
+    plan.cteTable = ""
+    plan.cteCount = 0 as usize
+    plan.cteWhereName = ""
+    plan.ctePredicate = 0
     plan.count = 0 as usize
     plan.wildcard = false
     plan.aggregate = 0
@@ -673,7 +742,11 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     plan.descending = false
     plan.limit = 512 as usize
     noeDualNext(&c)
+    if noeDualTake(&c, "with") {
+        if !noeDualReadCte(&c, plan) { plan.operation = 0; return -301 as isize }
+    }
     if !noeDualParse(&c, plan) { plan.operation = 0; return -301 as isize }
+    if plan.cteName != "" && !noeDualCteCheck(plan) { plan.operation = 0; return -301 as isize }
     return 0 as isize
 }
 // Resolve positional parameters without text interpolation. Unbound placeholders
@@ -700,6 +773,9 @@ export function noeDualCompileBound(source: string, dialect: int, args: []NoeDua
             if !noeDualBindOne(&plan.values[i], args) { plan.operation = 0; return -306 as isize }
             i = i + 1 as usize
         }
+    }
+    if plan.ctePredicate > 0 && plan.ctePredicate < 7 {
+        if !noeDualBindOne(&plan.cteValue, args) { plan.operation = 0; return -306 as isize }
     }
     if plan.havingIndex >= 0 as isize {
         if !noeDualBindOne(&plan.havingValue, args) { plan.operation = 0; return -306 as isize }
@@ -1246,7 +1322,12 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
         if p.count == 0 as usize { return -301 as isize }
         return noeDualCreate(db, p)
     }
-    let ti: isize = noeFindTable(db, p.table)
+    let baseName: string = p.table
+    if p.cteName != "" {
+        if p.cteCount == 0 as usize || p.cteCount > 16 as usize || !noeDualCteCheck(p) { return -301 as isize }
+        baseName = p.cteTable
+    }
+    let ti: isize = noeFindTable(db, baseName)
     if ti < 0 as isize { return -302 as isize }
     let t: *NoeTableData = &db.tables[ti as usize]
     out.tableIndex = ti as usize
@@ -1353,6 +1434,28 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
             if !p.whereValue.cell.isNull && p.whereValue.kind != t.fields[pred].kind { return -303 as isize }
         }
     }
+    let cteCols: [usize; 16]
+    let ctePred: isize = -1 as isize
+    let ctePlan: NoeDualPlan
+    if p.cteName != "" {
+        i = 0 as usize
+        while i < p.cteCount {
+            let found: isize = noeFindField(db, ti as usize, p.cteColumns[i])
+            if found < 0 as isize { return -302 as isize }
+            cteCols[i] = found as usize
+            i = i + 1 as usize
+        }
+        if p.ctePredicate != 0 {
+            ctePred = noeFindField(db, ti as usize, p.cteWhereName)
+            if ctePred < 0 as isize { return -302 as isize }
+            ctePlan.predicate = p.ctePredicate
+            if p.ctePredicate < 7 {
+                if p.cteValue.parameter != 0 as usize { return -306 as isize }
+                if !p.cteValue.cell.isNull && p.cteValue.kind != t.fields[ctePred as usize].kind { return -303 as isize }
+                ctePlan.whereValue = p.cteValue
+            }
+        }
+    }
     let sub: *NoeTableData = null
     let subCol: usize = 0 as usize
     if p.hasWhere && p.predicate == 9 {
@@ -1367,6 +1470,10 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
     let matches: usize = 0 as usize
     let r: usize = 0 as usize
     while r < t.rowCount {
+        if ctePred >= 0 as isize {
+            let cp: usize = ctePred as usize
+            if !noeDualMatches(&ctePlan, t.fields[cp].kind, &t.cells[r * 16 as usize + cp]) { r = r + 1 as usize; continue }
+        }
         let matched: bool = !p.hasWhere
         if p.hasWhere {
             let cell: *NoeRowCell = &t.cells[r * 16 as usize + pred]
@@ -1404,7 +1511,11 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
                 i = i + 1 as usize
             }
         }
-        if p.wildcard {
+        if p.wildcard && p.cteName != "" {
+            i = 0 as usize
+            while i < p.cteCount { out.columns[i] = cteCols[i]; i = i + 1 as usize }
+            out.columnCount = p.cteCount
+        } else if p.wildcard {
             i = 0 as usize
             while i < t.fieldCount { out.columns[i] = i; i = i + 1 as usize }
             out.columnCount = t.fieldCount
@@ -1794,6 +1905,32 @@ export function noeDualRender(p: *NoeDualPlan, dialect: int): string {
         if !p.hasWhere { return "" }
         if dialect == 1 { result = "delete from " + tableName + " where " + whereText }
         else { result = tableName + " where " + whereText + " delete" }
+    }
+    if p.cteName != "" {
+        let inner: string = ""
+        let fields: string = ""
+        i = 0 as usize
+        while i < p.cteCount {
+            let field: string = noeDualRenderName(p.cteColumns[i], dialect)
+            if field == "" { return "" }
+            if i > 0 as usize { fields = fields + ", " }
+            fields = fields + field
+            i = i + 1 as usize
+        }
+        let base: string = noeDualRenderName(p.cteTable, dialect)
+        if base == "" { return "" }
+        if dialect == 1 { inner = "select " + fields + " from " + base }
+        else { inner = base + " get " + fields }
+        if p.ctePredicate != 0 {
+            let filter: NoeDualPlan
+            filter.whereName = p.cteWhereName
+            filter.predicate = p.ctePredicate
+            if p.ctePredicate < 7 { filter.whereValue = p.cteValue }
+            let predicate: string = noeDualRenderWhere(&filter, dialect)
+            if predicate == "" { return "" }
+            inner = inner + " where " + predicate
+        }
+        result = "with " + tableName + " as (" + inner + ") " + result
     }
     if textLength(result) > 1024 as usize { return "" }
     // Reject any representation that the destination frontend cannot parse.
