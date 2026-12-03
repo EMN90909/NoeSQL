@@ -44,6 +44,7 @@ test: no-js no-c-family no-rust-zig
 	@python3 tests/test_cli_tooling.py || exit 1
 	@python3 tests/test_database_paths.py || exit 1
 	@python3 tests/test_models_lsp.py || exit 1
+	@python3 tests/test_advanced_models_lsp.py || exit 1
 	@python3 tests/test_acid_isolation.py || exit 1
 	@echo "=== All Pure Noqeri Tests Passed ==="
 
@@ -89,6 +90,7 @@ test-mcp-local:
 
 test-models-local:
 	@NOQERI="$(NOQERI)" python3 tests/test_models_lsp.py
+	@NOQERI="$(NOQERI)" python3 tests/test_advanced_models_lsp.py
 
 package-vscode:
 	python3 Tooling/VSCode/package_vsix.py
