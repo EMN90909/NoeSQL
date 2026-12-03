@@ -141,3 +141,7 @@ See [stored procedures, PostgreSQL transport and ORM integration](Doc/NOESQL_PG_
 ### NoeQL
 
 NoeQL is the canonical name of the native query language; NoeSQL remains the database engine name. SQL and NoeQL use the same typed compiler and persistent engine. The old `noe` CLI spelling, dialect ID 2 and NOE1 WAL tag remain compatible. No storage migration is required for the rename.
+
+### Optional MCP adapter
+
+AI applications can use the optional native adapter under `Adapters/MCP` via stdio or authenticated loopback HTTP. It exposes read-only schema discovery and typed SQL/NoeQL queries. See [NoeQL and MCP architecture](Doc/NOEQL_MCP.md) and `make test-mcp-local`. Public remote deployment and native execution qualification remain pending; MCP is not a storage layer.
