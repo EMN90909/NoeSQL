@@ -352,3 +352,158 @@ export function noeSeriesPrune(engine: *NoeWalEngine,collection: string,cutoff: 
     if s==0 as isize { out[0]="{\"deleted\":"+noeIntToString(affected as i64)+"}" }
     return s
 }
+
+// Experimental bounded hierarchical proximity graph. Constructed from a
+// stable relational snapshot, not yet persisted. Exact cosine remains the
+// reference query. Each node has at most eight links per layer.
+function noeHnswDot(v: *float, a: usize, b: usize, dim: usize): float {
+    let s: float=0.0
+    let i: usize=0 as usize
+    while i<dim { s=s+v[a*64 as usize+i]*v[b*64 as usize+i]; i=i+1 as usize }
+    return s
+}
+function noeHnswLink(v: *float, links: *isize, a: usize, b: usize, layer: usize, dim: usize): void {
+    let start: usize=(a*5 as usize+layer)*8 as usize
+    let i: usize=0 as usize
+    let worst: usize=start
+    let low: float=2.0
+    while i<8 as usize {
+        let pos: usize=start+i
+        if links[pos]==b as isize { return }
+        if links[pos]<0 as isize { links[pos]=b as isize; return }
+        let score: float=noeHnswDot(v,a,links[pos] as usize,dim)
+        if score<low { low=score;worst=pos }
+        i=i+1 as usize
+    }
+    if noeHnswDot(v,a,b,dim)>low { links[worst]=b as isize }
+}
+export function noeFloatHnsw(engine: *NoeWalEngine, collection: string, json: string, k: usize, ef: usize, out: *string): isize {
+    let q: [float;64]
+    let dim: usize=0 as usize
+    if k==0 as usize || k>32 as usize || ef<k || ef>512 as usize || !noeFloatVector(json,&q[0],&dim) || !noeFloatNormalize(&q[0],dim) { return -321 as isize }
+    let r: NoeDualResult
+    let status: isize=noeModelRead(engine,noeModelName("vecf",collection),&r)
+    if status!=0 as isize { return status }
+    let t: *NoeTableData=&engine.db.tables[r.tableIndex]
+    if t.rowCount>512 as usize { return -325 as isize }
+    let values: [float;32768]
+    let links: [isize;20480]
+    let level: [usize;512]
+    let valid: [bool;512]
+    let scores: [float;512]
+    let seen: [bool;512]
+    let expanded: [bool;512]
+    let i: usize=0 as usize
+    while i<20480 as usize { links[i]=-1 as isize;i=i+1 as usize }
+    let row: usize=0 as usize
+    let entry: isize=-1 as isize
+    let top: usize=0 as usize
+    while row<t.rowCount {
+        let n: usize=0 as usize
+        if !noeFloatVector(t.cells[row*16 as usize+2 as usize].textVal,&values[row*64 as usize],&n) || n!=dim { return -327 as isize }
+        valid[row]=noeFloatNormalize(&values[row*64 as usize],dim)
+        seen[row]=false;expanded[row]=false
+        level[row]=0 as usize
+        if valid[row] {
+            // Deterministic geometric levels, capped at four.
+            let seed: usize=row+1 as usize
+            while seed%4 as usize==0 as usize && level[row]<4 as usize { level[row]=level[row]+1 as usize;seed=seed/4 as usize }
+            if entry<0 as isize || level[row]>top { entry=row as isize;top=level[row] }
+            let layer: usize=0 as usize
+            while layer<=level[row] {
+                let best: [usize;8]
+                let rank: [float;8]
+                let count: usize=0 as usize
+                i=0 as usize
+                while i<row {
+                    if valid[i] && level[i]>=layer {
+                        let score: float=noeHnswDot(&values[0],row,i,dim)
+                        let pos: usize=0 as usize
+                        while pos<count && rank[pos]>=score { pos=pos+1 as usize }
+                        if pos<8 as usize {
+                            if count<8 as usize { count=count+1 as usize }
+                            let j: usize=count-1 as usize
+                            while j>pos { best[j]=best[j-1 as usize];rank[j]=rank[j-1 as usize];j=j-1 as usize }
+                            best[pos]=i;rank[pos]=score
+                        }
+                    }
+                    i=i+1 as usize
+                }
+                i=0 as usize
+                while i<count {
+                    noeHnswLink(&values[0],&links[0],row,best[i],layer,dim)
+                    noeHnswLink(&values[0],&links[0],best[i],row,layer,dim)
+                    i=i+1 as usize
+                }
+                layer=layer+1 as usize
+            }
+            let dot: float=0.0
+            i=0 as usize
+            while i<dim { dot=dot+q[i]*values[row*64 as usize+i];i=i+1 as usize }
+            if dot>1.0 { dot=1.0 }
+            if dot< -1.0 { dot= -1.0 }
+            scores[row]=dot
+        }
+        row=row+1 as usize
+    }
+    if entry<0 as isize { out[0]="[]";return 0 as isize }
+    let current: usize=entry as usize
+    let layer: usize=top
+    while layer>0 as usize {
+        let changed: bool=true
+        while changed {
+            changed=false
+            let origin: usize=current
+            i=0 as usize
+            while i<8 as usize {
+                let next: isize=links[(origin*5 as usize+layer)*8 as usize+i]
+                if next>=0 as isize && scores[next as usize]>scores[current] { current=next as usize;changed=true }
+                i=i+1 as usize
+            }
+        }
+        layer=layer-1 as usize
+    }
+    seen[current]=true
+    let steps: usize=0 as usize
+    while steps<ef {
+        let best: isize=-1 as isize
+        row=0 as usize
+        while row<t.rowCount {
+            if seen[row] && !expanded[row] {
+                if best<0 as isize { best=row as isize }
+                else if scores[row]>scores[best as usize] { best=row as isize }
+            }
+            row=row+1 as usize
+        }
+        if best<0 as isize { break }
+        expanded[best as usize]=true
+        i=0 as usize
+        while i<8 as usize {
+            let next: isize=links[best as usize*40 as usize+i]
+            if next>=0 as isize { seen[next as usize]=true }
+            i=i+1 as usize
+        }
+        steps=steps+1 as usize
+    }
+    let result: string="["
+    let count: usize=0 as usize
+    while count<k {
+        let best: isize=-1 as isize
+        row=0 as usize
+        while row<t.rowCount {
+            if seen[row] {
+                if best<0 as isize { best=row as isize }
+                else if scores[row]>scores[best as usize] { best=row as isize }
+            }
+            row=row+1 as usize
+        }
+        if best<0 as isize { break }
+        seen[best as usize]=false
+        if count>0 as usize { result=result+"," }
+        result=result+"{\"key\":"+noeMcpQuote(t.cells[best as usize*16 as usize+1 as usize].textVal)+",\"cosinePpm\":"+noeIntToString((scores[best as usize]*1000000.0) as i64)+"}"
+        if textLength(result)>6000 as usize { return -325 as isize }
+        count=count+1 as usize
+    }
+    out[0]=result+"]"
+    return 0 as isize
+}
