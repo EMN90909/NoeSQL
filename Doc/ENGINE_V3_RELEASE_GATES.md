@@ -53,10 +53,10 @@ Updated: 2026-10-26. **Do not ship this branch as production-ready.** It is a st
 
 ### Initial CLI commands
 ```sh
-noesql explain existing.noedb 'users get id,name sort id'
-noesql schema-check existing.noedb migration.noe
-noesql backup existing.noedb archived.noedb
-noesql restore archived.noedb newly-restored.noedb
+noesql explain existing[retired-extension] 'users get id,name sort id'
+noesql schema-check existing[retired-extension] migration.noe
+noesql backup existing[retired-extension] archived[retired-extension]
+noesql restore archived[retired-extension] newly-restored[retired-extension]
 ```
 
 `schema-check` is an in-memory dry run: it DOES NOT record or apply a migration. Backup holds the source database lock while copying, then atomically publishes a validated checkpointed file. It is not a fully non-blocking MVCC backup system. Destination paths must not exist, and file directories must be trusted/private.

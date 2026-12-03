@@ -34,7 +34,7 @@ These values are still encoded as Rust `Value::Text` and stored in the existing 
 
 ## SQLite and PostgreSQL interoperability
 
-The `interop::export_sql` API and `noesql export-sql <db.noedb> <sqlite|postgres> <new.sql>` CLI generate a bounded (16 MiB) logical SQL export for an **empty target database**. Properly quote identifiers and string literals, preserve scalar rows, integer/boolean/NULL values, date/UUID types where supported, and PostgreSQL binary hex as `decode(..., 'hex')`. The exporter rejects stored named queries, indexes, default expressions and reference constraints rather than dropping their semantics.
+The `interop::export_sql` API and `noesql export-sql <db[retired-extension]> <sqlite|postgres> <new.sql>` CLI generate a bounded (16 MiB) logical SQL export for an **empty target database**. Properly quote identifiers and string literals, preserve scalar rows, integer/boolean/NULL values, date/UUID types where supported, and PostgreSQL binary hex as `decode(..., 'hex')`. The exporter rejects stored named queries, indexes, default expressions and reference constraints rather than dropping their semantics.
 
 **Limitations:** The tool does not connect to SQLite/PostgreSQL, import SQL, stream large datasets, migrate sequences or prove result parity. Do not call this a drop-in adapter or complete interoperability.
 
