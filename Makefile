@@ -1,6 +1,6 @@
 NOQERI ?= /home/antigravity/EMN90909/Noqeri/build/noqeri
 
-.PHONY: test no-js no-c-family no-rust-zig clean run
+.PHONY: test test-pg-local no-js no-c-family no-rust-zig clean run
 
 test: no-js no-c-family no-rust-zig
 	@bash -n bin/noesql
@@ -11,6 +11,8 @@ test: no-js no-c-family no-rust-zig
 	          tests/noesql_native_index.noqeri \
 	          tests/noesql_native_ir.noqeri \
 	          tests/test_dual_frontends.noqeri \
+	          tests/test_procedures.noqeri \
+	          tests/test_pg_codec.noqeri \
 	          tests/noesql_native_security.noqeri \
 	          tests/noesql_zig_relational.noqeri \
 	          tests/test_wal_noqeri.noqeri \
@@ -68,3 +70,6 @@ run:
 
 clean:
 	rm -rf *.noedb *.backup *.restored *.lck tmp_*
+
+test-pg-local:
+	@NOQERI="$(NOQERI)" bash scripts/test-pg-local.sh
