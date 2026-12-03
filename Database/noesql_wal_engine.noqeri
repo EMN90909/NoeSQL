@@ -145,6 +145,28 @@ export function noeWalEngineReadDual(engine: *NoeWalEngine, source: string, dial
     return status
 }
 
+ // Read-only typed public boundary for external adapters; cap results without
+ // interpolating user data or enabling write transactions.
+export function noeWalEngineReadBound(engine: *NoeWalEngine, source: string, dialect: int, args: []NoeDualLiteral, maxRows: usize, out: *NoeDualResult): isize {
+    if engine == null || !engine.walOpen || out == null || maxRows == 0 as usize || maxRows > 512 as usize { return -300 as isize }
+    let plan: NoeDualPlan
+    let status: isize = noeDualCompileBound(source, dialect, args, &plan)
+    if status != 0 as isize { return status }
+    if plan.operation != 3 { return -305 as isize }
+    if plan.limit < maxRows { maxRows = plan.limit }
+    // Keep query semantics unchanged: cap only after execution. A query whose
+    // complete result exceeds engine capacity fails rather than truncates.
+    let locked: isize = file_lock(engine.lockFd, true)
+    if locked < 0 as isize { return locked }
+    status = noeWalEngineRefresh(engine)
+    if status == 0 as isize {
+        status = noeDualApply(&engine.db, &plan, out)
+        if status == 0 as isize && out.rowCount > maxRows { out.rowCount = maxRows }
+    }
+    file_unlock(engine.lockFd)
+    return status
+}
+
 function noeWalGetParentDir(path: string): string {
     let buf: [u8; 1024]
     let pLen: usize = stringToBytes(path, &buf[0], 1024 as usize)
