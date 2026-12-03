@@ -231,7 +231,7 @@ export function noeCliCheck(dbPath: string): isize {
         return -2 as isize
     }
     let engine: NoeWalEngine
-    let oRes: isize = noeWalEngineOpenExisting(&engine, dbPath)
+    let oRes: isize = noeWalEngineOpenCanonical(&engine, dbPath, false)
     if oRes != 0 as isize {
         print("[-] Check Failed: Could not open database (Status: " + noeIntToString(oRes as i64) + ")")
         return oRes
@@ -316,7 +316,7 @@ export function noeCliCheck(dbPath: string): isize {
 }
 
 export function noeCliBackup(srcPath: string, targetPath: string): isize {
-    if srcPath == "" || targetPath == "" {
+    if !noeDatabasePathCanonical(srcPath) || !noeDatabasePathCanonical(targetPath) {
         print("[-] Usage: noesql backup <sourceDb> <targetDb>")
         return -1 as isize
     }
@@ -334,7 +334,7 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
     print("    Target: " + targetPath)
 
     let engine: NoeWalEngine
-    let oRes: isize = noeWalEngineOpenExisting(&engine, srcPath)
+    let oRes: isize = noeWalEngineOpenCanonical(&engine, srcPath, false)
     if oRes != 0 as isize {
         print("[-] Failed to open source database (Status: " + noeIntToString(oRes as i64) + ")")
         return oRes
@@ -461,7 +461,7 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
 }
 
 export function noeCliRestore(backupPath: string, targetPath: string): isize {
-    if backupPath == "" || targetPath == "" {
+    if !noeDatabasePathCanonical(backupPath) || !noeDatabasePathCanonical(targetPath) {
         print("[-] Usage: noesql restore <backupPath> <targetDb>")
         return -1 as isize
     }
@@ -497,7 +497,7 @@ export function noeCliExplain(dbPath: string, stmt: string): isize {
     print("================================================================")
 
     let engine: NoeWalEngine
-    let oRes: isize = noeWalEngineOpenExisting(&engine, dbPath)
+    let oRes: isize = noeWalEngineOpenCanonical(&engine, dbPath, false)
     if oRes != 0 as isize {
         print("[-] EXPLAIN Failed: Could not open database (Status: " + noeIntToString(oRes as i64) + ")")
         return oRes
@@ -607,7 +607,7 @@ export function noeCliQuery(dbPath: string, stmt: string): isize {
     }
 
     let engine: NoeWalEngine
-    let oRes: isize = noeWalEngineOpen(&engine, dbPath)
+    let oRes: isize = noeWalEngineOpenCanonical(&engine, dbPath, true)
     if oRes != 0 as isize {
         print("ERROR:open_failed:" + noeIntToString(oRes as i64))
         return oRes
@@ -659,7 +659,7 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
         return noeCliQuery(dbPath, "NOE1:" + stmt)
     }
     let engine: NoeWalEngine
-    let opened: isize = noeWalEngineOpenExisting(&engine, dbPath)
+    let opened: isize = noeWalEngineOpenCanonical(&engine, dbPath, false)
     if opened != 0 as isize { return opened }
     let result: NoeDualResult
     let status: isize = noeWalEngineReadDual(&engine, stmt, dialect, &result)
@@ -748,8 +748,8 @@ export function noeCliModel(dbPath: string, request: string): isize {
     if noeModelName(model, collection) == "" { return -321 as isize }
     let engine: NoeWalEngine
     let status: isize = 0 as isize
-    if noeModelIsMutation(noeJsonString(&json, root, "op")) { status = noeWalEngineOpen(&engine, dbPath) }
-    else { status = noeWalEngineOpenExisting(&engine, dbPath) }
+    if noeModelIsMutation(noeJsonString(&json, root, "op")) { status = noeWalEngineOpenCanonical(&engine, dbPath, true) }
+    else { status = noeWalEngineOpenCanonical(&engine, dbPath, false) }
     if status != 0 as isize { return status }
     let result: string = ""
     status = noeModelDispatch(&engine, request, &result)
