@@ -32,20 +32,20 @@ print(os.environ["NOESQL_PG_PORT"])
                               env=env, capture_output=True, text=True, timeout=5)
 
     def test_requires_opt_in(self):
-        self.assertNotEqual(self.invoke("db", opt_in="0").returncode, 0)
+        self.assertNotEqual(self.invoke("db.noeql", opt_in="0").returncode, 0)
 
     def test_requires_password(self):
-        self.assertNotEqual(self.invoke("db", password="").returncode, 0)
-        self.assertNotEqual(self.invoke("db", password="too short").returncode, 0)
+        self.assertNotEqual(self.invoke("db.noeql", password="").returncode, 0)
+        self.assertNotEqual(self.invoke("db.noeql", password="too short").returncode, 0)
 
     def test_port_validation(self):
         for port in ["0", "65536", "-1", "not-a-port", "123456"]:
             with self.subTest(port=port):
-                self.assertNotEqual(self.invoke("db", port).returncode, 0)
+                self.assertNotEqual(self.invoke("db.noeql", port).returncode, 0)
 
     def test_arity(self):
         self.assertNotEqual(self.invoke().returncode, 0)
-        self.assertNotEqual(self.invoke("db", "55432", "extra").returncode, 0)
+        self.assertNotEqual(self.invoke("db.noeql", "55432", "extra").returncode, 0)
 
     def test_default_port(self):
         result = self.invoke("demo.noeql")
@@ -53,9 +53,9 @@ print(os.environ["NOESQL_PG_PORT"])
         self.assertEqual(result.stdout, "demo.noeql\n55432\n")
 
     def test_explicit_port_and_path(self):
-        result = self.invoke("/tmp/demo database", "55433")
+        result = self.invoke("/tmp/demo database.noeql", "55433")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "/tmp/demo database\n55433\n")
+        self.assertEqual(result.stdout, "/tmp/demo database.noeql\n55433\n")
         self.assertNotIn("local-test-password", result.stdout + result.stderr)
 
 
