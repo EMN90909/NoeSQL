@@ -38,6 +38,8 @@ test: no-js no-c-family no-rust-zig
 	          tests/test_slotted_page.noqeri \
 	          tests/test_disk_catalog.noqeri \
 	          tests/test_disk_records.noqeri \
+	          tests/test_disk_overflow.noqeri \
+	          tests/test_disk_vacuum.noqeri \
 	          Programs/noesql.noqeri; do \
 		echo "Running $$f ..."; \
 		$(NOQERI) run "$$f" || exit 1; \
@@ -50,6 +52,7 @@ test: no-js no-c-family no-rust-zig
 	@python3 tests/test_database_paths.py || exit 1
 	@python3 tests/test_models_lsp.py || exit 1
 	@python3 tests/test_advanced_models_lsp.py || exit 1
+	@python3 tests/test_disk_executor.py || exit 1
 	@python3 tests/test_acid_isolation.py || exit 1
 	@echo "=== All Pure Noqeri Tests Passed ==="
 
@@ -107,3 +110,7 @@ test-vscode-local:
 .PHONY: test-storage-local
 test-storage-local:
 	@NOQERI="$(NOQERI)" bash scripts/test-storage-local.sh
+
+.PHONY: qualify-storage-scale
+qualify-storage-scale:
+	@NOQERI="$(NOQERI)" bash scripts/qualify-storage-scale.sh

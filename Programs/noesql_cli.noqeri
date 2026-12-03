@@ -779,7 +779,19 @@ function noeCliDiskInit(path: string): isize {
     if fs_create_directory(path)<0 as isize { return -341 as isize }
     let p: NoeDiskPager
     let s: isize=noeDiskOpen(&p,path,true)
-    if s==0 as isize { noeDiskClose(&p);print("{\"ok\":true}") }
+    if s==0 as isize {
+        noeDiskClose(&p)
+        let bytes: [u8;2048]
+        let n: usize=stringToBytes(path,&bytes[0],2048 as usize)
+        if n!=textLength(path) { return -341 as isize }
+        let pos: usize=n
+        while pos>0 as usize && bytes[pos-1 as usize]!=47 as u8 { pos=pos-1 as usize }
+        let parent: string="."
+        if pos==1 as usize { parent="/" }
+        else if pos>1 as usize { parent=bytesToString(&bytes[0],pos-1 as usize) }
+        if fs_directory_sync(parent)<0 as isize { return -343 as isize }
+        print("{\"ok\":true}")
+    }
     return s
 }
 function noeCliDiskVacuum(path: string): isize {
@@ -819,6 +831,20 @@ function noeCliDiskFile(path: string,collection: string,key: string,file: string
     return s
 }
 
+function noeCliDiskDeleteFile(path: string,collection: string,key: string): isize {
+    if !noeDatabasePathCanonical(path) || noeModelName("kv",collection)=="" || key=="" { return -341 as isize }
+    let p: NoeDiskPager
+    let s: isize=noeDiskOpen(&p,path,false)
+    if s!=0 as isize { return s }
+    let empty: [u8;0]
+    let next: u64=0 as u64
+    s=noeDiskCollectionSet(&p,p.root,"blob_"+collection,6 as u8,key,slice(empty),true,&next)
+    if s==0 as isize { s=noeDiskCommit(&p,next) }
+    else if !p.poisoned { noeDiskRollback(&p) }
+    noeDiskClose(&p)
+    if s==0 as isize { print("{\"ok\":true}") }
+    return s
+}
 export function noeCliDispatch(reqPath: string, statusPath: string): isize {
     let cmd: string = noeCliReadLine(reqPath, 0 as usize)
     if cmd == "" {
@@ -834,6 +860,7 @@ export function noeCliDispatch(reqPath: string, statusPath: string): isize {
     let status: isize = 0 as isize
     if cmd=="disk-init" { status=noeCliDiskInit(arg1) }
     else if cmd=="disk-vacuum" { status=noeCliDiskVacuum(arg1) }
+    else if cmd=="disk-delete-file" { status=noeCliDiskDeleteFile(arg1,arg2,arg3) }
     else if cmd=="disk-put-file" || cmd=="disk-get-file" {
         status=noeCliDiskFile(arg1,arg2,arg3,noeCliReadLine(reqPath,4 as usize),cmd=="disk-put-file")
     } else if cmd == "doctor" {

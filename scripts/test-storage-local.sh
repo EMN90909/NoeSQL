@@ -11,9 +11,10 @@ if [[ ! -f ../Noqeri/Lib/std/file.noqeri ]]; then
     exit 2
 fi
 export NOQERI="$(command -v "$sdk")"
-for test in tests/test_series_codec.noqeri tests/test_series_snapshot.noqeri tests/test_slotted_page.noqeri tests/test_disk_catalog.noqeri tests/test_disk_records.noqeri; do
+for test in tests/test_series_codec.noqeri tests/test_series_snapshot.noqeri tests/test_slotted_page.noqeri tests/test_disk_catalog.noqeri tests/test_disk_records.noqeri tests/test_disk_overflow.noqeri tests/test_disk_vacuum.noqeri; do
     echo "Running $test"
     "$NOQERI" run "$test"
 done
 python3 tests/test_advanced_models_lsp.py
+python3 tests/test_disk_executor.py
 echo "Storage component qualification completed"

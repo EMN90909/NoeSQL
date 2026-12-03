@@ -13,7 +13,7 @@ export function noeDiskModelExecute(p: *NoeDiskPager,request: string,out: *strin
     let key: string=noeJsonString(&j,root,"key")
     let op: string=noeJsonString(&j,root,"op")
     let name: string=noeModelName(model,collection)
-    if name=="" || key=="" || textLength(key)>128 as usize || key=="@schema" { return -321 as isize }
+    if name=="" || key=="" || textLength(key)>128 as usize || (model=="doc" && key=="@schema") { return -321 as isize }
     let kind: u8=0 as u8
     if model=="kv" { kind=1 as u8 }
     else if model=="doc" { kind=2 as u8 }
@@ -22,7 +22,8 @@ export function noeDiskModelExecute(p: *NoeDiskPager,request: string,out: *strin
         let buf: [u8;8192]
         let used: usize=0 as usize
         let s: isize=noeDiskCollectionGet(p,p.root,name,kind,key,slice(buf),&used)
-        if s!=0 as isize { return -323 as isize }
+        if s==1 as isize { return -323 as isize }
+        if s!=0 as isize { return -324 as isize }
         out[0]=bytesToString(&buf[0],used)
         if !noeModelJson(out[0],model=="doc") { return -324 as isize }
         return 0 as isize
