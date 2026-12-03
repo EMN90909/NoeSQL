@@ -22,6 +22,9 @@ function main(): void {
     require(noeDualSessionExecute(&engine, &session, "CALL add_event(5, true)", 1, &result) < 0 as isize, "wrong typed argument")
     require(noeDualSessionExecute(&engine, &session, "CREATE PROCEDURE invalid(text) AS 'CALL add_event($1, true)'", 1, &result) < 0 as isize, "nested procedure rejected")
     require(noeDualSessionExecute(&engine, &session, "CREATE PROCEDURE invalid(text) AS 'INSERT INTO events (name) VALUES ($2)'", 1, &result) < 0 as isize, "undeclared parameter rejected")
+    require(noeDualSessionExecute(&engine, &session, "CREATE PROCEDURE bad_type(int) AS 'INSERT INTO events (name) VALUES ($1)'", 1, &result) < 0 as isize, "procedure argument type checked at definition")
+    require(noeDualSessionExecute(&engine, &session, "CREATE PROCEDURE bad_table(text) AS 'INSERT INTO missing (name) VALUES ($1)'", 1, &result) < 0 as isize, "missing dependency rejected")
+    require(noeDualSessionExecute(&engine, &session, "DROP TABLE events", 1, &result) < 0 as isize, "stored procedure blocks dependent table drop")
     let args: [NoeDualLiteral; 2]
     args[0].kind = noeTypeText(); args[0].parameter = 0 as usize; args[0].cell.isNull = false
     args[0].cell.textVal = "O'Brien; DROP TABLE events"
