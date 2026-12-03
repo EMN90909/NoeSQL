@@ -280,6 +280,9 @@ export function noeSeriesDownsample(engine: *NoeWalEngine,collection: string,fir
     let s: isize=noeModelRead(engine,noeModelName("ts",collection),&r)
     if s!=0 as isize { return s }
     let t: *NoeTableData=&engine.db.tables[r.tableIndex]
+    let cutoff: i64 = 0 as i64
+    s = noeSeriesCutoff(t,&cutoff)
+    if s != 0 as isize { return s }
     let stamp: [i64;512]
     let sums: [i64;512]
     let mins: [i64;512]
@@ -291,7 +294,7 @@ export function noeSeriesDownsample(engine: *NoeWalEngine,collection: string,fir
         let at: usize=row*16 as usize
         let x: i64=t.cells[at+3 as usize].intVal
         let y: i64=t.cells[at+4 as usize].intVal
-        if x>=first && x<=last {
+        if t.cells[at+1 as usize].textVal!="@retention" && x>=cutoff && x>=first && x<=last {
             let bucket: i64=(x/width)*width
             let i: usize=0 as usize
             while i<n && stamp[i]!=bucket { i=i+1 as usize }

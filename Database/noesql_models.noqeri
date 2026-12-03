@@ -168,7 +168,7 @@ export function noeModelGet(engine: *NoeWalEngine, model: string, collection: st
 }
 export function noeModelRemove(engine: *NoeWalEngine, model: string, collection: string, key: string): isize {
     if model != "doc" && model != "kv" && model != "vec" && model != "vecf" && model != "ts" { return -321 as isize }
-    if model == "doc" && key == "@schema" { return -321 as isize }
+    if (model == "doc" && key == "@schema") || (model == "ts" && key == "@retention") { return -321 as isize }
     let name: string = noeModelName(model, collection)
     if name == "" { return -321 as isize }
     let session: NoeModelSession

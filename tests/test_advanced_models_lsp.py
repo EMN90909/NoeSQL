@@ -71,6 +71,18 @@ class AdvancedModels(unittest.TestCase):
         self.assertLessEqual(r[2]["cosinePpm"],-999999)
         self.model("vecf","embedding","cosine",value=[0,0],k=1,ok=False)
 
+    def test_persistent_retention(self):
+        now=int(time.time()*1000)
+        self.model("ts","metrics","append",timestamp=1,sample=5,value={})
+        self.model("ts","metrics","append",timestamp=now,sample=7,value={})
+        self.model("ts","metrics","retention",retentionMs=60000)
+        self.assertEqual(self.model("ts","metrics","aggregate",first=0,last=9223372036854775807)["count"],1)
+        self.model("ts","metrics","append",timestamp=1,sample=8,value={},ok=False)
+        self.model("ts","metrics","delete",key="@retention",ok=False)
+        self.model("ts","metrics","retention",retentionMs=0)
+        self.model("ts","metrics","append",timestamp=1,sample=8,value={})
+        self.assertEqual(self.model("ts","metrics","aggregate",first=0,last=9223372036854775807)["count"],2)
+
     def test_downsample_and_prune(self):
         for t,v in ((10,1),(15,3),(20,7)):
             self.model("ts","metrics","append",timestamp=t,sample=v,value={})
