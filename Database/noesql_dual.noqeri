@@ -493,7 +493,7 @@ function noeDualReadLimit(c: *NoeDualCursor, p: *NoeDualPlan): bool {
         return true
     }
     let n: i64 = p.limitParameter.cell.intVal
-    if p.limitParameter.kind != noeTypeInt() || n < 0 as i64 || (!c.diskProfile && n > 512 as i64) || n > 2147483647 as i64 { return false }
+    if p.limitParameter.kind != noeTypeInt() || n < 0 as i64 || (!c.diskProfile && n > 512 as i64) { return false }
     p.limit = n as usize
     return true
 }
@@ -994,7 +994,7 @@ function noeDualCompileProfile(source: string, dialect: int, plan: *NoeDualPlan,
     plan.sortName = ""
     plan.descending = false
     plan.limit = 512 as usize
-    if disk { plan.limit = 2147483647 as usize }
+    if disk { plan.limit = 9223372036854775807 as usize }
     plan.limitParameter.parameter = 0 as usize
     noeDualNext(&c)
     if noeDualTake(&c, "with") {

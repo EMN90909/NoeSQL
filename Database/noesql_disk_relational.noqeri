@@ -197,11 +197,11 @@ function noeRelDisplay(kind: int,c: *NoeRowCell): string {
 // Mutation scans stay on the original committed table root, appending
 // replacements/tombstones separately until one final atomic commit.
 function noeRelScan(p: *NoeDiskPager,t: *NoeDiskTable,q: *NoeDualPlan,emit: bool,affected: *u64): isize {
-    let where: isize=-1 as isize
+    let whereCol: isize=-1 as isize
     if q.hasWhere {
-        where=noeRelField(t,q.whereName)
-        if where<0 as isize || q.predicate<1 || q.predicate>8 { return -302 as isize }
-        if q.predicate<7 && (q.whereValue.parameter!=0 as usize || (!q.whereValue.cell.isNull && q.whereValue.kind!=t.columns[where as usize].kind)) { return -303 as isize }
+        whereCol=noeRelField(t,q.whereName)
+        if whereCol<0 as isize || q.predicate<1 || q.predicate>8 { return -302 as isize }
+        if q.predicate<7 && (q.whereValue.parameter!=0 as usize || (!q.whereValue.cell.isNull && q.whereValue.kind!=t.columns[whereCol as usize].kind)) { return -303 as isize }
     }
     let cols: [usize;16]
     let ncols: usize=0 as usize
@@ -262,7 +262,7 @@ function noeRelScan(p: *NoeDiskPager,t: *NoeDiskTable,q: *NoeDualPlan,emit: bool
         if s!=0 as isize || noeRelRead(p,t,id,&cells[0])!=0 as isize { return -351 as isize }
         seen=seen+1 as u64
         if seen>t.live { return -351 as isize }
-        if where>=0 as isize && !noeDualMatches(q,t.columns[where as usize].kind,&cells[where as usize]) { continue }
+        if whereCol>=0 as isize && !noeDualMatches(q,t.columns[whereCol as usize].kind,&cells[whereCol as usize]) { continue }
         if q.operation==3 {
             if q.aggregate==1 {
                 if countCol>=0 as isize && cells[countCol as usize].isNull { continue }

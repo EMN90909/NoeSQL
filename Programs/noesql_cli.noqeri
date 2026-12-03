@@ -1,6 +1,7 @@
 import "../Database/noesql_engine.noqeri"
 import "../Database/noesql_model_api.noqeri"
 import "../Database/noesql_disk_executor.noqeri"
+import "../Database/noesql_disk_relational.noqeri"
 import "../Database/noesql_dual.noqeri"
 import "../Database/noesql_wal_engine.noqeri"
 import "../Database/noesql_btree.noqeri"
@@ -649,7 +650,16 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
         let model: string = noeModelCompile(stmt)
         if model != "" { return noeCliModel(dbPath, model) }
     }
-    if fs_exists(dbPath+"/ROOT") { print("ERROR:unsupported_disk_query");return -340 as isize }
+    if fs_exists(dbPath+"/ROOT") {
+        let pager: NoeDiskPager
+        let s: isize=noeDiskOpen(&pager,dbPath,false)
+        if s!=0 as isize { return s }
+        let affected: u64=0 as u64
+        s=noeDiskRelationalExecute(&pager,stmt,dialect,true,&affected)
+        noeDiskClose(&pager)
+        if s!=0 as isize { print("ERROR:disk_query:"+noeIntToString(s as i64)) }
+        return s
+    }
     let plan: NoeDualPlan
     let parsed: isize = noeDualCompile(stmt, dialect, &plan)
     if parsed < 0 as isize {

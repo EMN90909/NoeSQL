@@ -40,6 +40,7 @@ test: no-js no-c-family no-rust-zig
 	          tests/test_disk_records.noqeri \
 	          tests/test_disk_overflow.noqeri \
 	          tests/test_disk_vacuum.noqeri \
+	          tests/test_disk_relational.noqeri \
 	          Programs/noesql.noqeri; do \
 		echo "Running $$f ..."; \
 		$(NOQERI) run "$$f" || exit 1; \

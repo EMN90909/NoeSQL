@@ -50,6 +50,13 @@ function noePagerReset(p: *NoeDiskPager): void {
     p.next=0 as usize
 }
 extern function intToString(val: i64): string
+// Capacity follows signed file offsets and host file-size representation.
+// On 64-bit hosts this is floor(INT64_MAX / 4128); filesystems are smaller.
+export function noeDiskMaxPages(): u64 {
+    let max: u64=9223372036854775807 as u64
+    if ((max as usize) as u64)!=max { max=2147483647 as u64 }
+    return max/4128 as u64
+}
 export function noeDiskPagePath(dir: string,epoch: u64): string {
     if epoch==0 as u64 { return dir+"/PAGES" }
     return dir+"/PAGES."+intToString(epoch as i64)
@@ -107,7 +114,7 @@ export function noeDiskOpen(p: *NoeDiskPager,dir: string,create: bool): isize {
         p.count=noePagerGet64(&b[0],16 as usize)
         p.root=noePagerGet64(&b[0],24 as usize)
         if n==72 as usize { p.epoch=noePagerGet64(&b[0],32 as usize) }
-        if p.generation>9223372036854775807 as u64 || p.epoch>p.generation || p.count>2147483647 as u64 || p.root>p.count { file_unlock(p.lock);file_close(p.lock);return -7 as isize }
+        if p.generation>9223372036854775807 as u64 || p.epoch>p.generation || p.count>noeDiskMaxPages() || p.root>p.count { file_unlock(p.lock);file_close(p.lock);return -7 as isize }
     }
     let flags: u32=file_flag_read()+file_flag_write()
     if !existing { flags=flags+file_flag_create() }
@@ -147,7 +154,7 @@ export function noeDiskRead(p: *NoeDiskPager,id: u64,out: []u8): isize {
     return 0 as isize
 }
 export function noeDiskAppend(p: *NoeDiskPager,page: []u8,out: *u64): isize {
-    if !p.opened || p.poisoned || len(page)!=4096 as usize || p.staged>=2147483647 as u64 { return -1 as isize }
+    if !p.opened || p.poisoned || len(page)!=4096 as usize || p.staged>=noeDiskMaxPages() { return -1 as isize }
     let frame: [u8;4128]
     let i: usize=0 as usize
     while i<4096 as usize { frame[i]=page[i];i=i+1 as usize }
