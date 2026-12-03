@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix="noesql-noqeri-v2-") as td:
     # Operators must explicitly create/bootstrap their schema.
     private = root / "private"
     private.mkdir(mode=0o700)
-    database = private / "app.noedb"
+    database = private / "app.noeql"
     schema = root / "schema.noeqr"
     schema.write_text(
         "table users {\n id:int key auto\n name:text required unique\n}"

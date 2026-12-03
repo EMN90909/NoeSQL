@@ -1,6 +1,7 @@
 module noqeri.database.noesql.wal_engine
 
 import "noesql_engine.noqeri"
+import "noesql_dual.noqeri"
 import "noesql_wal.noqeri"
 import "noesql_btree.noqeri"
 import "../../Noqeri/Lib/std/file.noqeri"
@@ -22,6 +23,11 @@ record NoeWalTx {
 }
 
 record NoeWalEngine {
+    lastAffected: usize
+    lastReturningCount: usize
+    lastReturningNames: [string; 16]
+    lastReturningKinds: [int; 16]
+    lastReturningValues: [NoeRowCell; 16]
     db: NoeDatabaseState
     dbPath: string
     walFd: usize
@@ -46,6 +52,8 @@ function noeWalEncodeString(s: string, out: []u8): usize {
 
 export function noeWalEngineInit(engine: *NoeWalEngine): void {
     if engine == null { return }
+    engine.lastAffected = 0 as usize
+    engine.lastReturningCount = 0 as usize
     engine.walFd = 0 as usize
     engine.lockFd = 0 as usize
     engine.ledgerFd = 0 as usize
@@ -77,6 +85,87 @@ function noeWalRebuildIndex(engine: *NoeWalEngine): void {
     }
 }
 
+
+// Versioned strict statement tags. Legacy WAL records remain on the old
+// parser path. A new WAL must not be opened by an older engine.
+export function noeWalDualDialect(statement: string): int {
+    if textLength(statement) < 5 as usize { return 0 }
+    let tag: [u8; 5]
+    stringToBytes(statement, &tag[0], 5 as usize)
+    if tag[3] != 49 as u8 || tag[4] != 58 as u8 { return 0 }
+    if tag[0] == 83 as u8 && tag[1] == 81 as u8 && tag[2] == 76 as u8 { return 1 }
+    if tag[0] == 78 as u8 && tag[1] == 79 as u8 && tag[2] == 69 as u8 { return 2 }
+    return 0
+}
+function noeWalApplyStatement(engine: *NoeWalEngine, statement: string): isize {
+    let dialect: int = noeWalDualDialect(statement)
+    if dialect == 0 { return noeExecuteStatement(&engine.db, statement) }
+    if !engine.db.dualFormat { return -307 as isize }
+    let buf: [u8; 1029]
+    let n: usize = textLength(statement)
+    if n <= 5 as usize || n > 1029 as usize { return -300 as isize }
+    if stringToBytes(statement, &buf[0], 1029 as usize) != n { return -300 as isize }
+    let plan: NoeDualPlan
+    let status: isize = noeDualCompile(bytesToString(&buf[5], n - 5 as usize), dialect, &plan)
+    if status < 0 as isize { return status }
+    // Reads must never be persisted as mutation images.
+    if plan.operation == 3 { return -305 as isize }
+    if (plan.operation == 11 || plan.operation == 12) && engine.db.snapshotFormat < 6 { return -307 as isize }
+    if (plan.operation == 13 || plan.operation == 14) && engine.db.snapshotFormat < 7 { return -307 as isize }
+    // CALL itself is never replayed: execution expands it to concrete WAL DML.
+    if plan.operation == 15 { return -305 as isize }
+    let result: NoeDualResult
+    let applied: isize = noeDualApply(&engine.db, &plan, &result)
+    if applied == 0 as isize {
+        engine.lastAffected = result.affected
+        engine.lastReturningCount = result.returningCount
+        let i: usize = 0 as usize
+        while i < result.returningCount {
+            engine.lastReturningNames[i] = result.returningNames[i]
+            engine.lastReturningKinds[i] = result.returningKinds[i]
+            engine.lastReturningValues[i] = result.returningValues[i]
+            i = i + 1 as usize
+        }
+    }
+    return applied
+}
+// A locked, refreshed read returns a result referencing the engine's local
+// snapshot. Consume it before another operation on the same engine instance.
+export function noeWalEngineReadDual(engine: *NoeWalEngine, source: string, dialect: int, out: *NoeDualResult): isize {
+    if engine == null || !engine.walOpen || out == null { return -300 as isize }
+    let plan: NoeDualPlan
+    let parsed: isize = noeDualCompile(source, dialect, &plan)
+    if parsed < 0 as isize { return parsed }
+    if plan.operation != 3 { return -305 as isize }
+    let locked: isize = file_lock(engine.lockFd, true)
+    if locked < 0 as isize { return locked }
+    let status: isize = noeWalEngineRefresh(engine)
+    if status == 0 as isize { status = noeDualApply(&engine.db, &plan, out) }
+    file_unlock(engine.lockFd)
+    return status
+}
+
+ // Read-only typed public boundary for external adapters; cap results without
+ // interpolating user data or enabling write transactions.
+export function noeWalEngineReadBound(engine: *NoeWalEngine, source: string, dialect: int, args: []NoeDualLiteral, maxRows: usize, out: *NoeDualResult): isize {
+    if engine == null || !engine.walOpen || out == null || maxRows == 0 as usize || maxRows > 512 as usize { return -300 as isize }
+    let plan: NoeDualPlan
+    let status: isize = noeDualCompileBound(source, dialect, args, &plan)
+    if status != 0 as isize { return status }
+    if plan.operation != 3 { return -305 as isize }
+    if plan.limit < maxRows { maxRows = plan.limit }
+    // Keep query semantics unchanged: cap only after execution. A query whose
+    // complete result exceeds engine capacity fails rather than truncates.
+    let locked: isize = file_lock(engine.lockFd, true)
+    if locked < 0 as isize { return locked }
+    status = noeWalEngineRefresh(engine)
+    if status == 0 as isize {
+        status = noeDualApply(&engine.db, &plan, out)
+        if status == 0 as isize && out.rowCount > maxRows { out.rowCount = maxRows }
+    }
+    file_unlock(engine.lockFd)
+    return status
+}
 
 function noeWalGetParentDir(path: string): string {
     let buf: [u8; 1024]
@@ -240,8 +329,10 @@ export function noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize
                         let rStmt: isize = file_read_exact(walFd, slice(&stmtBuf[0], imgLen))
                         if rStmt < 0 as isize { return -110 as isize }
                         let stmt: string = bytesToString(&stmtBuf[0], imgLen)
-                        noeExecuteStatement(&engine.db, stmt)
-                        if engine.db.tableCount > 0 as usize {
+                        let applied: isize = noeWalApplyStatement(engine, stmt)
+                        if applied < 0 as isize { return applied }
+                        if noeWalDualDialect(stmt) != 0 { noeWalRebuildIndex(engine) }
+                        else if engine.db.tableCount > 0 as usize {
                             let t: *NoeTableData = &engine.db.tables[0]
                             if t.rowCount > 0 as usize {
                                 let lastRow: usize = t.rowCount - 1 as usize
@@ -1177,14 +1268,39 @@ export function noeWalLedgerConsolidateWal(engine: *NoeWalEngine): isize {
     return 0 as isize
 }
 
+// Public file-name policy. Internal snapshot and staging helpers still take
+// opaque directory paths; no historical extension-specific behavior remains.
+export function noeDatabasePathCanonical(path: string): bool {
+    let buf: [u8; 2048]
+    let n: usize = textLength(path)
+    if n <= 6 as usize || n > 2048 as usize || stringToBytes(path, &buf[0], 2048 as usize) != n { return false }
+    let i: usize = n - 6 as usize
+    if i == 0 as usize || buf[i - 1 as usize] == 47 as u8 || buf[i - 1 as usize] == 92 as u8 { return false }
+    return bytesToString(&buf[i], 6 as usize) == ".noeql"
+}
+export function noeWalEngineOpenCanonical(engine: *NoeWalEngine, path: string, allowCreate: bool): isize {
+    if !noeDatabasePathCanonical(path) { return -329 as isize }
+    return noeWalEngineOpenMode(engine, path, allowCreate)
+}
 export function noeWalEngineOpen(engine: *NoeWalEngine, path: string): isize {
+    return noeWalEngineOpenMode(engine, path, true)
+}
+// Used by diagnostics, backup and read-only adapters. The HEAD check is
+// repeated under the actual database writer lock, not just in the caller.
+export function noeWalEngineOpenExisting(engine: *NoeWalEngine, path: string): isize {
+    return noeWalEngineOpenMode(engine, path, false)
+}
+function noeWalEngineOpenMode(engine: *NoeWalEngine, path: string, allowCreate: bool): isize {
     if engine == null || path == "" { return -1 as isize }
     noeWalEngineInit(engine)
     engine.dbPath = path
 
-    // 1. Ensure directory exists
-    fs_ensure_directory(path)
-    noeWalSyncDirectory(path)
+    // 1. Ensure directory exists only for a create-capable request.
+    if !allowCreate && !fs_exists(path + "/HEAD") { return -20 as isize }
+    let dirStatus: isize = fs_ensure_directory(path)
+    if dirStatus < 0 as isize { return dirStatus }
+    let synced: isize = noeWalSyncDirectory(path)
+    if synced < 0 as isize { return synced }
 
     // 2. Open cross-process lock descriptor and ACQUIRE LOCK BEFORE ANY SNAPSHOT OR WAL READS!
     let lockPath: string = path + "/WAL.lck"
@@ -1199,6 +1315,16 @@ export function noeWalEngineOpen(engine: *NoeWalEngine, path: string): isize {
     if lockRes < 0 as isize {
         file_close(engine.lockFd)
         return lockRes
+    }
+
+    // A missing HEAD is not evidence of an empty database. Never recreate
+    // an existing catalog over orphaned generations, journal or ledger.
+    if !fs_exists(path + "/HEAD") {
+        if !allowCreate || fs_exists(path + "/versions") || fs_exists(path + "/WAL.log") || fs_exists(path + "/tx_outcomes.log") || fs_exists(path + "/HEAD.tmp") {
+            file_unlock(engine.lockFd)
+            file_close(engine.lockFd)
+            return -20 as isize
+        }
     }
 
     // Ensure legacy NQTL0001 ledger is migrated to V2 under exclusive lock
@@ -1371,6 +1497,30 @@ export function noeWalEngineOpen(engine: *NoeWalEngine, path: string): isize {
     return 0 as isize
 }
 
+// Explicit, irreversible upgrade of the snapshot before tagged WAL writes.
+// The exclusive WAL lock prevents an old WAL writer from racing publication.
+// Old binaries reject NQDB0004 on reopen or generation refresh. Direct legacy
+// snapshot writers must be stopped before migration (separate lock protocol).
+export function noeWalEngineEnableDual(engine: *NoeWalEngine): isize {
+    if engine == null || !engine.walOpen { return -1 as isize }
+    let locked: isize = file_lock(engine.lockFd, true)
+    if locked < 0 as isize { return locked }
+    let status: isize = noeWalEngineRefresh(engine)
+    if status == 0 as isize && (!engine.db.dualFormat || engine.db.snapshotFormat < 7) {
+        engine.db.dualFormat = true
+        engine.db.lastTxId = engine.lastTxId
+        status = noeDbSaveV3(&engine.db, engine.dbPath)
+        if status == 0 as isize {
+            engine.baseGeneration = engine.db.generation
+            status = noeDbCheckV3(&engine.db, engine.dbPath)
+        }
+        // On uncertain publication do not allow any further writes.
+        if status != 0 as isize { engine.walOpen = false }
+    }
+    file_unlock(engine.lockFd)
+    return status
+}
+
 export function noeWalEngineBegin(engine: *NoeWalEngine, tx: *NoeWalTx): isize {
     if engine == null || !engine.walOpen || tx == null { return -1 as isize }
 
@@ -1422,12 +1572,34 @@ export function noeWalEngineBegin(engine: *NoeWalEngine, tx: *NoeWalTx): isize {
 }
 
 export function noeWalEngineExecute(engine: *NoeWalEngine, tx: *NoeWalTx, statement: string): isize {
+    return noeWalEngineExecuteScoped(engine, tx, statement, false)
+}
+// Internal model mutations use the existing WAL format, and the public
+// relational path cannot modify the reserved namespace. Historical replay
+// uses noeWalApplyStatement directly and is not changed by this live gate.
+export function noeWalEngineExecuteModel(engine: *NoeWalEngine, tx: *NoeWalTx, source: string, args: []NoeDualLiteral): isize {
+    if engine == null || tx == null || !tx.inProgress { return -1 as isize }
+    let plan: NoeDualPlan
+    let parsed: isize = noeDualCompileBound(source, 1, args, &plan)
+    if parsed != 0 as isize || !noeReservedModelName(plan.table) || (plan.operation != 1 && plan.operation != 2 && plan.operation != 4 && plan.operation != 5) {
+        noeWalEngineRollback(engine, tx)
+        return -330 as isize
+    }
+    let encoded: string = noeDualRender(&plan, 1)
+    if encoded == "" { noeWalEngineRollback(engine, tx); return -306 as isize }
+    return noeWalEngineExecuteScoped(engine, tx, "SQL1:" + encoded, true)
+}
+function noeWalEngineExecuteScoped(engine: *NoeWalEngine, tx: *NoeWalTx, statement: string, modelWrite: bool): isize {
     if engine == null || !engine.walOpen || tx == null || !tx.inProgress { return -1 as isize }
 
+    engine.lastAffected = 0 as usize
+    engine.lastReturningCount = 0 as usize
     // 1. Validate statement size against durable WAL frame capacity BEFORE memory execution
     let stmtLen: usize = textLength(statement)
     if stmtLen == 0 as usize { return 0 as isize }
-    if stmtLen > 2000 as usize {
+    let maxStatement: usize = 1024 as usize
+    if noeWalDualDialect(statement) != 0 { maxStatement = 1029 as usize }
+    if stmtLen > maxStatement {
         // Reject oversized statement immediately: rollback transaction to release lock & prevent dangling state
         noeWalEngineRollback(engine, tx)
         return -115 as isize
@@ -1440,15 +1612,77 @@ export function noeWalEngineExecute(engine: *NoeWalEngine, tx: *NoeWalTx, statem
         return -115 as isize // Truncation safety: encoded bytes must match string length
     }
 
+    // Expand a stored procedure under this transaction's existing writer lock.
+    // Pre-render every step first; append only ordinary DML images, never CALL.
+    let dialect: int = noeWalDualDialect(statement)
+    if dialect != 0 {
+        let call: NoeDualPlan
+        if sLen <= 5 as usize || noeDualCompile(bytesToString(&stmtBuf[5], sLen - 5 as usize), dialect, &call) != 0 as isize {
+            noeWalEngineRollback(engine, tx)
+            return -301 as isize
+        }
+        if noeReservedModelName(call.table) && !modelWrite {
+            noeWalEngineRollback(engine, tx)
+            return -330 as isize
+        }
+        if call.operation == 15 {
+            if engine.db.snapshotFormat < 7 { noeWalEngineRollback(engine, tx); return -307 as isize }
+            let found: isize = noeFindProcedure(&engine.db, call.table)
+            if found < 0 as isize { noeWalEngineRollback(engine, tx); return -302 as isize }
+            let proc: *NoeStoredProcedure = &engine.db.procedures[found as usize]
+            if call.count != proc.argCount || proc.stepCount == 0 as usize || proc.stepCount > 4 as usize {
+                noeWalEngineRollback(engine, tx); return -306 as isize
+            }
+            let i: usize = 0 as usize
+            while i < call.count {
+                if call.values[i].parameter != 0 as usize || (!call.values[i].cell.isNull && call.values[i].kind != proc.argKinds[i]) {
+                    noeWalEngineRollback(engine, tx); return -306 as isize
+                }
+                call.values[i].kind = proc.argKinds[i]
+                i = i + 1 as usize
+            }
+            let steps: [string; 4]
+            let n: usize = proc.stepCount
+            i = 0 as usize
+            while i < n {
+                let plan: NoeDualPlan
+                if !noeDualRoutineStepValid(proc.steps[i], proc.dialect, proc.argCount) ||
+                    noeDualCompileBound(proc.steps[i], proc.dialect, slice(call.values, call.count), &plan) != 0 as isize {
+                    noeWalEngineRollback(engine, tx); return -306 as isize
+                }
+                let encoded: string = noeDualRender(&plan, proc.dialect)
+                if encoded == "" { noeWalEngineRollback(engine, tx); return -306 as isize }
+                let tag: string = "SQL1:"
+                if proc.dialect == 2 { tag = "NOE1:" }
+                steps[i] = tag + encoded
+                i = i + 1 as usize
+            }
+            let affected: usize = 0 as usize
+            i = 0 as usize
+            while i < n {
+                let executed: isize = noeWalEngineExecute(engine, tx, steps[i])
+                if executed != 0 as isize { return executed } // inner execution already rolls back
+                affected = affected + engine.lastAffected
+                i = i + 1 as usize
+            }
+            engine.lastAffected = affected
+            return 0 as isize
+        }
+    }
+    if dialect == 0 && noeLegacyModelTarget(statement) {
+        noeWalEngineRollback(engine, tx)
+        return -330 as isize
+    }
     // 2. Execute statement in active memory
-    let status: isize = noeExecuteStatement(&engine.db, statement)
+    let status: isize = noeWalApplyStatement(engine, statement)
     if status < 0 as isize {
         noeWalEngineRollback(engine, tx)
         return status
     }
 
-    // 3. Update B-Tree index if table 0 row inserted
-    if engine.db.tableCount > 0 as usize {
+    // 3. Rebuild after strict mutations (deletion shifts row offsets).
+    if noeWalDualDialect(statement) != 0 { noeWalRebuildIndex(engine) }
+    else if engine.db.tableCount > 0 as usize {
         let t: *NoeTableData = &engine.db.tables[0]
         if t.rowCount > 0 as usize {
             let lastRow: usize = t.rowCount - 1 as usize
@@ -1637,7 +1871,7 @@ export function noeWalEngineCheckpointLocked(engine: *NoeWalEngine, keepLocked: 
     // 3. Persist current lastTxId into snapshot state
     engine.db.lastTxId = engine.lastTxId
 
-    // 4. Flush complete active database memory to base .noedb snapshot
+    // 4. Flush complete active database memory to base .noeql snapshot
     let saveRes: isize = noeDbSaveV3(&engine.db, engine.dbPath)
     if saveRes != 0 as isize {
         file_unlock(engine.lockFd)
@@ -1655,7 +1889,7 @@ export function noeWalEngineCheckpointLocked(engine: *NoeWalEngine, keepLocked: 
         return -19 as isize // Snapshot integrity verification failed: WAL MUST NOT BE RETIRED!
     }
     // Strict state invariant check: generation, watermark and row counts must match expected in-memory state
-    if verifyDb.generation != engine.db.generation || verifyDb.lastTxId != engine.db.lastTxId || verifyDb.tableCount != engine.db.tableCount {
+    if verifyDb.generation != engine.db.generation || verifyDb.lastTxId != engine.db.lastTxId || verifyDb.tableCount != engine.db.tableCount || verifyDb.viewCount != engine.db.viewCount || verifyDb.procedureCount != engine.db.procedureCount || verifyDb.snapshotFormat != engine.db.snapshotFormat {
         file_unlock(engine.lockFd)
         return -19 as isize
     }
@@ -1668,6 +1902,28 @@ export function noeWalEngineCheckpointLocked(engine: *NoeWalEngine, keepLocked: 
         vT = vT + 1 as usize
     }
 
+    let vView: usize = 0 as usize
+    while vView < engine.db.viewCount {
+        if verifyDb.views[vView].name != engine.db.views[vView].name || verifyDb.views[vView].baseTable != engine.db.views[vView].baseTable || verifyDb.views[vView].definition != engine.db.views[vView].definition { file_unlock(engine.lockFd); return -19 as isize }
+        vView = vView + 1 as usize
+    }
+    let vProc: usize = 0 as usize
+    while vProc < engine.db.procedureCount {
+        let a: *NoeStoredProcedure = &verifyDb.procedures[vProc]
+        let b: *NoeStoredProcedure = &engine.db.procedures[vProc]
+        if a.name != b.name || a.dialect != b.dialect || a.argCount != b.argCount || a.stepCount != b.stepCount { file_unlock(engine.lockFd); return -19 as isize }
+        let i: usize = 0 as usize
+        while i < a.argCount {
+            if a.argKinds[i] != b.argKinds[i] { file_unlock(engine.lockFd); return -19 as isize }
+            i = i + 1 as usize
+        }
+        i = 0 as usize
+        while i < a.stepCount {
+            if a.steps[i] != b.steps[i] { file_unlock(engine.lockFd); return -19 as isize }
+            i = i + 1 as usize
+        }
+        vProc = vProc + 1 as usize
+    }
     // Fault-Injection Hook: signal external test harness after snapshot publication, before WAL truncation
     if fs_exists(engine.dbPath + "/.noesql_testing_faults_enabled") && fs_exists(engine.dbPath + "/FAULT_CHECKPOINT_KILL.flag") {
         let sigFd: isize = file_open_create(engine.dbPath + "/SNAPSHOT_PUBLISHED.marker")
@@ -1883,3 +2139,112 @@ export function noeDaemonHandleRequest(engine: *NoeWalEngine, request: string): 
 }
 
 
+
+// Bind typed values first, then encode a canonical literal-only WAL statement.
+// This uses the same grammar and quoting rules as the shared query translator.
+// Reject oversized or unsupported plans before mutation.
+export function noeWalEngineExecuteBound(engine: *NoeWalEngine, tx: *NoeWalTx, source: string, dialect: int, args: []NoeDualLiteral): isize {
+    if engine == null || tx == null || !tx.inProgress { return -1 as isize }
+    let plan: NoeDualPlan
+    let parsed: isize = noeDualCompileBound(source, dialect, args, &plan)
+    if parsed != 0 as isize || (plan.operation != 2 && plan.operation != 4 && plan.operation != 5 && plan.operation != 15) {
+        noeWalEngineRollback(engine, tx)
+        if parsed != 0 as isize { return parsed }
+        return -305 as isize
+    }
+    let encoded: string = noeDualRender(&plan, dialect)
+    if encoded == "" {
+        noeWalEngineRollback(engine, tx)
+        return -306 as isize
+    }
+    if dialect == 1 { return noeWalEngineExecute(engine, tx, "SQL1:" + encoded) }
+    return noeWalEngineExecute(engine, tx, "NOE1:" + encoded)
+}
+
+// Trusted local session; one session per open engine, no concurrent calls.
+// The session owns the writer lock between BEGIN and COMMIT/ROLLBACK.
+record NoeDualSession {
+    tx: NoeWalTx
+    active: bool
+}
+export function noeDualSessionInit(session: *NoeDualSession): void {
+    if session == null { return }
+    session.active = false
+    session.tx.inProgress = false
+}
+export function noeDualSessionClose(engine: *NoeWalEngine, session: *NoeDualSession): isize {
+    if engine == null || session == null { return -1 as isize }
+    if !session.active { return 0 as isize }
+    session.active = false
+    return noeWalEngineRollback(engine, &session.tx)
+}
+export function noeDualSessionExecute(engine: *NoeWalEngine, session: *NoeDualSession, source: string, dialect: int, out: *NoeDualResult): isize {
+    if engine == null || session == null || out == null || !engine.walOpen { return -1 as isize }
+    out.rowCount = 0 as usize
+    out.columnCount = 0 as usize
+    out.affected = 0 as usize
+    out.returningCount = 0 as usize
+    out.aggregate = 0
+    out.aggregateCount = 0 as usize
+    out.aggregateKind = 0
+    let plan: NoeDualPlan
+    let parsed: isize = noeDualCompile(source, dialect, &plan)
+    if parsed != 0 as isize { return parsed }
+    if plan.operation == 8 {
+        if session.active { return -310 as isize }
+        let enabled: isize = noeWalEngineEnableDual(engine)
+        if enabled != 0 as isize { return enabled }
+        let begun: isize = noeWalEngineBegin(engine, &session.tx)
+        if begun == 0 as isize { session.active = true }
+        return begun
+    }
+    if plan.operation == 9 || plan.operation == 10 {
+        if !session.active { return -310 as isize }
+        session.active = false
+        if plan.operation == 9 { return noeWalEngineCommit(engine, &session.tx) }
+        return noeWalEngineRollback(engine, &session.tx)
+    }
+    if plan.operation == 3 {
+        if session.active { return noeDualApply(&engine.db, &plan, out) }
+        return noeWalEngineReadDual(engine, source, dialect, out)
+    }
+    let implicit: bool = !session.active
+    if implicit {
+        let enabled: isize = noeWalEngineEnableDual(engine)
+        if enabled != 0 as isize { return enabled }
+        let begun: isize = noeWalEngineBegin(engine, &session.tx)
+        if begun != 0 as isize { return begun }
+        session.active = true
+    }
+    let tag: string = "SQL1:"
+    if dialect == 2 { tag = "NOE1:" }
+    let executed: isize = noeWalEngineExecute(engine, &session.tx, tag + source)
+    if executed != 0 as isize {
+        session.active = false
+        return executed
+    }
+    out.affected = engine.lastAffected
+    out.returningCount = engine.lastReturningCount
+    let ri: usize = 0 as usize
+    while ri < out.returningCount {
+        out.returningNames[ri] = engine.lastReturningNames[ri]
+        out.returningKinds[ri] = engine.lastReturningKinds[ri]
+        out.returningValues[ri] = engine.lastReturningValues[ri]
+        ri = ri + 1 as usize
+    }
+    if implicit {
+        session.active = false
+        return noeWalEngineCommit(engine, &session.tx)
+    }
+    return 0 as isize
+}
+// Text bindings are canonicalized only after typed binding. Reads and writes
+// use the same session transaction path; no client-side SQL interpolation.
+export function noeDualSessionExecuteBound(engine: *NoeWalEngine, session: *NoeDualSession, source: string, dialect: int, args: []NoeDualLiteral, out: *NoeDualResult): isize {
+    let plan: NoeDualPlan
+    let parsed: isize = noeDualCompileBound(source, dialect, args, &plan)
+    if parsed != 0 as isize { return parsed }
+    let encoded: string = noeDualRender(&plan, dialect)
+    if encoded == "" { return -306 as isize }
+    return noeDualSessionExecute(engine, session, encoded, dialect, out)
+}

@@ -1,0 +1,59 @@
+{
+  "name": "noeql",
+  "displayName": "NoeQL",
+  "description": "NoeQL language support and native language server integration",
+  "version": "0.9.6",
+  "publisher": "noqeri",
+  "license": "GPL-3.0-only",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:noeql"
+  ],
+  "main": "./extension.js",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/EMN90909/NoeSQL.git"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "noeql",
+        "aliases": [
+          "NoeQL"
+        ],
+        "extensions": [
+          ".nql"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "noeql",
+        "scopeName": "source.noeql",
+        "path": "./syntaxes/noeql.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "NoeQL",
+      "properties": {
+        "noeql.serverPath": {
+          "type": "string",
+          "default": "noesql",
+          "scope": "machine",
+          "description": "Path to the trusted NoeSQL CLI executable (native LSP)."
+        }
+      }
+    }
+  }
+}

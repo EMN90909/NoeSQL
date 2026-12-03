@@ -18,7 +18,7 @@ function main(): void {
     print("  Runtime Architecture: Zero Rust / Zero Zig / Pure .noqeri")
     print("================================================================\n")
 
-    let dbPath: string = "production.noedb"
+    let dbPath: string = "production.noeql"
 
     // If database already exists on disk, perform genuine cold reopen
     let db: NoeDatabaseState
@@ -141,7 +141,7 @@ function main(): void {
     // Step 7: Client-Server WAL Engine & B-Tree Groundwork
     // ------------------------------------------------------------------------
     print("[7/7] Verifying Client-Server WAL Engine, sequential sync & B-Tree indexing...")
-    let walDbPath: string = "production.wal.noedb"
+    let walDbPath: string = "production.wal.noeql"
     fs_remove_tree(walDbPath)
     fs_remove(walDbPath + ".lck")
 

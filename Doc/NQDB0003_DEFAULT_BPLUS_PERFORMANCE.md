@@ -4,7 +4,7 @@
 
 The native CLI's standard `run`, `query`, `explain`, `schema-check`,
 `export-sql`, `export-sqlite`, `backup` and `restore` paths now target
-**NQDB0003**. The first successful mutation on a nonexistent `.noedb`
+**NQDB0003**. The first successful mutation on a nonexistent `[retired-extension]`
 path creates a new v3 database atomically. Reads on missing databases fail.
 Existing NQDB0002 files are NEVER silently upgraded or overwritten.
 
@@ -12,7 +12,7 @@ The original Zig v2 engine is still present. Operators of existing
 NQDB0002 files should use explicit `v2-run`, `v2-query`, `v2-explain`,
 `v2-schema-check`, `v2-export-sql`, `v2-export-sqlite`,
 `v2-backup` and `v2-restore`. To migrate, first run
-`noesql migrate-v3 /absolute/legacy.noedb /absolute/new.noedb`, verify
+`noesql migrate-v3 /absolute/legacy[retired-extension] /absolute/new[retired-extension]`, verify
 the generated v3 with `noesql v3-check` and compare query results before
 switching your application's configured database path. Migration preserves
 the old source and requires a new target. No transparent online cutover or

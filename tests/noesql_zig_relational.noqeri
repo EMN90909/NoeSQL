@@ -1,6 +1,6 @@
 import "../Database/noesql_zig_relational.noqeri"
 
-// Compiled native smoke fixture. Caller supplies a fresh private .noedb path.
+// Compiled native smoke fixture. Caller supplies a fresh private .noeql path.
 // CI compiles this through Noqeri Stage-0 AOT and links it to the Zig pager.
 export function noeZigRelationalSmoke(path: string): isize {
     let ctx: NoeQueryContext

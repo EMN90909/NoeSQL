@@ -1,0 +1,53 @@
+import "../Database/noesql_pg.noqeri"
+function require(ok: bool, msg: string): void {
+    if !ok { print("FAIL: " + msg); let trap: *u8 = 0 as *u8; print(trap[0]) }
+}
+function main(): void {
+    let b: NoePgBuffer
+    noePgReset(&b)
+    noePgPut16(&b, 4660 as u32)
+    noePgPut32(&b, 16909060 as u32)
+    noePgPutText(&b, "abc", true)
+    require(b.used == 10 as usize && b.data[0] == 18 as u8 && b.data[1] == 52 as u8 && b.data[2] == 1 as u8, "network endian bytes")
+    require(noePgGet16(&b) == 4660 as u32 && noePgGet32(&b) == 16909060 as u32, "network endian roundtrip")
+    require(noePgGetCString(&b) == "abc" && noePgDone(&b), "cstring roundtrip")
+    noePgGet8(&b)
+    require(!b.ok, "truncated packet rejected")
+    noePgReset(&b)
+    noePgPutValue(&b, "", true)
+    require(noePgGet32(&b) == 4294967295 as u32 && noePgDone(&b), "null length")
+    noePgReset(&b)
+    noePgPut8(&b, 255 as u8); noePgPut8(&b, 254 as u8)
+    let arg: NoeDualLiteral
+    require(noePgDecodeParameter(&b, 21 as u32, 1 as u32, 2 as u32, &arg) && arg.cell.intVal == -2 as i64 && noePgDone(&b), "binary int2")
+    noePgReset(&b)
+    noePgPut32(&b, 2147483648 as u32); noePgPut32(&b, 0 as u32)
+    require(noePgDecodeParameter(&b, 20 as u32, 1 as u32, 8 as u32, &arg) && arg.cell.intVal == (-9223372036854775807 as i64 - 1 as i64), "binary minimum int8")
+    noePgReset(&b)
+    noePgPutText(&b, "2147483648", false)
+    require(!noePgDecodeParameter(&b, 23 as u32, 0 as u32, 10 as u32, &arg), "text int4 overflow")
+    noePgReset(&b)
+    noePgPut8(&b, 2 as u8)
+    require(!noePgDecodeParameter(&b, 16 as u32, 1 as u32, 1 as u32, &arg), "invalid binary bool")
+    noePgReset(&b)
+    require(noePgDecodeParameter(&b, 25 as u32, 0 as u32, 4294967295 as u32, &arg) && arg.cell.isNull, "typed null")
+    noePgReset(&b)
+    noePgPutText(&b, "unterminated", false)
+    noePgGetCString(&b)
+    require(!b.ok, "unterminated cstring")
+    noePgReset(&b)
+    arg.cell.isNull = false
+    arg.cell.intVal = -9223372036854775807 as i64 - 1 as i64
+    noePgPutCell(&b, noeTypeInt(), &arg.cell, 1 as u32)
+    require(noePgGet32(&b) == 8 as u32 && noePgGet32(&b) == 2147483648 as u32 && noePgGet32(&b) == 0 as u32 && noePgDone(&b), "binary result minimum int8")
+    noePgReset(&b)
+    arg.cell.boolVal = true
+    noePgPutCell(&b, noeTypeBool(), &arg.cell, 1 as u32)
+    require(noePgGet32(&b) == 1 as u32 && noePgGet8(&b) == 1 as u8 && noePgDone(&b), "binary boolean result")
+    noePgReset(&b)
+    arg.cell.isNull = true
+    noePgPutCell(&b, noeTypeText(), &arg.cell, 1 as u32)
+    require(noePgGet32(&b) == 4294967295 as u32 && noePgDone(&b), "binary NULL result")
+    print("PostgreSQL codec tests passed")
+}
+main()

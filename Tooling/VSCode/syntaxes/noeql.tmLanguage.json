@@ -1,0 +1,41 @@
+{
+  "name": "NoeQL",
+  "scopeName": "source.noeql",
+  "patterns": [
+    {
+      "name": "comment.line.double-dash.noeql",
+      "match": "--.*$"
+    },
+    {
+      "name": "string.quoted.double.noeql",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "match": "\"\"",
+          "name": "constant.character.escape.noeql"
+        }
+      ]
+    },
+    {
+      "name": "keyword.control.noeql",
+      "match": "\\b(table|get|add|set|where|delete|alter|drop|join|on|as|label|take|sort|asc|desc|group|having|view|procedure|call|begin|commit|rollback|key|auto|required|unique|default|is|not|with|returning|model)\\b"
+    },
+    {
+      "name": "storage.type.noeql",
+      "match": "\\b(int|text|bool|ref)\\b"
+    },
+    {
+      "name": "constant.language.noeql",
+      "match": "\\b(true|false|null)\\b"
+    },
+    {
+      "name": "constant.numeric.noeql",
+      "match": "\\b[0-9]+\\b"
+    },
+    {
+      "name": "variable.parameter.noeql",
+      "match": "\\$[0-9]+"
+    }
+  ]
+}

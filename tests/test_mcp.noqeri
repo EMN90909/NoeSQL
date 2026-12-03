@@ -1,0 +1,54 @@
+import "../Adapters/MCP/protocol.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+function check(ok: bool, message: string): void {
+    if !ok { print("FAIL: " + message); let trap: *u8 = 0 as *u8; print(trap[0]) }
+}
+function main(): void {
+    let j: NoeMcpJson
+    check(noeMcpParse("{\"a\":1,\"a\":2}", &j) == 0 as usize, "duplicate keys rejected")
+    check(noeMcpParse("{\"a\":[1,]}", &j) == 0 as usize, "trailing comma rejected")
+    check(noeMcpParse("{\"a\":\"\\ud800\"}", &j) == 0 as usize, "unpaired surrogate rejected")
+    let root: usize = noeMcpParse("{\"a\":\"\\u00e9\\ud83d\\ude00\"}", &j)
+    check(root != 0 as usize && j.nodes[noeMcpMember(&j, root, "a")].value == "é😀", "Unicode decoding")
+    check(noeMcpQuote("a\"b\\c") == "\"a\\\"b\\\\c\"", "JSON quoting")
+    let p: NoeMcpPolicy
+    noeMcpReadOnlyPolicy(&p)
+    let session: NoeMcpSession
+    noeMcpInit(&session, false)
+    let response: string = noeMcpDispatch(null, &p, &session, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}")
+    root = noeMcpParse(response, &j)
+    check(root != 0 as usize && noeMcpMember(&j, root, "error") != 0 as usize, "initialization required")
+    response = noeMcpDispatch(null, &p, &session, "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}")
+    check(session.initialized && noeMcpParse(response, &j) != 0 as usize, "initialize")
+    check(noeMcpDispatch(null, &p, &session, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") == "" && session.ready, "notification no response")
+    p.allowQuery = false
+    response = noeMcpDispatch(null, &p, &session, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
+    root = noeMcpParse(response, &j)
+    let tools: usize = noeMcpMember(&j, noeMcpMember(&j, root, "result"), "tools")
+    let first: usize = j.nodes[tools].first
+    check(first != 0 as usize && j.nodes[first].next == 0 as usize, "disabled query hidden")
+    noeMcpReadOnlyPolicy(&p)
+    let path: string = "tmp_noesql_mcp.noeql"
+    fs_remove_tree(path)
+    let engine: NoeWalEngine
+    check(noeWalEngineOpen(&engine, path) == 0 as isize, "engine open")
+    let sql: NoeDualSession
+    noeDualSessionInit(&sql)
+    let r: NoeDualResult
+    check(noeDualSessionExecute(&engine, &sql, "CREATE TABLE notes (id SERIAL PRIMARY KEY, body TEXT)", 1, &r) == 0 as isize, "schema")
+    check(noeDualSessionExecute(&engine, &sql, "INSERT INTO notes (body) VALUES ('hello')", 1, &r) == 0 as isize, "fixture")
+    response = noeMcpDispatch(&engine, &p, &session, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"query\",\"arguments\":{\"dialect\":\"noeql\",\"statement\":\"notes get body where id == $1\",\"parameters\":[1]}}}")
+    root = noeMcpParse(response, &j)
+    let structured: usize = noeMcpMember(&j, noeMcpMember(&j, root, "result"), "structuredContent")
+    let rows: usize = noeMcpMember(&j, structured, "rows")
+    check(rows != 0 as usize && j.nodes[j.nodes[j.nodes[rows].first].first].value == "hello", "typed NoeQL read")
+    response = noeMcpDispatch(&engine, &p, &session, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"query\",\"arguments\":{\"dialect\":\"sql\",\"statement\":\"DELETE FROM notes WHERE id = 1\"}}}")
+    root = noeMcpParse(response, &j)
+    let err: usize = noeMcpMember(&j, noeMcpMember(&j, root, "result"), "isError")
+    check(err != 0 as usize && j.nodes[err].kind == 9, "write rejected")
+    check(noeWalEngineReadDual(&engine, "SELECT body FROM notes", 1, &r) == 0 as isize && r.rowCount == 1 as usize, "data unchanged")
+    check(noeWalEngineClose(&engine) == 0 as isize, "close")
+    fs_remove_tree(path)
+    print("MCP native protocol and permission tests passed")
+}
+main()

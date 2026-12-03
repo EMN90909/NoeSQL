@@ -59,7 +59,7 @@ import "../Database/noesql_engine.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
 function main(): void {
-    let dbPath: string = "/tmp/stress_gen.noedb"
+    let dbPath: string = "/tmp/stress_gen.noeql"
     fs_remove_tree(dbPath)
     fs_remove(dbPath + ".lck")
 
@@ -112,7 +112,7 @@ def run_concurrent_worker(worker_id):
 import "../Database/noesql_engine.noqeri"
 
 function main(): void {{
-    let dbPath: string = "/tmp/stress_contention.noedb"
+    let dbPath: string = "/tmp/stress_contention.noeql"
     let i: usize = 0 as usize
     let successes: usize = 0 as usize
     let failures: usize = 0 as usize
@@ -160,9 +160,9 @@ main()
     r = subprocess.run([NOQERI_BIN, "run", script_path], cwd=NOESQL_DIR, capture_output=True, text=True)
     return r.stdout.strip()
 
-shutil.rmtree("/tmp/stress_contention.noedb", ignore_errors=True)
-if os.path.exists("/tmp/stress_contention.noedb.lck"):
-    os.remove("/tmp/stress_contention.noedb.lck")
+shutil.rmtree("/tmp/stress_contention.noeql", ignore_errors=True)
+if os.path.exists("/tmp/stress_contention.noeql.lck"):
+    os.remove("/tmp/stress_contention.noeql.lck")
 
 # Pre-init
 pre_worker = 0
@@ -180,7 +180,7 @@ verify_script = """
 import "../Database/noesql_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "/tmp/stress_contention.noedb"
+    let dbPath: string = "/tmp/stress_contention.noeql"
     let db: NoeDatabaseState
     let check: isize = noeDbCheckV3(&db, dbPath)
     if check != 0 as isize {

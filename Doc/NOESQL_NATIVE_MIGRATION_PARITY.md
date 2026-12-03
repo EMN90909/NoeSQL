@@ -38,7 +38,7 @@ NoeSQL must not call Stage-2 natively self-hosted until Noqeri itself reaches th
 - [ ] Expand the bounded native Noqeri scalar/page bridge into the full general-schema relational path.
 - [ ] Add native differential tests against an independently trusted SQL oracle.
 - [ ] Complete concurrent-writer, crash-boundary, power-loss methodology, and platform qualification.
-- [ ] Complete explicit legacy `.nqd`/`.nqdb` -> `.noedb` migration qualification.
+- [ ] Complete explicit legacy `.nqd`/`.nqdb` -> `[retired-extension]` migration qualification.
 - [ ] Replace Stage-0 AOT provenance with native self-hosted Stage-2 provenance only after Noqeri reaches that compiler milestone.
 
 A workflow with zero executed steps is runner failure, not source-test evidence. A green executing run remains required before release qualification.

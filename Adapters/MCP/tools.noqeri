@@ -1,0 +1,159 @@
+module noqeri.database.noesql.mcp.tools
+import "json.noqeri"
+import "../../Database/noesql_wal_engine.noqeri"
+import "../../../Noqeri/Lib/std/file.noqeri"
+
+record NoeMcpPolicy {
+    allowQuery: bool
+    allowSchema: bool
+    maxRows: usize
+}
+export function noeMcpReadOnlyPolicy(p: *NoeMcpPolicy): void {
+    p.allowQuery = true
+    p.allowSchema = true
+    p.maxRows = 32 as usize
+}
+function noeMcpType(kind: int): string {
+    if kind == noeTypeInt() { return "integer" }
+    if kind == noeTypeBool() { return "boolean" }
+    if kind == noeTypeText() { return "text" }
+    return "unknown"
+}
+function noeMcpCell(kind: int, cell: *NoeRowCell): string {
+    if cell.isNull { return "null" }
+    if kind == noeTypeInt() {
+        if cell.intVal == (-9223372036854775807 as i64 - 1 as i64) { return "-9223372036854775808" }
+        return noeIntToString(cell.intVal)
+    }
+    if kind == noeTypeBool() {
+        if cell.boolVal { return "true" }
+        return "false"
+    }
+    if kind == noeTypeText() { return noeMcpQuote(cell.textVal) }
+    return ""
+}
+function noeMcpAggregateLabel(op: int): string {
+    if op == 1 { return "count" }
+    if op == 2 { return "sum" }
+    if op == 3 { return "min" }
+    if op == 4 { return "max" }
+    if op == 5 { return "row_number" }
+    if op == 6 { return "rank" }
+    return "dense_rank"
+}
+export function noeMcpSchema(engine: *NoeWalEngine, p: *NoeMcpPolicy): string {
+    if !p.allowSchema || !engine.walOpen { return "" }
+    if file_lock(engine.lockFd, true) < 0 as isize { return "" }
+    let refreshed: isize = noeWalEngineRefresh(engine)
+    if refreshed != 0 as isize { file_unlock(engine.lockFd); return "" }
+    let result: string = "{\"tables\":["
+    let i: usize = 0 as usize
+    while i < engine.db.tableCount {
+        let t: *NoeTableData = &engine.db.tables[i]
+        if i > 0 as usize { result = result + "," }
+        result = result + "{\"name\":" + noeMcpQuote(t.name) + ",\"columns\":["
+        let c: usize = 0 as usize
+        while c < t.fieldCount {
+            if c > 0 as usize { result = result + "," }
+            let f: *NoeFieldDef = &t.fields[c]
+            result = result + "{\"name\":" + noeMcpQuote(f.name) + ",\"type\":" + noeMcpQuote(noeMcpType(f.kind)) + "}"
+            c = c + 1 as usize
+            if textLength(result) > 6000 as usize { file_unlock(engine.lockFd); return "" }
+        }
+        result = result + "]}"
+        i = i + 1 as usize
+    }
+    result = result + "],\"views\":["
+    i = 0 as usize
+    while i < engine.db.viewCount {
+        if i > 0 as usize { result = result + "," }
+        result = result + noeMcpQuote(engine.db.views[i].name)
+        i = i + 1 as usize
+    }
+    file_unlock(engine.lockFd)
+    if textLength(result) > 6000 as usize { return "" }
+    return result + "]}"
+}
+export function noeMcpQuery(engine: *NoeWalEngine, policy: *NoeMcpPolicy, source: string, dialect: int, args: []NoeDualLiteral): string {
+    if !policy.allowQuery || policy.maxRows == 0 as usize || policy.maxRows > 32 as usize { return "" }
+    let r: NoeDualResult
+    if noeWalEngineReadBound(engine, source, dialect, args, policy.maxRows, &r) != 0 as isize { return "" }
+    let result: string = "{\"columns\":["
+    let i: usize = 0 as usize
+    while i < r.columnCount {
+        let ti: usize = r.tableIndex
+        if r.columnSources[i] == 1 { ti = r.joinTableIndex }
+        if ti >= engine.db.tableCount || r.columns[i] >= engine.db.tables[ti].fieldCount { return "" }
+        if i > 0 as usize { result = result + "," }
+        result = result + noeMcpQuote(engine.db.tables[ti].fields[r.columns[i]].name)
+        i = i + 1 as usize
+    }
+    i = 0 as usize
+    while i < r.aggregateCount {
+        if i > 0 as usize || r.columnCount > 0 as usize { result = result + "," }
+        result = result + noeMcpQuote(noeMcpAggregateLabel(r.aggregateOps[i]))
+        i = i + 1 as usize
+    }
+    result = result + "],\"rows\":["
+    let row: usize = 0 as usize
+    while row < r.rowCount {
+        let line: string = "["
+        let c: usize = 0 as usize
+        while c < r.columnCount {
+            let ti: usize = r.tableIndex
+            let ri: usize = r.rows[row]
+            if r.columnSources[c] == 1 { ti = r.joinTableIndex; ri = r.joinRows[row] }
+            if c > 0 as usize { line = line + "," }
+            let v: string = "null"
+            if ri < engine.db.tables[ti].rowCount {
+                let col: usize = r.columns[c]
+                v = noeMcpCell(engine.db.tables[ti].fields[col].kind, &engine.db.tables[ti].cells[ri * 16 as usize + col])
+            }
+            if v == "" { return "" }
+            line = line + v
+            c = c + 1 as usize
+        }
+        let a: usize = 0 as usize
+        while a < r.aggregateCount {
+            if a > 0 as usize || r.columnCount > 0 as usize { line = line + "," }
+            let v: string = noeMcpCell(r.aggregateKinds[a], noeDualAggregateCell(&r, row, a))
+            if v == "" { return "" }
+            line = line + v
+            a = a + 1 as usize
+        }
+        if textLength(result) + textLength(line) > 6000 as usize { break }
+        if row > 0 as usize { result = result + "," }
+        result = result + line + "]"
+        row = row + 1 as usize
+    }
+    // A cap reached is conservatively disclosed even if exactly all rows fit.
+    let capped: string = "false"
+    if row < r.rowCount || row == policy.maxRows { capped = "true" }
+    return result + "],\"rowCount\":" + noeIntToString(row as i64) + ",\"possiblyTruncated\":" + capped + "}"
+}
+export function noeMcpArgs(j: *NoeMcpJson, node: usize, values: *NoeDualLiteral, count: *usize): bool {
+    count[0] = 0 as usize
+    if node == 0 as usize { return true }
+    if j.nodes[node].kind != 3 { return false }
+    let i: usize = j.nodes[node].first
+    while i != 0 as usize {
+        if count[0] >= 16 as usize { return false }
+        let arg: *NoeDualLiteral = &values[count[0]]
+        arg.parameter = 0 as usize; arg.kind = 0; arg.cell.isNull = false
+        arg.cell.intVal = 0 as i64; arg.cell.boolVal = false; arg.cell.textVal = ""
+        let k: int = j.nodes[i].kind
+        if k == 7 {
+            if textLength(j.nodes[i].value) > 512 as usize { return false }
+            arg.kind = noeTypeText(); arg.cell.textVal = j.nodes[i].value
+        } else if k == 8 {
+            arg.kind = noeTypeInt()
+            if !noeDualParseInteger(j.nodes[i].value, &arg.cell.intVal) { return false }
+        } else if k == 9 || k == 10 {
+            arg.kind = noeTypeBool(); arg.cell.boolVal = k == 9
+        } else if k == 11 { arg.cell.isNull = true }
+        else { return false }
+        count[0] = count[0] + 1 as usize
+        i = j.nodes[i].next
+    }
+    return true
+}

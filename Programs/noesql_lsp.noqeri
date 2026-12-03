@@ -1,0 +1,3 @@
+import "../Adapters/LSP/server.noqeri"
+function main(): void { noeLspServe() }
+main()

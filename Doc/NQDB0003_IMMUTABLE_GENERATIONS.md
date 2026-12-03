@@ -10,13 +10,13 @@ not passed build, crash, concurrency or power-failure qualification.
 ## CLI (native Rust binary)
 
 ```sh
-noesql v3-create /private/data/fresh.noedb schema.noe
-noesql v3-check /private/data/fresh.noedb\n# Only for a crash during initial creation BEFORE a published HEAD exists:\nnoesql v3-discard-unpublished /private/data/unfinished.noedb
-noesql v3-exec /private/data/fresh.noedb 'users add {name:"Amina"}'
-noesql v3-query /private/data/fresh.noedb 'users get id,name sort id'
+noesql v3-create /private/data/fresh[retired-extension] schema.noe
+noesql v3-check /private/data/fresh[retired-extension]\n# Only for a crash during initial creation BEFORE a published HEAD exists:\nnoesql v3-discard-unpublished /private/data/unfinished[retired-extension]
+noesql v3-exec /private/data/fresh[retired-extension] 'users add {name:"Amina"}'
+noesql v3-query /private/data/fresh[retired-extension] 'users get id,name sort id'
 
 # Copy-only v2 -> v3 migration. The source v2 database remains unchanged.
-noesql migrate-v3 /private/data/legacy.noedb /private/data/migrated.noedb
+noesql migrate-v3 /private/data/legacy[retired-extension] /private/data/migrated[retired-extension]
 ```
 
 The v3 target must NOT already exist. Parent directories must be privately
@@ -26,16 +26,16 @@ writes to the v2 source after the migration are not propagated to v3.
 
 ## Physical on-disk format
 
-- \`/data/name.noedb\` is a 168-byte **HEAD** with \`NQDB0003\` magic, format
+- \`/data/name[retired-extension]\` is a 168-byte **HEAD** with \`NQDB0003\` magic, format
   version 3, page size 4096, monotonic generation, logical codec byte count,
   page count (up to 65,536), basename of an immutable generation file, 32-byte
   SHA-256 of that file and SHA-256 covering the head metadata.
-- \`/data/name.noedb.versions/<generation>-<nonce>.pages\` is immutable once
+- \`/data/name[retired-extension].versions/<generation>-<nonce>.pages\` is immutable once
   published. Its 64-byte \`NQPG0003\` header holds generation, logical length,
   page count and SHA-256 of the canonical Rust relational codec payload.
   Each frame is 4,096 bytes followed by a 32-byte SHA-256 checksum.
   The last page has zero padding, verified on load.
-- \`/data/name.noedb.lck\` is the advisory lock: multiple shared snapshot
+- \`/data/name[retired-extension].lck\` is the advisory lock: multiple shared snapshot
   readers, one exclusive writer. The lock file is never removed during use.
   Reader queries evaluate outside the lock after loading their immutable
   generation into memory. Serial writer commits publish a new generation.

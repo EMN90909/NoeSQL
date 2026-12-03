@@ -10,17 +10,17 @@ tenant authorization, query CPU/memory limits or full crash qualification.
 
 - **.noeqr**: plain UTF-8 NoeSQL query, schema, migration or DML source.
 - **.noqeri**: Noqeri application/compiler source, not a database query script.
-- **.noedb**: existing durable NoeSQL database data file; its format does not change.
+- **[retired-extension]**: existing durable NoeSQL database data file; its format does not change.
 - **.noe**: retired NoeSQL script extension, rejected by file-based CLI commands.
   Rename or copy reviewed old scripts to .noeqr (not database files).
 
 For a private existing Linux v3 database, run local scripts with:
 
     noesql check /private/scripts/schema.noeqr
-    noesql v3-create /private/data/app.noedb /private/scripts/schema.noeqr
-    noesql query-file /private/data/app.noedb /private/scripts/list.noeqr
-    noesql schema-file /private/data/app.noedb /private/scripts/migration.noeqr
-    noesql run /private/data/app.noedb /private/scripts/mixed-batch.noeqr
+    noesql v3-create /private/data/app[retired-extension] /private/scripts/schema.noeqr
+    noesql query-file /private/data/app[retired-extension] /private/scripts/list.noeqr
+    noesql schema-file /private/data/app[retired-extension] /private/scripts/migration.noeqr
+    noesql run /private/data/app[retired-extension] /private/scripts/mixed-batch.noeqr
 
 query-file is read-only. schema-file permits schema/index/named-query
 declarations only. run is a trusted administrator's mixed statement executor.
@@ -32,7 +32,7 @@ Requires an existing valid private NQDB0003 store, optional owner-private
 scripts directory (0700) and 0600 script files, and a strong secret.
 
     export NOESQL_API_TOKEN="$(python3 -c 'import secrets;print(secrets.token_hex(32))')"
-    noesql serve /private/data/app.noedb 8087 --scripts-root /private/scripts
+    noesql serve /private/data/app[retired-extension] 8087 --scripts-root /private/scripts
 
 The HTTP listener binds only 127.0.0.1, never a public network address.
 The request parser rejects foreign Host headers (DNS rebinding defense); only

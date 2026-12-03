@@ -1,0 +1,221 @@
+module noqeri.database.noesql.json
+import "../../Noqeri/Lib/std/json.noqeri"
+extern function stringToBytes(s: string, dst: *u8, maxLen: usize): usize
+extern function bytesToString(src: *u8, len: usize): string
+
+// Bounded JSON tree; object member keys are attached to their value node.
+// 0 is the missing-node sentinel. All child links refer to smaller than used.
+record NoeMcpNode {
+    kind: int
+    key: string
+    value: string
+    first: usize
+    next: usize
+}
+record NoeMcpJson {
+    bytes: [u8; 8192]
+    count: usize
+    pos: usize
+    used: usize
+    nodes: [NoeMcpNode; 256]
+}
+function noeMcpHex(c: u8): int {
+    if c >= 48 as u8 && c <= 57 as u8 { return (c - 48 as u8) as int }
+    if c >= 65 as u8 && c <= 70 as u8 { return (c - 65 as u8) as int + 10 }
+    if c >= 97 as u8 && c <= 102 as u8 { return (c - 97 as u8) as int + 10 }
+    return -1
+}
+function noeMcpHex4(j: *NoeMcpJson, pos: usize): int {
+    if pos + 4 as usize > j.count { return -1 }
+    let n: int = 0
+    let i: usize = 0 as usize
+    while i < 4 as usize {
+        let h: int = noeMcpHex(j.bytes[pos + i])
+        if h < 0 { return -1 }
+        n = n * 16 + h
+        i = i + 1 as usize
+    }
+    return n
+}
+function noeMcpDecode(j: *NoeMcpJson, start: usize, end: usize, out: *string): bool {
+    let buf: [u8; 8192]
+    let n: usize = 0 as usize
+    let i: usize = start + 1 as usize
+    while i + 1 as usize < end {
+        let b: u8 = j.bytes[i]
+        i = i + 1 as usize
+        if b != 92 as u8 { buf[n] = b; n = n + 1 as usize; continue }
+        let c: u8 = j.bytes[i]
+        i = i + 1 as usize
+        if c == 117 as u8 {
+            let cp: int = noeMcpHex4(j, i)
+            i = i + 4 as usize
+            if cp < 0 { return false }
+            if cp >= 55296 && cp <= 56319 {
+                if i + 6 as usize >= end || j.bytes[i] != 92 as u8 || j.bytes[i + 1 as usize] != 117 as u8 { return false }
+                let lo: int = noeMcpHex4(j, i + 2 as usize)
+                if lo < 56320 || lo > 57343 { return false }
+                cp = 65536 + (cp - 55296) * 1024 + lo - 56320
+                i = i + 6 as usize
+            } else if cp >= 56320 && cp <= 57343 { return false }
+            if cp == 0 { return false }
+            if cp < 128 { buf[n] = cp as u8; n = n + 1 as usize }
+            else if cp < 2048 {
+                buf[n] = (192 + cp / 64) as u8; buf[n + 1 as usize] = (128 + cp % 64) as u8; n = n + 2 as usize
+            } else if cp < 65536 {
+                buf[n] = (224 + cp / 4096) as u8; buf[n + 1 as usize] = (128 + (cp / 64) % 64) as u8
+                buf[n + 2 as usize] = (128 + cp % 64) as u8; n = n + 3 as usize
+            } else {
+                buf[n] = (240 + cp / 262144) as u8; buf[n + 1 as usize] = (128 + (cp / 4096) % 64) as u8
+                buf[n + 2 as usize] = (128 + (cp / 64) % 64) as u8; buf[n + 3 as usize] = (128 + cp % 64) as u8; n = n + 4 as usize
+            }
+        } else {
+            let v: u8 = c
+            if c == 98 as u8 { v = 8 as u8 }
+            else if c == 102 as u8 { v = 12 as u8 }
+            else if c == 110 as u8 { v = 10 as u8 }
+            else if c == 114 as u8 { v = 13 as u8 }
+            else if c == 116 as u8 { v = 9 as u8 }
+            buf[n] = v; n = n + 1 as usize
+        }
+    }
+    out[0] = ""
+    if n > 0 as usize { out[0] = bytesToString(&buf[0], n) }
+    return true
+}
+function noeMcpToken(j: *NoeMcpJson, end: *usize): int {
+    j.pos = json_skip_whitespace(slice(&j.bytes[0], j.count), j.pos)
+    return json_token_at(slice(&j.bytes[0], j.count), j.pos, end)
+}
+export function noeMcpMember(j: *NoeMcpJson, node: usize, key: string): usize {
+    if node == 0 as usize || node >= j.used || j.nodes[node].kind != 1 { return 0 as usize }
+    let i: usize = j.nodes[node].first
+    while i != 0 as usize {
+        if j.nodes[i].key == key { return i }
+        i = j.nodes[i].next
+    }
+    return 0 as usize
+}
+function noeMcpValue(j: *NoeMcpJson, depth: usize): usize {
+    if depth > 12 as usize || j.used >= 256 as usize { return 0 as usize }
+    let end: usize = j.pos
+    let kind: int = noeMcpToken(j, &end)
+    if kind != 1 && kind != 3 && (kind < 7 || kind > 11) { return 0 as usize }
+    let index: usize = j.used
+    j.used = j.used + 1 as usize
+    j.nodes[index].kind = kind
+    j.nodes[index].key = ""; j.nodes[index].value = ""
+    j.nodes[index].first = 0 as usize; j.nodes[index].next = 0 as usize
+    if kind == 7 {
+        if !noeMcpDecode(j, j.pos, end, &j.nodes[index].value) { return 0 as usize }
+    } else if kind >= 8 { j.nodes[index].value = bytesToString(&j.bytes[j.pos], end - j.pos) }
+    j.pos = end
+    if kind != 1 && kind != 3 { return index }
+    let close: int = 2
+    if kind == 3 { close = 4 }
+    if noeMcpToken(j, &end) == close { j.pos = end; return index }
+    let last: usize = 0 as usize
+    while true {
+        let key: string = ""
+        if kind == 1 {
+            if noeMcpToken(j, &end) != 7 || !noeMcpDecode(j, j.pos, end, &key) { return 0 as usize }
+            if noeMcpMember(j, index, key) != 0 as usize { return 0 as usize }
+            j.pos = end
+            if noeMcpToken(j, &end) != 5 { return 0 as usize }
+            j.pos = end
+        }
+        let child: usize = noeMcpValue(j, depth + 1 as usize)
+        if child == 0 as usize { return 0 as usize }
+        j.nodes[child].key = key
+        if last == 0 as usize { j.nodes[index].first = child }
+        else { j.nodes[last].next = child }
+        last = child
+        let next: int = noeMcpToken(j, &end)
+        if next == close { j.pos = end; return index }
+        if next != 6 { return 0 as usize }
+        j.pos = end
+    }
+    return 0 as usize
+}
+export function noeMcpParse(source: string, j: *NoeMcpJson): usize {
+    j.pos = 0 as usize; j.used = 1 as usize
+    j.count = textLength(source)
+    if j.count == 0 as usize || j.count > 8192 as usize || stringToBytes(source, &j.bytes[0], 8192 as usize) != j.count { return 0 as usize }
+    // Validate raw UTF-8, including overlong, surrogate and out-of-range sequences.
+    let i: usize = 0 as usize
+    while i < j.count {
+        let b: u8 = j.bytes[i]
+        if b < 128 as u8 { i = i + 1 as usize; continue }
+        let n: usize = 0 as usize
+        if b >= 194 as u8 && b <= 223 as u8 { n = 2 as usize }
+        else if b >= 224 as u8 && b <= 239 as u8 { n = 3 as usize }
+        else if b >= 240 as u8 && b <= 244 as u8 { n = 4 as usize }
+        else { return 0 as usize }
+        if n > j.count - i { return 0 as usize }
+        let second: u8 = j.bytes[i + 1 as usize]
+        if (b == 224 as u8 && second < 160 as u8) || (b == 237 as u8 && second >= 160 as u8) || (b == 240 as u8 && second < 144 as u8) || (b == 244 as u8 && second >= 144 as u8) { return 0 as usize }
+        let k: usize = 1 as usize
+        while k < n {
+            if j.bytes[i + k] < 128 as u8 || j.bytes[i + k] > 191 as u8 { return 0 as usize }
+            k = k + 1 as usize
+        }
+        i = i + n
+    }
+    let root: usize = noeMcpValue(j, 0 as usize)
+    if root == 0 as usize || json_skip_whitespace(slice(&j.bytes[0], j.count), j.pos) != j.count { return 0 as usize }
+    return root
+}
+export function noeMcpQuote(value: string): string {
+    // Build one escaped byte buffer; do not repeatedly concatenate UTF-8 bytes.
+    let src: [u8; 8192]
+    let dst: [u8; 49154]
+    let n: usize = textLength(value)
+    if n > 8192 as usize || stringToBytes(value, &src[0], 8192 as usize) != n { return "" }
+    let hex: [u8; 16] = [48 as u8,49 as u8,50 as u8,51 as u8,52 as u8,53 as u8,54 as u8,55 as u8,56 as u8,57 as u8,97 as u8,98 as u8,99 as u8,100 as u8,101 as u8,102 as u8]
+    let i: usize = 0 as usize
+    let at: usize = 1 as usize
+    dst[0] = 34 as u8
+    while i < n {
+        let b: u8 = src[i]
+        if b == 34 as u8 || b == 92 as u8 {
+            dst[at] = 92 as u8; dst[at + 1 as usize] = b; at = at + 2 as usize
+        } else if b < 32 as u8 {
+            dst[at] = 92 as u8; dst[at + 1 as usize] = 117 as u8
+            dst[at + 2 as usize] = 48 as u8; dst[at + 3 as usize] = 48 as u8
+            dst[at + 4 as usize] = hex[(b / 16 as u8) as usize]; dst[at + 5 as usize] = hex[(b % 16 as u8) as usize]
+            at = at + 6 as usize
+        } else { dst[at] = b; at = at + 1 as usize }
+        i = i + 1 as usize
+    }
+    dst[at] = 34 as u8
+    return bytesToString(&dst[0], at + 1 as usize)
+}
+
+export function noeJsonRender(j: *NoeMcpJson, node: usize): string {
+    if node == 0 as usize || node >= j.used { return "" }
+    let k: int = j.nodes[node].kind
+    if k == 7 { return noeMcpQuote(j.nodes[node].value) }
+    if k >= 8 && k <= 11 { return j.nodes[node].value }
+    if k != 1 && k != 3 { return "" }
+    let result: string = "["
+    if k == 1 { result = "{" }
+    let i: usize = j.nodes[node].first
+    let first: bool = true
+    while i != 0 as usize {
+        if !first { result = result + "," }
+        first = false
+        if k == 1 { result = result + noeMcpQuote(j.nodes[i].key) + ":" }
+        let child: string = noeJsonRender(j, i)
+        if child == "" { return "" }
+        result = result + child
+        if textLength(result) > 8192 as usize { return "" }
+        i = j.nodes[i].next
+    }
+    if k == 1 { return result + "}" }
+    return result + "]"
+}
+export function noeJsonString(j: *NoeMcpJson, node: usize, key: string): string {
+    let i: usize = noeMcpMember(j, node, key)
+    if i == 0 as usize || j.nodes[i].kind != 7 { return "" }
+    return j.nodes[i].value
+}

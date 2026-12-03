@@ -11,7 +11,7 @@ function assert_true(cond: bool, msg: string): void {
 
 function main(): void {
     print("=== Testing 40-Statement Single Transaction Recovery & TxID Monotonicity Across Checkpoint ===")
-    let dbPath: string = "tmp_test_multistmt_40.noedb"
+    let dbPath: string = "tmp_test_multistmt_40.noeql"
     fs_remove_tree(dbPath)
     fs_remove(dbPath + ".lck")
 

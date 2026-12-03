@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="noesql-noeqr-http-") as home:
     scripts = private / "scripts"
     scripts.mkdir(mode=0o700)
     os.chmod(scripts, 0o700)
-    db = private / "app.noedb"
+    db = private / "app.noeql"
     schema = scripts / "schema.noeqr"
     schema.write_text(
         "table people {\n id:int key auto\n name:text required unique }\n"

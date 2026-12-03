@@ -1,0 +1,191 @@
+module noqeri.database.noesql.lsp
+import "../../Database/noesql_dual.noqeri"
+import "../../Database/noesql_json.noqeri"
+import "../../../Noqeri/Lib/std/file.noqeri"
+
+// Bounded LSP server, full-text sync and UTF-16 positions. No database
+// access, filesystem reads, command execution or editor-side dependencies.
+import "intelligence.noqeri"
+import "../../Database/noesql_model_api.noqeri"
+function noeLspSend(body: string): bool {
+    let bytes: [u8; 65536]
+    let framed: string = "Content-Length: " + noeIntToString(textLength(body) as i64) + "\r\n\r\n" + body
+    let n: usize = textLength(framed)
+    if n > 65536 as usize || stringToBytes(framed, &bytes[0], 65536 as usize) != n { return false }
+    return file_write_all(1 as usize, slice(&bytes[0], n)) == n as isize
+}
+function noeLspRead(out: *string): bool {
+    let header: [u8; 256]
+    let one: [u8; 1]
+    let n: usize = 0 as usize
+    while n < 256 as usize {
+        if file_read_into(0 as usize, slice(one)) != 1 as isize { return false }
+        header[n] = one[0]; n = n + 1 as usize
+        if n >= 4 as usize && header[n - 4 as usize] == 13 as u8 && header[n - 3 as usize] == 10 as u8 && header[n - 2 as usize] == 13 as u8 && header[n - 1 as usize] == 10 as u8 { break }
+    }
+    if n < 19 as usize || header[n - 1 as usize] != 10 as u8 { return false }
+    if bytesToString(&header[0], 16 as usize) != "Content-Length: " { return false }
+    let i: usize = 16 as usize
+    let size: usize = 0 as usize
+    let digits: usize = 0 as usize
+    while i < n && header[i] >= 48 as u8 && header[i] <= 57 as u8 {
+        if digits >= 4 as usize { return false }
+        size = size * 10 as usize + (header[i] - 48 as u8) as usize
+        digits = digits + 1 as usize; i = i + 1 as usize
+    }
+    if digits == 0 as usize || size == 0 as usize || size > 8192 as usize { return false }
+    // Accept the required length header, and optionally the standard UTF-8 header.
+    if i + 4 as usize != n {
+        if bytesToString(&header[i], n - i) != "\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n" { return false }
+    } else if bytesToString(&header[i], 4 as usize) != "\r\n\r\n" { return false }
+    let bytes: [u8; 8192]
+    let pos: usize = 0 as usize
+    while pos < size {
+        let read: isize = file_read_into(0 as usize, slice(&bytes[pos], size - pos))
+        if read <= 0 as isize || read as usize > size - pos { return false }
+        pos = pos + read as usize
+    }
+    out[0] = bytesToString(&bytes[0], size)
+    return true
+}
+function noeLspResult(id: string, body: string): bool {
+    return noeLspSend("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + body + "}")
+}
+function noeLspError(id: string, code: i64, message: string): bool {
+    return noeLspSend("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":" + noeIntToString(code) + ",\"message\":" + noeMcpQuote(message) + "}}")
+}
+function noeLspFind(s: *NoeLspState, uri: string): isize {
+    let i: usize = 0 as usize
+    while i < 8 as usize {
+        if s.documents[i].used && s.documents[i].uri == uri { return i as isize }
+        i = i + 1 as usize
+    }
+    return -1 as isize
+}
+function noeLspRange(text: string): string {
+    let bytes: [u8; 8192]
+    let n: usize = textLength(text)
+    if n > 8192 as usize || stringToBytes(text, &bytes[0], 8192 as usize) != n { return "" }
+    let line: usize = 0 as usize
+    let col: usize = 0 as usize
+    let i: usize = 0 as usize
+    while i < n {
+        let b: u8 = bytes[i]
+        if b == 10 as u8 { line = line + 1 as usize; col = 0 as usize }
+        else if b == 13 as u8 {
+            if i + 1 as usize >= n || bytes[i + 1 as usize] != 10 as u8 { line = line + 1 as usize; col = 0 as usize }
+        }
+        else if b < 128 as u8 || b >= 192 as u8 {
+            col = col + 1 as usize
+            if b >= 240 as u8 { col = col + 1 as usize }
+        }
+        i = i + 1 as usize
+    }
+    return "{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":" + noeIntToString(line as i64) + ",\"character\":" + noeIntToString(col as i64) + "}}"
+}
+function noeLspDiagnostics(doc: *NoeLspDocument, clear: bool): bool {
+    let diagnostics: string = "[]"
+    if !clear && doc.text != "" {
+        let plan: NoeDualPlan
+        if noeDualCompile(doc.text, 2, &plan) != 0 as isize && noeModelCompile(doc.text) == "" {
+            diagnostics = "[{\"range\":" + noeLspRange(doc.text) + ",\"severity\":1,\"source\":\"NoeQL\",\"message\":\"Invalid or unsupported NoeQL statement (one statement per document).\"}]"
+        }
+    }
+    return noeLspSend("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" + noeMcpQuote(doc.uri) + ",\"version\":" + noeIntToString(doc.version) + ",\"diagnostics\":" + diagnostics + "}}")
+}
+function noeLspVersion(j: *NoeMcpJson, node: usize, version: *i64): bool {
+    let n: usize = noeMcpMember(j, node, "version")
+    return n != 0 as usize && j.nodes[n].kind == 8 && noeDualParseInteger(j.nodes[n].value, version)
+}
+function noeLspText(j: *NoeMcpJson, node: usize, out: *string): bool {
+    let n: usize = noeMcpMember(j, node, "text")
+    if n == 0 as usize || j.nodes[n].kind != 7 || textLength(j.nodes[n].value) > 4096 as usize { return false }
+    out[0] = j.nodes[n].value
+    return true
+}
+function noeLspNotify(s: *NoeLspState, j: *NoeMcpJson, p: usize, method: string): bool {
+    if method == "exit" { s.exiting = true; return true }
+    if !s.started || s.shutdown { return true }
+    let td: usize = noeMcpMember(j, p, "textDocument")
+    let uri: string = noeJsonString(j, td, "uri")
+    if uri == "" || textLength(uri) > 1024 as usize { return true }
+    let idx: isize = noeLspFind(s, uri)
+    if method == "textDocument/didOpen" {
+        if idx >= 0 as isize { return true }
+        let i: usize = 0 as usize
+        while i < 8 as usize && s.documents[i].used { i = i + 1 as usize }
+        if i >= 8 as usize { return true }
+        let body: string = ""
+        let version: i64 = 0 as i64
+        if !noeLspText(j, td, &body) || !noeLspVersion(j, td, &version) { return true }
+        s.documents[i].used = true; s.documents[i].uri = uri; s.documents[i].text = body; s.documents[i].version = version
+        return noeLspDiagnostics(&s.documents[i], false)
+    }
+    if idx < 0 as isize { return true }
+    let doc: *NoeLspDocument = &s.documents[idx as usize]
+    if method == "textDocument/didClose" {
+        let sent: bool = noeLspDiagnostics(doc, true)
+        doc.used = false
+        return sent
+    }
+    if method == "textDocument/didChange" {
+        let changes: usize = noeMcpMember(j, p, "contentChanges")
+        if changes == 0 as usize || j.nodes[changes].kind != 3 { return true }
+        let item: usize = j.nodes[changes].first
+        if item == 0 as usize || j.nodes[item].next != 0 as usize || noeMcpMember(j, item, "range") != 0 as usize { return true }
+        let body: string = ""
+        let version: i64 = 0 as i64
+        if !noeLspText(j, item, &body) || !noeLspVersion(j, td, &version) || version <= doc.version { return true }
+        doc.text = body; doc.version = version
+        return noeLspDiagnostics(doc, false)
+    }
+    return true
+}
+function noeLspDispatch(s: *NoeLspState, source: string): bool {
+    let j: NoeMcpJson
+    let root: usize = noeMcpParse(source, &j)
+    if root == 0 as usize { return noeLspError("null", -32700 as i64, "Parse error") }
+    if j.nodes[root].kind != 1 || noeJsonString(&j, root, "jsonrpc") != "2.0" { return noeLspError("null", -32600 as i64, "Invalid request") }
+    let method: string = noeJsonString(&j, root, "method")
+    let p: usize = noeMcpMember(&j, root, "params")
+    let idNode: usize = noeMcpMember(&j, root, "id")
+    if idNode == 0 as usize { return noeLspNotify(s, &j, p, method) }
+    let id: string = noeJsonRender(&j, idNode)
+    if j.nodes[idNode].kind != 7 && j.nodes[idNode].kind != 8 { return noeLspError("null", -32600 as i64, "Invalid request id") }
+    if method == "initialize" && !s.started {
+        s.started = true
+        return noeLspResult(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"hoverProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"keyword\",\"type\",\"class\",\"property\",\"string\",\"number\",\"operator\",\"parameter\",\"comment\"],\"tokenModifiers\":[]},\"full\":true},\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"NoeQL Language Server\",\"version\":\"0.9.6\"}}")
+    }
+    if !s.started { return noeLspError(id, -32002 as i64, "Server not initialized") }
+    if s.shutdown { return noeLspError(id, -32600 as i64, "Server shut down") }
+    if method == "shutdown" { s.shutdown = true; return noeLspResult(id, "null") }
+    let td: usize = noeMcpMember(&j, p, "textDocument")
+    let idx: isize = noeLspFind(s, noeJsonString(&j, td, "uri"))
+    if method == "textDocument/completion" || method == "textDocument/definition" || method == "textDocument/hover" || method == "textDocument/semanticTokens/full" {
+        if idx < 0 as isize { return noeLspError(id, -32602 as i64, "Document not open") }
+        let doc: *NoeLspDocument = &s.documents[idx as usize]
+        if method == "textDocument/completion" { return noeLspResult(id, noeLspCompletion(s, doc)) }
+        if method == "textDocument/semanticTokens/full" { return noeLspResult(id, noeLspSemantic(doc)) }
+        return noeLspResult(id, noeLspResolve(s, doc, &j, p, method == "textDocument/hover"))
+    }
+    if method == "textDocument/formatting" {
+        if idx < 0 as isize { return noeLspError(id, -32602 as i64, "Document not open") }
+        let doc: *NoeLspDocument = &s.documents[idx as usize]
+        let formatted: string = noeDualTranslate(doc.text, 2, 2)
+        if formatted == "" || formatted == doc.text { return noeLspResult(id, "[]") }
+        return noeLspResult(id, "[{\"range\":" + noeLspRange(doc.text) + ",\"newText\":" + noeMcpQuote(formatted) + "}]")
+    }
+    return noeLspError(id, -32601 as i64, "Method not found")
+}
+export function noeLspServe(): isize {
+    let state: NoeLspState
+    state.started = false; state.shutdown = false; state.exiting = false
+    let i: usize = 0 as usize
+    while i < 8 as usize { state.documents[i].used = false; i = i + 1 as usize }
+    let message: string = ""
+    while !state.exiting && noeLspRead(&message) {
+        if !noeLspDispatch(&state, message) { return -1 as isize }
+    }
+    if state.shutdown && state.exiting { return 0 as isize }
+    return -1 as isize
+}

@@ -1,0 +1,2 @@
+module noqeri.database.noesql.mcp.json
+import "../../Database/noesql_json.noqeri"

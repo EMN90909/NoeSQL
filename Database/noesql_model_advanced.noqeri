@@ -1,0 +1,351 @@
+module noqeri.database.noesql.model_advanced
+import "noesql_analytics_models.noqeri"
+import "../../Noqeri/Lib/std/math.noqeri"
+
+// Build a per-snapshot directed adjacency index and run Dijkstra.
+// Weight property is a nonnegative integer, absent means 1.
+function noeGraphWeight(props: string, weight: *i64): bool {
+    let j: NoeMcpJson
+    let root: usize = noeMcpParse(props,&j)
+    if root == 0 as usize || j.nodes[root].kind != 1 { return false }
+    let n: usize = noeMcpMember(&j,root,"weight")
+    weight[0] = 1 as i64
+    if n == 0 as usize { return true }
+    return j.nodes[n].kind == 8 && noeDualParseInteger(j.nodes[n].value,weight) && weight[0] >= 0 as i64 && weight[0] <= 1000000000000 as i64
+}
+function noeGraphVertexRow(t: *NoeTableData,id: i64): isize {
+    return noeModelFind(t,"v"+noeIntToString(id))
+}
+export function noeGraphShortest(engine: *NoeWalEngine, collection: string, start: i64, target: i64, out: *string): isize {
+    if start <= 0 as i64 || target <= 0 as i64 { return -321 as isize }
+    let r: NoeDualResult
+    let status: isize = noeModelRead(engine,noeModelName("graph",collection),&r)
+    if status != 0 as isize { return status }
+    let t: *NoeTableData = &engine.db.tables[r.tableIndex]
+    let a: isize = noeGraphVertexRow(t,start)
+    let b: isize = noeGraphVertexRow(t,target)
+    if a < 0 as isize || b < 0 as isize { return -323 as isize }
+    let head: [isize; 512]
+    let next: [isize; 512]
+    let dest: [usize; 512]
+    let weight: [i64; 512]
+    let distance: [i64; 512]
+    let prev: [isize; 512]
+    let visited: [bool; 512]
+    let i: usize = 0 as usize
+    let infinity: i64 = 9223372036854775807 as i64
+    while i < t.rowCount {
+        head[i] = -1 as isize; next[i] = -1 as isize; distance[i] = infinity
+        prev[i] = -1 as isize; visited[i] = false
+        i = i+1 as usize
+    }
+    i = 0 as usize
+    while i < t.rowCount {
+        let at: usize = i*16 as usize
+        let x: i64 = t.cells[at+3 as usize].intVal
+        let y: i64 = t.cells[at+4 as usize].intVal
+        if y != 0 as i64 {
+            let from: isize = noeGraphVertexRow(t,x)
+            let to: isize = noeGraphVertexRow(t,y)
+            if from < 0 as isize || to < 0 as isize || !noeGraphWeight(t.cells[at+2 as usize].textVal,&weight[i]) { return -324 as isize }
+            dest[i] = to as usize
+            next[i] = head[from as usize]
+            head[from as usize] = i as isize
+        }
+        i = i+1 as usize
+    }
+    distance[a as usize] = 0 as i64
+    while true {
+        let best: isize = -1 as isize
+        let low: i64 = infinity
+        i = 0 as usize
+        while i < t.rowCount {
+            if !visited[i] && distance[i] < low { low = distance[i]; best = i as isize }
+            i = i+1 as usize
+        }
+        if best < 0 as isize || best == b { break }
+        visited[best as usize] = true
+        let edge: isize = head[best as usize]
+        while edge >= 0 as isize {
+            let j: usize = dest[edge as usize]
+            let d: i64 = low+weight[edge as usize]
+            if !visited[j] && d < distance[j] { distance[j] = d; prev[j] = best }
+            edge = next[edge as usize]
+        }
+    }
+    if distance[b as usize] == infinity { out[0] = "null"; return 0 as isize }
+    let path: [usize; 512]
+    let count: usize = 0 as usize
+    let p: isize = b
+    while p >= 0 as isize {
+        if count >= 512 as usize { return -324 as isize }
+        path[count] = p as usize; count = count+1 as usize
+        if p == a { break }
+        p = prev[p as usize]
+    }
+    if p != a { return -324 as isize }
+    let result: string = "{\"cost\":"+noeIntToString(distance[b as usize])+",\"path\":["
+    while count > 0 as usize {
+        count = count-1 as usize
+        result = result+noeIntToString(t.cells[path[count]*16 as usize+3 as usize].intVal)
+        if count > 0 as usize { result = result+"," }
+        if textLength(result)>6000 as usize { return -325 as isize }
+    }
+    out[0] = result+"]}"
+    return 0 as isize
+}
+
+// Bounded one-hop property pattern: source vertex, optional destination,
+// optional exact top-level edge property match.
+export function noeGraphPattern(engine: *NoeWalEngine, collection: string, start: i64, target: i64, field: string, value: string, out: *string): isize {
+    if start <= 0 as i64 || target < 0 as i64 { return -321 as isize }
+    let r: NoeDualResult
+    let s: isize = noeModelRead(engine,noeModelName("graph",collection),&r)
+    if s != 0 as isize { return s }
+    let t: *NoeTableData = &engine.db.tables[r.tableIndex]
+    if noeGraphVertexRow(t,start)<0 as isize { return -323 as isize }
+    let result: string = "["
+    let first: bool = true
+    let path: [string; 1]
+    path[0] = field
+    let i: usize = 0 as usize
+    while i<t.rowCount {
+        let b: usize = i*16 as usize
+        let x: i64 = t.cells[b+3 as usize].intVal
+        let y: i64 = t.cells[b+4 as usize].intVal
+        let props: string = t.cells[b+2 as usize].textVal
+        if x==start && y>0 as i64 && (target==0 as i64 || y==target) {
+            if noeGraphVertexRow(t,y)<0 as isize || !noeModelJson(props,true) { return -324 as isize }
+            if field=="" || noeDocumentMatch(props,slice(path),value) {
+                if !first { result=result+"," }
+                first=false
+                result=result+"{\"edge\":"+noeMcpQuote(t.cells[b+1 as usize].textVal)+",\"from\":"+noeIntToString(x)+",\"to\":"+noeIntToString(y)+",\"properties\":"+props+"}"
+                if textLength(result)>6000 as usize { return -325 as isize }
+            }
+        }
+        i=i+1 as usize
+    }
+    out[0]=result+"]"
+    return 0 as isize
+}
+
+// Numeric JSON component parser using bounded decimal and exponent ranges.
+// Float arithmetic is confined to query-time calculations; the original JSON
+// decimal representation is persisted unchanged.
+function noeFloatComponent(source: string, out: *float): bool {
+    let bytes: [u8; 48]
+    let n: usize = textLength(source)
+    if n == 0 as usize || n > 48 as usize || stringToBytes(source,&bytes[0],48 as usize)!=n { return false }
+    let i: usize=0 as usize
+    let negative: bool=bytes[0]==45 as u8
+    if negative { i=i+1 as usize }
+    let x: float=0.0
+    let digits: usize=0 as usize
+    while i<n && bytes[i]>=48 as u8 && bytes[i]<=57 as u8 {
+        x=x*10.0+(bytes[i]-48 as u8) as float
+        digits=digits+1 as usize; i=i+1 as usize
+    }
+    if digits==0 as usize { return false }
+    if i<n && bytes[i]==46 as u8 {
+        i=i+1 as usize
+        let fraction: float=0.1
+        while i<n && bytes[i]>=48 as u8 && bytes[i]<=57 as u8 {
+            x=x+(bytes[i]-48 as u8) as float*fraction
+            fraction=fraction*0.1; i=i+1 as usize
+        }
+    }
+    if i<n && (bytes[i]==101 as u8 || bytes[i]==69 as u8) {
+        i=i+1 as usize
+        let down: bool=false
+        if i<n && (bytes[i]==43 as u8 || bytes[i]==45 as u8) { down=bytes[i]==45 as u8; i=i+1 as usize }
+        let exp: int=0
+        let count: usize=0 as usize
+        while i<n && bytes[i]>=48 as u8 && bytes[i]<=57 as u8 {
+            exp=exp*10+(bytes[i]-48 as u8) as int
+            if exp>18 { return false }
+            count=count+1 as usize; i=i+1 as usize
+        }
+        if count==0 as usize { return false }
+        while exp>0 { if down { x=x/10.0 } else { x=x*10.0 } exp=exp-1 }
+    }
+    if i!=n || x>1000000.0 || x!=x { return false }
+    if negative { x=0.0-x }
+    out[0]=x
+    return true
+}
+function noeFloatVector(json: string, values: *float, n: *usize): bool {
+    let j: NoeMcpJson
+    let root: usize=noeMcpParse(json,&j)
+    n[0]=0 as usize
+    if root==0 as usize || j.nodes[root].kind!=3 { return false }
+    let at: usize=j.nodes[root].first
+    while at!=0 as usize {
+        if n[0]>=64 as usize || j.nodes[at].kind!=8 || !noeFloatComponent(j.nodes[at].value,&values[n[0]]) { return false }
+        n[0]=n[0]+1 as usize; at=j.nodes[at].next
+    }
+    return n[0]>0 as usize
+}
+export function noeFloatVectorPut(engine: *NoeWalEngine, collection: string, key: string, json: string): isize {
+    let name: string=noeModelName("vecf",collection)
+    let values: [float;64]
+    let n: usize=0 as usize
+    if name=="" || !noeFloatVector(json,&values[0],&n) { return -321 as isize }
+    let session: NoeModelSession
+    let s: isize=noeModelBegin(engine,&session)
+    if s!=0 as isize { return s }
+    let ti: isize=noeModelEnsure(engine,&session,name)
+    if ti<0 as isize { return noeModelFinish(engine,&session,ti) }
+    let t: *NoeTableData=&engine.db.tables[ti as usize]
+    let i: usize=0 as usize
+    while i<t.rowCount {
+        if t.cells[i*16 as usize+3 as usize].intVal!=n as i64 { return noeModelFinish(engine,&session,-327 as isize) }
+        i=i+1 as usize
+    }
+    s=noeModelPut(engine,&session,name,key,json,n as i64,0 as i64,true)
+    return noeModelFinish(engine,&session,s)
+}
+// Normalize using max component before the square root to avoid
+// overflow/underflow and keep the sqrt input in [1,64].
+function noeFloatNormalize(values: *float,n: usize): bool {
+    let scale: float=0.0
+    let i: usize=0 as usize
+    while i<n {
+        let a: float=values[i]
+        if a<0.0 { a=0.0-a }
+        if a>scale { scale=a }
+        i=i+1 as usize
+    }
+    if scale<=0.0 || scale!=scale { return false }
+    let sum: float=0.0
+    i=0 as usize
+    while i<n { values[i]=values[i]/scale;sum=sum+values[i]*values[i];i=i+1 as usize }
+    let norm: float=nqSqrtFloat(sum)
+    if norm<=0.0 || norm!=norm { return false }
+    i=0 as usize
+    while i<n { values[i]=values[i]/norm;i=i+1 as usize }
+    return true
+}
+export function noeFloatCosine(engine: *NoeWalEngine,collection: string,json: string,k: usize,out: *string): isize {
+    let query: [float;64]
+    let n: usize=0 as usize
+    if k==0 as usize || k>32 as usize || !noeFloatVector(json,&query[0],&n) { return -321 as isize }
+    if !noeFloatNormalize(&query[0],n) { return -321 as isize }
+    let r: NoeDualResult
+    let s: isize=noeModelRead(engine,noeModelName("vecf",collection),&r)
+    if s!=0 as isize { return s }
+    let t: *NoeTableData=&engine.db.tables[r.tableIndex]
+    let best: [usize;32]
+    let scores: [float;32]
+    let count: usize=0 as usize
+    let row: usize=0 as usize
+    while row<t.rowCount {
+        let v: [float;64]
+        let dim: usize=0 as usize
+        if !noeFloatVector(t.cells[row*16 as usize+2 as usize].textVal,&v[0],&dim) || dim!=n { return -327 as isize }
+        if noeFloatNormalize(&v[0],n) {
+            let dot: float=0.0
+            let i: usize=0 as usize
+            while i<n { dot=dot+query[i]*v[i]; i=i+1 as usize }
+            let score: float=dot
+            if score!=score { return -324 as isize }
+            if score>1.0 { score=1.0 }
+            if score< -1.0 { score= -1.0 }
+            let at: usize=0 as usize
+            while at<count && scores[at]>=score { at=at+1 as usize }
+            if at<k {
+                if count<k { count=count+1 as usize }
+                i=count-1 as usize
+                while i>at { best[i]=best[i-1 as usize];scores[i]=scores[i-1 as usize];i=i-1 as usize }
+                best[at]=row;scores[at]=score
+            }
+        }
+        row=row+1 as usize
+    }
+    let result: string="["
+    row=0 as usize
+    while row<count {
+        if row>0 as usize { result=result+"," }
+        result=result+"{\"key\":"+noeMcpQuote(t.cells[best[row]*16 as usize+1 as usize].textVal)+",\"cosinePpm\":"+noeIntToString((scores[row]*1000000.0) as i64)+"}"
+        row=row+1 as usize
+    }
+    out[0]=result+"]"
+    return 0 as isize
+}
+
+// Inclusive time range, aligned Unix-epoch buckets, checked aggregates.
+// At most 512 nonempty buckets; output size is bounded by the public API.
+export function noeSeriesDownsample(engine: *NoeWalEngine,collection: string,first: i64,last: i64,width: i64,out: *string): isize {
+    if first<0 as i64 || last<first || width<=0 as i64 { return -321 as isize }
+    let r: NoeDualResult
+    let s: isize=noeModelRead(engine,noeModelName("ts",collection),&r)
+    if s!=0 as isize { return s }
+    let t: *NoeTableData=&engine.db.tables[r.tableIndex]
+    let stamp: [i64;512]
+    let sums: [i64;512]
+    let mins: [i64;512]
+    let maxs: [i64;512]
+    let counts: [usize;512]
+    let n: usize=0 as usize
+    let row: usize=0 as usize
+    while row<t.rowCount {
+        let at: usize=row*16 as usize
+        let x: i64=t.cells[at+3 as usize].intVal
+        let y: i64=t.cells[at+4 as usize].intVal
+        if x>=first && x<=last {
+            let bucket: i64=(x/width)*width
+            let i: usize=0 as usize
+            while i<n && stamp[i]!=bucket { i=i+1 as usize }
+            if i==n {
+                if n>=512 as usize { return -325 as isize }
+                stamp[i]=bucket;sums[i]=0 as i64;mins[i]=y;maxs[i]=y;counts[i]=0 as usize;n=n+1 as usize
+            }
+            if (y>0 as i64 && sums[i]>9223372036854775807 as i64-y) || (y<0 as i64 && sums[i]<(-9223372036854775807 as i64-1 as i64)-y) { return -328 as isize }
+            sums[i]=sums[i]+y;counts[i]=counts[i]+1 as usize
+            if y<mins[i] { mins[i]=y }
+            if y>maxs[i] { maxs[i]=y }
+        }
+        row=row+1 as usize
+    }
+    let order: [usize;512]
+    let i: usize=0 as usize
+    while i<n {
+        let j: usize=i
+        while j>0 as usize && stamp[order[j-1 as usize]]>stamp[i] { order[j]=order[j-1 as usize];j=j-1 as usize }
+        order[j]=i;i=i+1 as usize
+    }
+    let result: string="["
+    i=0 as usize
+    while i<n {
+        let j: usize=order[i]
+        if i>0 as usize { result=result+"," }
+        result=result+"{\"timestamp\":"+noeIntToString(stamp[j])+",\"count\":"+noeIntToString(counts[j] as i64)+",\"sum\":"+noeAdvancedInt(sums[j])+",\"min\":"+noeAdvancedInt(mins[j])+",\"max\":"+noeAdvancedInt(maxs[j])+"}"
+        if textLength(result)>6000 as usize { return -325 as isize }
+        i=i+1 as usize
+    }
+    out[0]=result+"]"
+    return 0 as isize
+}
+function noeAdvancedInt(n: i64): string {
+    if n==(-9223372036854775807 as i64-1 as i64) { return "-9223372036854775808" }
+    return noeIntToString(n)
+}
+// Operator-triggered retention sweep, atomic across all matching samples.
+// cutoff is computed from host time and a retention duration by caller.
+export function noeSeriesPrune(engine: *NoeWalEngine,collection: string,cutoff: i64,out: *string): isize {
+    let name: string=noeModelName("ts",collection)
+    if name=="" || cutoff<0 as i64 { return -321 as isize }
+    let session: NoeModelSession
+    let s: isize=noeModelBegin(engine,&session)
+    if s!=0 as isize { return s }
+    if noeFindTable(&engine.db,name)<0 as isize { return noeModelFinish(engine,&session,-323 as isize) }
+    let ti: isize=noeModelEnsure(engine,&session,name)
+    if ti<0 as isize { return noeModelFinish(engine,&session,ti) }
+    let args: [NoeDualLiteral;1]
+    noeModelInt(&args[0],cutoff)
+    s=noeWalEngineExecuteModel(engine,&session.tx.tx,"DELETE FROM "+name+" WHERE x < $1",slice(args))
+    if s!=0 as isize { session.tx.active=false;return s }
+    let affected: usize=engine.lastAffected
+    s=noeModelFinish(engine,&session,s)
+    if s==0 as isize { out[0]="{\"deleted\":"+noeIntToString(affected as i64)+"}" }
+    return s
+}

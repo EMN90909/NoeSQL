@@ -13,7 +13,7 @@ print("  NOESQL REAL CRASH & FAULT INJECTION DURABILITY SUITE")
 print("  Testing SIGKILL during writes, post-commit kills, and ledger recovery")
 print("================================================================================")
 
-DB_PATH = os.path.join(NOESQL_DIR, "tmp_crash_test.noedb")
+DB_PATH = os.path.join(NOESQL_DIR, "tmp_crash_test.noeql")
 LEDGER_PATH = os.path.join(NOESQL_DIR, "tmp_crash_ledger.txt")
 
 def cleanup():
@@ -37,7 +37,7 @@ worker_code = """import "../Database/noesql_wal_engine.noqeri"
 import "../../Noqeri/Lib/std/thread.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_crash_test.noedb"
+    let dbPath: string = "tmp_crash_test.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("OPEN_FAILED") return }
@@ -105,7 +105,7 @@ assert len(acknowledged_commits) >= 15, "Did not reach target commits before kil
 reader_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_crash_test.noedb"
+    let dbPath: string = "tmp_crash_test.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("REOPEN_FAILED:" + intToString(openRes as i64)) return }
@@ -154,7 +154,7 @@ print("\n[CRASH TEST 2] Verify Database Can Immediately Accept New Commits After
 resume_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_crash_test.noedb"
+    let dbPath: string = "tmp_crash_test.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("REOPEN_FAILED") return }
@@ -192,7 +192,7 @@ if os.path.exists(resume_path): os.remove(resume_path)
 # Test 3: SIGKILL Inside Real noeWalEngineCheckpoint Function
 # -----------------------------------------------------------------------------
 print("\n[CRASH TEST 3] SIGKILL Inside Real noeWalEngineCheckpoint Function (After Snapshot Publication)")
-CKPT_DB = os.path.join(NOESQL_DIR, "tmp_ckpt_crash.noedb")
+CKPT_DB = os.path.join(NOESQL_DIR, "tmp_ckpt_crash.noeql")
 if os.path.exists(CKPT_DB):
     shutil.rmtree(CKPT_DB, ignore_errors=True)
 if os.path.exists(CKPT_DB + ".lck"):
@@ -202,7 +202,7 @@ if os.path.exists(CKPT_DB + ".lck"):
 ckpt_worker_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_ckpt_crash.noedb"
+    let dbPath: string = "tmp_ckpt_crash.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("OPEN_FAILED") return }
@@ -276,7 +276,7 @@ assert wal_sz > 0, f"WAL.log must be non-empty (actual: {wal_sz} bytes), confirm
 ckpt_reader_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_ckpt_crash.noedb"
+    let dbPath: string = "tmp_ckpt_crash.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("REOPEN_FAILED:" + intToString(openRes as i64)) return }
@@ -335,7 +335,7 @@ print("=> PASS: 100% duplicate-free recovery after genuine OS SIGKILL crash insi
 # Test 4: Physical Torn-Tail Repair & Checkpoint Fail-Closed Fault Injections
 # -----------------------------------------------------------------------------
 print("\n[FAULT INJECTION TEST 4] Physical Torn-Tail Repair & Checkpoint Fail-Closed Fault Injections")
-FAIL_DB = os.path.join(NOESQL_DIR, "tmp_fail_repair.noedb")
+FAIL_DB = os.path.join(NOESQL_DIR, "tmp_fail_repair.noeql")
 if os.path.exists(FAIL_DB):
     shutil.rmtree(FAIL_DB, ignore_errors=True)
 if os.path.exists(FAIL_DB + ".lck"):
@@ -349,7 +349,7 @@ open(fail_test_flag, "w").close()
 init_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_fail_repair.noedb"
+    let dbPath: string = "tmp_fail_repair.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
     let tx: NoeWalTx
@@ -374,7 +374,7 @@ with open(fail_wal, "ab") as f:
 test_fail_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_fail_repair.noedb"
+    let dbPath: string = "tmp_fail_repair.noeql"
     let engine: NoeWalEngine
     let res: isize = noeWalEngineOpen(&engine, dbPath)
     print("FAIL_CLOSED_RES:" + intToString(res as i64))
@@ -407,7 +407,7 @@ print("=> PASS 4B: Injected file_sync repair failure fails closed with -12.")
 ckpt_fail_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_fail_repair.noedb"
+    let dbPath: string = "tmp_fail_repair.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("REOPEN_FOR_CKPT_FAILED:" + intToString(openRes as i64)) return }
@@ -457,7 +457,7 @@ assert "FAIL_CLOSED_RES:0" in res_clean.stdout, f"Expected 0 for clean repair, g
 interrupted_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_fail_repair.noedb"
+    let dbPath: string = "tmp_fail_repair.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("OPEN_FAILED:" + intToString(openRes as i64)) return }
@@ -508,7 +508,7 @@ if os.path.exists(FAIL_DB + ".lck"):
 # Test 5: Decoupled Commit Durability from Maintenance Status (P0 Fix)
 # -----------------------------------------------------------------------------
 print("\n[TEST 5] Commit Durability Decoupled from Automatic Checkpoint Maintenance Failure")
-MAINT_DB = os.path.join(NOESQL_DIR, "tmp_maint_fail.noedb")
+MAINT_DB = os.path.join(NOESQL_DIR, "tmp_maint_fail.noeql")
 if os.path.exists(MAINT_DB):
     shutil.rmtree(MAINT_DB, ignore_errors=True)
 if os.path.exists(MAINT_DB + ".lck"):
@@ -518,7 +518,7 @@ if os.path.exists(MAINT_DB + ".lck"):
 maint_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_maint_fail.noedb"
+    let dbPath: string = "tmp_maint_fail.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("OPEN_FAILED") return }
@@ -569,7 +569,7 @@ assert "BEGIN2_RES:-1" in res_maint.stdout, "Subsequent begin on degraded engine
 maint_reader_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_maint_fail.noedb"
+    let dbPath: string = "tmp_maint_fail.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("REOPEN_FAILED:" + intToString(openRes as i64)) return }
@@ -619,14 +619,14 @@ if os.path.exists(MAINT_DB + ".lck"):
 # Test 6: Failed Commit Auto-Rollback & In-Memory Isolation (P0 Fix)
 # -----------------------------------------------------------------------------
 print("\n[TEST 6] Failed Commit Automatically Reverts In-Memory State")
-FAIL_COMMIT_DB = os.path.join(NOESQL_DIR, "tmp_fail_commit.noedb")
+FAIL_COMMIT_DB = os.path.join(NOESQL_DIR, "tmp_fail_commit.noeql")
 if os.path.exists(FAIL_COMMIT_DB):
     shutil.rmtree(FAIL_COMMIT_DB, ignore_errors=True)
 
 commit_fail_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_fail_commit.noedb"
+    let dbPath: string = "tmp_fail_commit.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("OPEN_FAILED") return }
@@ -680,14 +680,14 @@ print("=> PASS: Failed commit automatically reverted in-memory state to clean co
 # Test 7: Missing WAL Fail-Closed Detection (P1 Fix)
 # -----------------------------------------------------------------------------
 print("\n[TEST 7] Missing WAL Log Fails Closed When Committed Offset > 0")
-MISSING_WAL_DB = os.path.join(NOESQL_DIR, "tmp_missing_wal.noedb")
+MISSING_WAL_DB = os.path.join(NOESQL_DIR, "tmp_missing_wal.noeql")
 if os.path.exists(MISSING_WAL_DB):
     shutil.rmtree(MISSING_WAL_DB, ignore_errors=True)
 
 missing_init_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_missing_wal.noedb"
+    let dbPath: string = "tmp_missing_wal.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
     let tx: NoeWalTx
@@ -714,7 +714,7 @@ os.remove(wal_to_delete)
 missing_test_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_missing_wal.noedb"
+    let dbPath: string = "tmp_missing_wal.noeql"
     let engine: NoeWalEngine
     noeWalEngineInit(&engine)
     engine.dbPath = dbPath
@@ -746,7 +746,7 @@ print("\n[TEST 8] Degraded Engine Releases All File and Lock Descriptors on Clos
 degraded_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_fail_commit.noedb"
+    let dbPath: string = "tmp_fail_commit.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
 
@@ -783,7 +783,7 @@ print("=> PASS: Degraded engine completely releases locks and descriptors on clo
 # Test 9: Active Unlinked WAL Detected on Open Descriptor (P0 Fix)
 # -----------------------------------------------------------------------------
 print("\n[TEST 9] Active Unlinked WAL Fails Closed with -17 and Quarantines Engine")
-ACTIVE_UNLINK_DB = os.path.join(NOESQL_DIR, "tmp_active_unlink.noedb")
+ACTIVE_UNLINK_DB = os.path.join(NOESQL_DIR, "tmp_active_unlink.noeql")
 if os.path.exists(ACTIVE_UNLINK_DB): shutil.rmtree(ACTIVE_UNLINK_DB, ignore_errors=True)
 if os.path.exists(ACTIVE_UNLINK_DB + ".lck"):
     try: os.remove(ACTIVE_UNLINK_DB + ".lck")
@@ -793,7 +793,7 @@ active_unlink_code = """import "../Database/noesql_wal_engine.noqeri"
 import "../../Noqeri/Lib/std/thread.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_active_unlink.noedb"
+    let dbPath: string = "tmp_active_unlink.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     if oRes != 0 as isize { print("OPEN_FAILED:" + intToString(oRes as i64)) return }
@@ -862,7 +862,7 @@ print("=> PASS: Live unlinked WAL fails closed with -17 and quarantines engine!"
 # Test 10: Successful COMMIT Write Followed by Failed Fsync (P0 Fix)
 # -----------------------------------------------------------------------------
 print("\n[TEST 10] Ambiguous Outcome: Commit Frame Written But Fsync Fails (-18 Quarantine)")
-COMMIT_SYNC_DB = os.path.join(NOESQL_DIR, "tmp_commit_sync.noedb")
+COMMIT_SYNC_DB = os.path.join(NOESQL_DIR, "tmp_commit_sync.noeql")
 if os.path.exists(COMMIT_SYNC_DB): shutil.rmtree(COMMIT_SYNC_DB, ignore_errors=True)
 if os.path.exists(COMMIT_SYNC_DB + ".lck"):
     try: os.remove(COMMIT_SYNC_DB + ".lck")
@@ -871,7 +871,7 @@ if os.path.exists(COMMIT_SYNC_DB + ".lck"):
 commit_sync_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_commit_sync.noedb"
+    let dbPath: string = "tmp_commit_sync.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
 
@@ -923,7 +923,7 @@ os.remove(os.path.join(COMMIT_SYNC_DB, "FAULT_COMMIT_SYNC_FAIL.flag"))
 verify_sync_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_commit_sync.noedb"
+    let dbPath: string = "tmp_commit_sync.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     print("COLD_REOPEN_RES:" + intToString(oRes as i64))
@@ -950,7 +950,7 @@ print("=> PASS: Failed commit fsync returns -18, writer quarantined, cold recove
 # Test 11: Snapshot Persistence Failures in Checkpoint (P0 Fix)
 # -----------------------------------------------------------------------------
 print("\n[TEST 11] Checkpoint Fails Closed on Snapshot/HEAD Failure and Preserves WAL")
-CP_FAULT_DB = os.path.join(NOESQL_DIR, "tmp_cp_fault.noedb")
+CP_FAULT_DB = os.path.join(NOESQL_DIR, "tmp_cp_fault.noeql")
 if os.path.exists(CP_FAULT_DB): shutil.rmtree(CP_FAULT_DB, ignore_errors=True)
 if os.path.exists(CP_FAULT_DB + ".lck"):
     try: os.remove(CP_FAULT_DB + ".lck")
@@ -959,7 +959,7 @@ if os.path.exists(CP_FAULT_DB + ".lck"):
 cp_init_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_cp_fault.noedb"
+    let dbPath: string = "tmp_cp_fault.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
 
@@ -988,7 +988,7 @@ with open(os.path.join(CP_FAULT_DB, "FAULT_SNAPSHOT_SAVE_FAIL.flag"), "w") as f:
 cp_run_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_cp_fault.noedb"
+    let dbPath: string = "tmp_cp_fault.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
     let cp: isize = noeWalEngineCheckpoint(&engine)
@@ -1027,7 +1027,7 @@ assert os.path.getsize(wal_cp) > 0, "WAL.log must not be truncated when checkpoi
 cp_verify_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_cp_fault.noedb"
+    let dbPath: string = "tmp_cp_fault.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     print("RECOVER_AFTER_CP_FAIL_OPEN:" + intToString(oRes as i64))
@@ -1053,7 +1053,7 @@ print("=> PASS: Checkpoint aborts on snapshot/HEAD failure, preserving WAL with 
 # Test 12: Equal-Size WAL Replacement Detection via File Identity (P0 Fix)
 # -----------------------------------------------------------------------------
 print("\n[TEST 12] Equal-Size WAL Replacement Inode Detection & Recovery")
-REPLACE_WAL_DB = os.path.join(NOESQL_DIR, "tmp_replace_wal.noedb")
+REPLACE_WAL_DB = os.path.join(NOESQL_DIR, "tmp_replace_wal.noeql")
 if os.path.exists(REPLACE_WAL_DB): shutil.rmtree(REPLACE_WAL_DB, ignore_errors=True)
 if os.path.exists(REPLACE_WAL_DB + ".lck"):
     try: os.remove(REPLACE_WAL_DB + ".lck")
@@ -1063,7 +1063,7 @@ replace_init_code = """import "../Database/noesql_wal_engine.noqeri"
 import "../../Noqeri/Lib/std/thread.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_replace_wal.noedb"
+    let dbPath: string = "tmp_replace_wal.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     if oRes != 0 as isize { print("OPEN_FAILED") return }
@@ -1149,7 +1149,7 @@ assert "POST_REPLACE_ROW_COUNT:1" in stdout_r, "Expected exactly 1 row, duplicat
 cold_restart_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_replace_wal.noedb"
+    let dbPath: string = "tmp_replace_wal.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     print("COLD_RESTART_OPEN:" + noeIntToString(oRes as i64))
@@ -1170,7 +1170,7 @@ print("=> PASS: Equal-size WAL replacement re-bound with zero duplicate rows in 
 # Test 13: Strict Read Failure on Damaged/Truncated Snapshot Pages (P0 Fix)
 # -----------------------------------------------------------------------------
 print("\n[TEST 13] Strict Deserialization Read Checks Fail Closed on Truncated Snapshot")
-CORRUPT_SNAP_DB = os.path.join(NOESQL_DIR, "tmp_corrupt_snap.noedb")
+CORRUPT_SNAP_DB = os.path.join(NOESQL_DIR, "tmp_corrupt_snap.noeql")
 if os.path.exists(CORRUPT_SNAP_DB): shutil.rmtree(CORRUPT_SNAP_DB, ignore_errors=True)
 if os.path.exists(CORRUPT_SNAP_DB + ".lck"):
     try: os.remove(CORRUPT_SNAP_DB + ".lck")
@@ -1179,7 +1179,7 @@ if os.path.exists(CORRUPT_SNAP_DB + ".lck"):
 corrupt_init_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_corrupt_snap.noedb"
+    let dbPath: string = "tmp_corrupt_snap.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
 
@@ -1217,7 +1217,7 @@ corrupt_read_code = """import "../Database/noesql_engine.noqeri"
 function main(): void {
     let db: NoeDatabaseState
     noeEngineInit(&db, "corrupt_test")
-    let openRes: isize = noeDbOpenV3(&db, "tmp_corrupt_snap.noedb")
+    let openRes: isize = noeDbOpenV3(&db, "tmp_corrupt_snap.noeql")
     print("CORRUPTED_OPEN_RES:" + noeIntToString(openRes as i64))
 }
 main()
@@ -1234,9 +1234,9 @@ assert status_val < 0, f"Expected negative error on truncated snapshot, got {sta
 print("=> PASS: Truncated snapshot strictly fails closed with error status: " + str(status_val))
 
 # Sub-test 13B: Altered Byte / Bit-Flip Snapshot Corruption (Checksum Invariant)
-BITFLIP_SNAP_DB = os.path.join(NOESQL_DIR, "tmp_bitflip_snap.noedb")
+BITFLIP_SNAP_DB = os.path.join(NOESQL_DIR, "tmp_bitflip_snap.noeql")
 if os.path.exists(BITFLIP_SNAP_DB): shutil.rmtree(BITFLIP_SNAP_DB, ignore_errors=True)
-bitflip_init_code = corrupt_init_code.replace("tmp_corrupt_snap.noedb", "tmp_bitflip_snap.noedb")
+bitflip_init_code = corrupt_init_code.replace("tmp_corrupt_snap.noeql", "tmp_bitflip_snap.noeql")
 bitflip_init_path = os.path.join(NOESQL_DIR, "tests", "tmp_bitflip_init.noqeri")
 with open(bitflip_init_path, "w") as f:
     f.write(bitflip_init_code)
@@ -1252,7 +1252,7 @@ with open(bf_pages, "r+b") as f:
     f.seek(0)
     f.write(bf_data)
 
-bitflip_read_code = corrupt_read_code.replace("tmp_corrupt_snap.noedb", "tmp_bitflip_snap.noedb")
+bitflip_read_code = corrupt_read_code.replace("tmp_corrupt_snap.noeql", "tmp_bitflip_snap.noeql")
 bitflip_read_path = os.path.join(NOESQL_DIR, "tests", "tmp_bitflip_read.noqeri")
 with open(bitflip_read_path, "w") as f:
     f.write(bitflip_read_code)
@@ -1262,14 +1262,14 @@ assert "CORRUPTED_OPEN_RES:-83" in res_bf.stdout, f"Expected -83 (Snapshot check
 print("=> PASS: Bit-flipped / altered snapshot payload detected by SHA-256 checksum and rejected with -83!")
 
 # Sub-test 13C: Snapshot Checksum Trailer Removed Entirely (Empty Database and Populated Database)
-EMPTY_SNAP_DB = os.path.join(NOESQL_DIR, "tmp_empty_snap.noedb")
+EMPTY_SNAP_DB = os.path.join(NOESQL_DIR, "tmp_empty_snap.noeql")
 if os.path.exists(EMPTY_SNAP_DB): shutil.rmtree(EMPTY_SNAP_DB, ignore_errors=True)
 empty_init_code = """import "../Database/noesql_engine.noqeri"
 
 function main(): void {
     let db: NoeDatabaseState
     noeEngineInit(&db, "empty_target")
-    let sRes: isize = noeDbSaveV3(&db, "tmp_empty_snap.noedb")
+    let sRes: isize = noeDbSaveV3(&db, "tmp_empty_snap.noeql")
     print("EMPTY_INIT_SAVE:" + noeIntToString(sRes as i64))
 }
 main()
@@ -1287,7 +1287,7 @@ empty_pages = os.path.join(EMPTY_SNAP_DB, "versions", f"generation-{empty_gen}.p
 with open(empty_pages, "r+b") as f:
     f.truncate(32)
 
-empty_read_code = corrupt_read_code.replace("tmp_corrupt_snap.noedb", "tmp_empty_snap.noedb")
+empty_read_code = corrupt_read_code.replace("tmp_corrupt_snap.noeql", "tmp_empty_snap.noeql")
 empty_read_path = os.path.join(NOESQL_DIR, "tests", "tmp_empty_read.noqeri")
 with open(empty_read_path, "w") as f:
     f.write(empty_read_code)
@@ -1300,7 +1300,7 @@ print("=> PASS: Stripped checksum trailer on empty snapshot strictly rejected wi
 # Test 14: Daemon UNCERTAIN_COMMIT, Reconciliation API & Post-Checkpoint Cold Restart (P0 & P1 Fixes)
 # -----------------------------------------------------------------------------
 print("\n[TEST 14] Daemon Exposes UNCERTAIN_COMMIT and Reconciles Rollback Gaps Before & After Checkpointing")
-DAEMON_RECON_DB = os.path.join(NOESQL_DIR, "tmp_daemon_recon.noedb")
+DAEMON_RECON_DB = os.path.join(NOESQL_DIR, "tmp_daemon_recon.noeql")
 if os.path.exists(DAEMON_RECON_DB): shutil.rmtree(DAEMON_RECON_DB, ignore_errors=True)
 if os.path.exists(DAEMON_RECON_DB + ".lck"):
     try: os.remove(DAEMON_RECON_DB + ".lck")
@@ -1309,7 +1309,7 @@ if os.path.exists(DAEMON_RECON_DB + ".lck"):
 daemon_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_daemon_recon.noedb"
+    let dbPath: string = "tmp_daemon_recon.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
 
@@ -1420,7 +1420,7 @@ print("=> PASS: Reconciliation accurately distinguishes rollback gaps (aborted) 
 # Test 15: Forged / Corrupted WAL COMMIT-Like Frame Detection (P1 Fix)
 # -----------------------------------------------------------------------------
 print("\n[TEST 15] Forged / Tampered COMMIT Frame Rejection in Reconciliation")
-FORGE_WAL_DB = os.path.join(NOESQL_DIR, "tmp_forge_wal.noedb")
+FORGE_WAL_DB = os.path.join(NOESQL_DIR, "tmp_forge_wal.noeql")
 if os.path.exists(FORGE_WAL_DB): shutil.rmtree(FORGE_WAL_DB, ignore_errors=True)
 if os.path.exists(FORGE_WAL_DB + ".lck"):
     try: os.remove(FORGE_WAL_DB + ".lck")
@@ -1431,7 +1431,7 @@ forge_runner_code = """import "../Database/noesql_wal_engine.noqeri"
 import "../../Noqeri/Lib/std/thread.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_forge_wal.noedb"
+    let dbPath: string = "tmp_forge_wal.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
 
@@ -1524,7 +1524,7 @@ print("=> PASS: Forged COMMIT frame detected and rejected by cryptographic diges
 forge_cold_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_forge_wal.noedb"
+    let dbPath: string = "tmp_forge_wal.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     print("FORGED_COLD_OPEN:" + noeIntToString(oRes as i64))
@@ -1544,7 +1544,7 @@ print("=> PASS: Cold startup strictly rejects forged WAL frame with -107!")
 # Test 16: Concurrency: Reconciliation During Active Checkpointing (P1 Fix)
 # -----------------------------------------------------------------------------
 print("\n[TEST 16] Reconciliation Synchronization During Active Checkpointing")
-CONCUR_CKPT_DB = os.path.join(NOESQL_DIR, "tmp_concur_ckpt.noedb")
+CONCUR_CKPT_DB = os.path.join(NOESQL_DIR, "tmp_concur_ckpt.noeql")
 if os.path.exists(CONCUR_CKPT_DB): shutil.rmtree(CONCUR_CKPT_DB, ignore_errors=True)
 if os.path.exists(CONCUR_CKPT_DB + ".lck"):
     try: os.remove(CONCUR_CKPT_DB + ".lck")
@@ -1553,7 +1553,7 @@ if os.path.exists(CONCUR_CKPT_DB + ".lck"):
 concur_init_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_concur_ckpt.noedb"
+    let dbPath: string = "tmp_concur_ckpt.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
     noeDaemonHandleRequest(&engine, "table ledger { id: int key auto, amount: int }")
@@ -1572,7 +1572,7 @@ concur_worker_a = """import "../Database/noesql_wal_engine.noqeri"
 import "../../Noqeri/Lib/std/thread.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_concur_ckpt.noedb"
+    let dbPath: string = "tmp_concur_ckpt.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
 
@@ -1599,7 +1599,7 @@ concur_worker_b = """import "../Database/noesql_wal_engine.noqeri"
 import "../../Noqeri/Lib/std/thread.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_concur_ckpt.noedb"
+    let dbPath: string = "tmp_concur_ckpt.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
 
@@ -1640,7 +1640,7 @@ print("=> PASS: Concurrent reconciliation cleanly synchronized with active check
 # Test 17: Checkpoint Refuses WAL Retirement on Ledger Consolidation Failure
 # -----------------------------------------------------------------------------
 print("\n[TEST 17] Checkpoint Refuses WAL Retirement on Ledger Consolidation Failure (Write & Sync Injections)")
-LEDGER_CP_DB = os.path.join(NOESQL_DIR, "tmp_ledger_cp.noedb")
+LEDGER_CP_DB = os.path.join(NOESQL_DIR, "tmp_ledger_cp.noeql")
 if os.path.exists(LEDGER_CP_DB): shutil.rmtree(LEDGER_CP_DB, ignore_errors=True)
 if os.path.exists(LEDGER_CP_DB + ".lck"):
     try: os.remove(LEDGER_CP_DB + ".lck")
@@ -1649,7 +1649,7 @@ if os.path.exists(LEDGER_CP_DB + ".lck"):
 ledger_cp_init_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_ledger_cp.noedb"
+    let dbPath: string = "tmp_ledger_cp.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     if oRes != 0 as isize { print("OPEN_FAILED") return }
@@ -1689,7 +1689,7 @@ print("=> PASS 17A: Checkpoint aborted with -27 on ledger write failure; WAL pre
 ledger_cp_cold_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_ledger_cp.noedb"
+    let dbPath: string = "tmp_ledger_cp.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     print("COLD_REOPEN_RES:" + noeIntToString(oRes as i64))
@@ -1723,7 +1723,7 @@ print("=> PASS 17B: Cold restart cleanly restored state and reconciled transacti
 ledger_cp_sync_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_ledger_cp.noedb"
+    let dbPath: string = "tmp_ledger_cp.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
 
@@ -1760,7 +1760,7 @@ if os.path.exists(os.path.join(LEDGER_CP_DB, ".noesql_testing_faults_enabled")):
 ledger_cp_clean_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_ledger_cp.noedb"
+    let dbPath: string = "tmp_ledger_cp.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
     let cpRes: isize = noeWalEngineCheckpoint(&engine)
@@ -1783,7 +1783,7 @@ print("=> PASS: Checkpoint strictly refuses WAL retirement when ledger consolida
 # Test 18: Missing or Damaged Outcome Ledger Returns UNKNOWN (Never False Aborted)
 # -----------------------------------------------------------------------------
 print("\n[TEST 18] Missing or Damaged Outcome Ledger Returns UNKNOWN / Storage Error (Never False Aborted)")
-LEDGER_CORRUPT_DB = os.path.join(NOESQL_DIR, "tmp_ledger_corrupt.noedb")
+LEDGER_CORRUPT_DB = os.path.join(NOESQL_DIR, "tmp_ledger_corrupt.noeql")
 if os.path.exists(LEDGER_CORRUPT_DB): shutil.rmtree(LEDGER_CORRUPT_DB, ignore_errors=True)
 if os.path.exists(LEDGER_CORRUPT_DB + ".lck"):
     try: os.remove(LEDGER_CORRUPT_DB + ".lck")
@@ -1792,7 +1792,7 @@ if os.path.exists(LEDGER_CORRUPT_DB + ".lck"):
 ledger_corrupt_init_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_ledger_corrupt.noedb"
+    let dbPath: string = "tmp_ledger_corrupt.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
     noeDaemonHandleRequest(&engine, "table accounts { id: int key auto, val: int }") // TX 1 committed
@@ -1826,7 +1826,7 @@ with open(ledger_file, "rb") as f:
 ledger_query_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_ledger_corrupt.noedb"
+    let dbPath: string = "tmp_ledger_corrupt.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     if oRes != 0 as isize { print("OPEN_FAILED:" + noeIntToString(oRes as i64)) return }
@@ -1896,7 +1896,7 @@ print("=> PASS: Missing, truncated, torn, or corrupted outcome ledger strictly r
 # Test 19: Injected WAL Read Failure During Consolidation Aborts Checkpoint and Preserves WAL
 # -----------------------------------------------------------------------------
 print("\n[TEST 19] Injected WAL Read Failure During Consolidation Aborts Checkpoint and Preserves WAL")
-WAL_READ_FAIL_DB = os.path.join(NOESQL_DIR, "tmp_wal_read_fail.noedb")
+WAL_READ_FAIL_DB = os.path.join(NOESQL_DIR, "tmp_wal_read_fail.noeql")
 if os.path.exists(WAL_READ_FAIL_DB): shutil.rmtree(WAL_READ_FAIL_DB, ignore_errors=True)
 if os.path.exists(WAL_READ_FAIL_DB + ".lck"):
     try: os.remove(WAL_READ_FAIL_DB + ".lck")
@@ -1905,7 +1905,7 @@ if os.path.exists(WAL_READ_FAIL_DB + ".lck"):
 wal_read_fail_init_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_wal_read_fail.noedb"
+    let dbPath: string = "tmp_wal_read_fail.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     if oRes != 0 as isize { print("OPEN_FAILED:" + noeIntToString(oRes as i64)) return }
@@ -1947,7 +1947,7 @@ if os.path.exists(os.path.join(WAL_READ_FAIL_DB, ".noesql_testing_faults_enabled
 wal_read_fail_cold_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_wal_read_fail.noedb"
+    let dbPath: string = "tmp_wal_read_fail.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     print("COLD_REOPEN_RES:" + noeIntToString(oRes as i64))
@@ -1983,7 +1983,7 @@ print("=> PASS: Injected WAL read failure during consolidation strictly preserve
 print("\n[TEST 20] Legacy NQTL0001 Ledger Atomic Upgrade to NQTL0002 & Continued Operation")
 import struct
 
-LEGACY_LEDGER_DB = os.path.join(NOESQL_DIR, "tmp_legacy_ledger.noedb")
+LEGACY_LEDGER_DB = os.path.join(NOESQL_DIR, "tmp_legacy_ledger.noeql")
 if os.path.exists(LEGACY_LEDGER_DB): shutil.rmtree(LEGACY_LEDGER_DB, ignore_errors=True)
 if os.path.exists(LEGACY_LEDGER_DB + ".lck"):
     try: os.remove(LEGACY_LEDGER_DB + ".lck")
@@ -1993,7 +1993,7 @@ if os.path.exists(LEGACY_LEDGER_DB + ".lck"):
 legacy_init_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_legacy_ledger.noedb"
+    let dbPath: string = "tmp_legacy_ledger.noeql"
     let engine: NoeWalEngine
     noeWalEngineOpen(&engine, dbPath)
     noeDaemonHandleRequest(&engine, "table accounts { id: int key auto, balance: int }") // TX 1
@@ -2035,7 +2035,7 @@ print(f"Synthesized authentic legacy NQTL0001 ledger (size={len(legacy_v1_bytes)
 legacy_upgrade_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_legacy_ledger.noedb"
+    let dbPath: string = "tmp_legacy_ledger.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     print("UPGRADE_OPEN_RES:" + noeIntToString(oRes as i64))
@@ -2085,7 +2085,7 @@ print(f"Verified upgraded ledger: magic={upgraded_bytes[:8]}, size={len(upgraded
 legacy_cold_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_legacy_ledger.noedb"
+    let dbPath: string = "tmp_legacy_ledger.noeql"
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     print("COLD_OPEN_RES:" + noeIntToString(oRes as i64))

@@ -6,9 +6,10 @@
 *.nqd
 *.nqd.wal
 *.nqd.lck
-*.noedb
-*.noedb.wal
-*.noedb.lck
+*.noeql
+*.noeql.wal
+*.noeql.lck
+*.noeql.staging
 *.lck
 tmp_*
 .ci-noqeri-build/
@@ -36,3 +37,5 @@ Native/rust/native-stage2/
 
 # Local qualification logs and manual test evidence
 .qualification/
+
+Tooling/VSCode/*.vsix

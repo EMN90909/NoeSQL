@@ -33,7 +33,7 @@ def run_noqeri(script_content, cwd=NOESQL_DIR):
 def test_atomicity():
     print("[*] ACID Test 1: Atomicity (All-or-Nothing Multi-Statement Rollback)...")
     temp_dir = tempfile.mkdtemp(prefix="noesql_acid_atom_")
-    db_path = os.path.join(temp_dir, "acid_atom.noedb")
+    db_path = os.path.join(temp_dir, "acid_atom.noeql")
     script = f"""
 import "Database/noesql_wal_engine.noqeri"
 
@@ -82,7 +82,7 @@ main()
 def test_consistency():
     print("[*] ACID Test 2: Consistency (Foreign-Key & Primary-Key Invariant Enforcement)...")
     temp_dir = tempfile.mkdtemp(prefix="noesql_acid_const_")
-    db_path = os.path.join(temp_dir, "acid_const.noedb")
+    db_path = os.path.join(temp_dir, "acid_const.noeql")
     script = f"""
 import "Database/noesql_wal_engine.noqeri"
 
@@ -138,7 +138,7 @@ main()
 def test_isolation_dirty_read():
     print("[*] ACID Test 3: Isolation - Dirty Read Freedom (G1a)...")
     temp_dir = tempfile.mkdtemp(prefix="noesql_acid_iso_")
-    db_path = os.path.join(temp_dir, "acid_iso.noedb")
+    db_path = os.path.join(temp_dir, "acid_iso.noeql")
     # Step 1: Writer commits 1 row, then stages an uncommitted write (IMAGE frame) and crashes/closes without COMMIT
     script_stage = f"""
 import "Database/noesql_wal_engine.noqeri"
@@ -208,7 +208,7 @@ main()
 def test_durability_cold_recovery():
     print("[*] ACID Test 4: Durability (Cold Storage & Replay Parity)...")
     temp_dir = tempfile.mkdtemp(prefix="noesql_acid_dur_")
-    db_path = os.path.join(temp_dir, "acid_dur.noedb")
+    db_path = os.path.join(temp_dir, "acid_dur.noeql")
     script_write = f"""
 import "Database/noesql_wal_engine.noqeri"
 
