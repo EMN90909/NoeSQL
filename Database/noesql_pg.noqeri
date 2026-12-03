@@ -32,6 +32,7 @@ record NoePgConnection {
     session: NoeDualSession
     failedTransaction: bool
     skipUntilSync: bool
+    implicitExtended: bool
     statements: [NoePgStatement; 8]
     portals: [NoePgPortal; 8]
 }
@@ -159,6 +160,9 @@ function noePgStartup(socket: usize, password: string, user: string, database: s
             let value: string = noePgGetCString(&b)
             if key == "user" { suppliedUser = value }
             else if key == "database" { suppliedDb = value }
+            else if (key == "options" && value != "") || (key == "client_encoding" && value != "UTF8" && value != "UTF-8" && value != "utf8") {
+                noePgError(socket, "0A000", "unsupported startup options", true); return false
+            }
             else if key == "replication" && value != "false" {
                 noePgError(socket, "0A000", "replication mode unsupported", true); return false
             }
@@ -226,7 +230,7 @@ function noePgAggregateName(op: int): string {
     if op == 7 { return "dense_rank" }
     return "?column?"
 }
-function noePgDescribeResult(db: *NoeDatabaseState, r: *NoeDualResult, m: *NoePgMeta): bool {
+function noePgDescribeResult(db: *NoeDatabaseState, p: *NoeDualPlan, r: *NoeDualResult, m: *NoePgMeta): bool {
     m.count = 0 as usize
     let i: usize = 0 as usize
     if r.returningCount > 0 as usize {
@@ -241,7 +245,9 @@ function noePgDescribeResult(db: *NoeDatabaseState, r: *NoeDualResult, m: *NoePg
         if r.columnSources[i] == 1 { ti = r.joinTableIndex }
         let col: usize = r.columns[i]
         if ti >= db.tableCount || col >= db.tables[ti].fieldCount { return false }
-        if !noePgMetaAdd(m, db.tables[ti].fields[col].name, db.tables[ti].fields[col].kind) { return false }
+        let name: string = db.tables[ti].fields[col].name
+        if !p.wildcard && i < p.count && p.projectionAliases[i] != "" { name = p.projectionAliases[i] }
+        if !noePgMetaAdd(m, name, db.tables[ti].fields[col].kind) { return false }
         i = i + 1 as usize
     }
     i = 0 as usize
@@ -448,7 +454,7 @@ function noePgRunQuery(socket: usize, engine: *NoeWalEngine, conn: *NoePgConnect
     if plan.operation == 3 { rows = r.rowCount }
     if plan.operation == 3 || r.returningCount > 0 as usize {
         let m: NoePgMeta
-        if !noePgDescribeResult(&engine.db, &r, &m) { return -1 }
+        if !noePgDescribeResult(&engine.db, &plan, &r, &m) { return -1 }
         if describe && !noePgRowDescription(socket, &m) { return -1 }
         if !noePgEmitRows(socket, &engine.db, &r, &m) { return -1 }
     }
@@ -709,7 +715,6 @@ function noePgDescribePlan(db: *NoeDatabaseState, p: *NoeDualPlan, m: *NoePgMeta
     if p.operation != 3 && p.operation != 2 { return false }
     let base: string = p.table
     let viewDef: NoeDualPlan
-    let shape: *NoeDualPlan = p
     if p.cteName != "" { base = p.cteTable }
     else {
         let v: isize = noeFindView(db, base)
@@ -757,7 +762,9 @@ function noePgDescribePlan(db: *NoeDatabaseState, p: *NoeDualPlan, m: *NoePgMeta
             if c < 0 as isize { return false }
             let field: *NoeFieldDef = &t.fields[c as usize]
             if side == 1 { field = &right.fields[c as usize] }
-            if !noePgMetaAdd(m, field.name, field.kind) { return false }
+            let label: string = field.name
+            if p.projectionAliases[i] != "" { label = p.projectionAliases[i] }
+            if !noePgMetaAdd(m, label, field.kind) { return false }
             i = i + 1 as usize
         }
         return true
@@ -774,7 +781,10 @@ function noePgDescribePlan(db: *NoeDatabaseState, p: *NoeDualPlan, m: *NoePgMeta
             let name: string = p.names[i]
             if p.wildcard { name = p.cteColumns[i] }
             let c: isize = noeDualBaseColumn(db, ti as usize, name)
-            if c < 0 as isize || !noePgMetaAdd(m, t.fields[c as usize].name, t.fields[c as usize].kind) { return false }
+            if c < 0 as isize { return false }
+            let label: string = t.fields[c as usize].name
+            if !p.wildcard && p.projectionAliases[i] != "" { label = p.projectionAliases[i] }
+            if !noePgMetaAdd(m, label, t.fields[c as usize].kind) { return false }
             i = i + 1 as usize
         }
     }
@@ -851,7 +861,7 @@ function noePgCloseMessage(conn: *NoePgConnection, b: *NoePgBuffer): bool {
 }
 function noePgConnectionInit(conn: *NoePgConnection): void {
     noeDualSessionInit(&conn.session)
-    conn.failedTransaction = false; conn.skipUntilSync = false
+    conn.failedTransaction = false; conn.skipUntilSync = false; conn.implicitExtended = false
     let i: usize = 0 as usize
     while i < 8 as usize {
         conn.statements[i].valid = false; conn.portals[i].valid = false
@@ -903,7 +913,22 @@ function noePgServeConnection(socket: usize, engine: *NoeWalEngine, password: st
                 if portal.executed { result = 2 }
                 else {
                     portal.executed = true
-                    result = noePgRunQuery(socket, engine, &conn, portal.source, slice(portal.args, portal.count), false)
+                    // An extended-query exchange commits at Sync, not at
+                    // each Execute. Explicit BEGIN/COMMIT remain separate.
+                    let plan: NoeDualPlan
+                    let compiled: isize = noeDualCompile(portal.source, 1, &plan)
+                    if !conn.session.active && !conn.failedTransaction && !conn.implicitExtended && compiled == 0 as isize && (plan.operation < 8 || plan.operation > 10) {
+                        let enabled: isize = noeWalEngineEnableDual(engine)
+                        if enabled == 0 as isize { enabled = noeWalEngineBegin(engine, &conn.session.tx) }
+                        if enabled != 0 as isize {
+                            if noePgQueryError(socket, enabled) { result = 1 }
+                            else { result = -1 }
+                        } else {
+                            conn.session.active = true
+                            conn.implicitExtended = true
+                        }
+                    }
+                    if result == 0 { result = noePgRunQuery(socket, engine, &conn, portal.source, slice(portal.args, portal.count), false) }
                 }
             }
         } else if tag == 67 as u8 { // Close
@@ -912,6 +937,15 @@ function noePgServeConnection(socket: usize, engine: *NoeWalEngine, password: st
         } else if tag == 83 as u8 { // Sync
             if !noePgDone(&b) { break }
             conn.skipUntilSync = false
+            if conn.implicitExtended {
+                if conn.session.active {
+                    conn.session.active = false
+                    let committed: isize = noeWalEngineCommit(engine, &conn.session.tx)
+                    if committed != 0 as isize && !noePgQueryError(socket, committed) { break }
+                }
+                conn.implicitExtended = false
+                conn.failedTransaction = false
+            }
             if !conn.session.active { noePgClearPortals(&conn) }
             if !noePgReady(socket, &conn) { break }
         } else if tag == 72 as u8 { // Flush: replies are written immediately
