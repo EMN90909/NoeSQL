@@ -71,11 +71,32 @@ The engine implements relational storage, typed scalar values, constraints, tran
 | PostgreSQL protocol | Experimental loopback adapter |
 | ORM compatibility | Initial SQLAlchemy/psycopg target; live qualification pending |
 | MCP | Read-only stdio and authenticated loopback Streamable HTTP source |
-| Document, graph, vector, key-value, time-series | Future native models |
+| Document, graph, vector, key-value, time-series | Bounded relational-backed native model APIs; unqualified |
+| NoeQL language server | Native stdio source; unqualified |
 | General SQL conformance and advanced optimizer | Incomplete |
 | Production remote security and single-binary release | Unqualified |
 
 The current relational engine is bounded (16 tables, 16 columns per table, 512 rows per table). These limits are not advertised as production scale.
+
+## Multi-model operations
+
+The shared engine now includes bounded document, key-value, graph, exact integer-vector and time-series APIs. These use the same database, transaction and recovery path, not separate storage engines.
+
+```bash
+./bin/noesql model demo.noeql '{"model":"doc","collection":"people","op":"put","key":"alice","value":{"name":"Alice"}}'
+./bin/noesql model demo.noeql '{"model":"kv","collection":"cache","op":"get","key":"session"}'
+./bin/noesql model demo.noeql '{"model":"vec","collection":"embeddings","op":"search","value":[1,2,3],"k":3}'
+```
+
+Use model APIs for writes to model collections; direct SQL writes can bypass model-specific invariants. See [model operations, limitations and release gates](Doc/NOESQL_MODELS_LSP.md). Specialized indexes, full model grammar and production qualification remain outstanding.
+
+## NoeQL language server
+
+```bash
+./bin/noesql lsp
+```
+
+The optional native stdio language server provides full-text document synchronization, syntax diagnostics, keyword completions and canonical formatting for the supported NoeQL subset. Native client interoperability remains unverified.
 
 ## Optional MCP adapter
 
@@ -101,6 +122,7 @@ This development listener is loopback-only. Full PostgreSQL compatibility, TLS/S
 Database/       Core engine, WAL, typed query compiler, PG adapter
 Grammar/        SQL and NoeQL grammar
 Adapters/MCP/   Optional native MCP protocol, tools and transports
+Adapters/LSP/   Optional native NoeQL language server
 Programs/       CLI and optional server entry points
 bin/noesql      Command launcher
 tests/          Native, local transport and real-client regressions
@@ -116,6 +138,7 @@ make no-js no-c-family no-rust-zig
 make test NOQERI="$NOQERI"
 make test-pg-local NOQERI="$NOQERI"
 make test-mcp-local NOQERI="$NOQERI"
+make test-models-local NOQERI="$NOQERI"
 ```
 
 The full test suite requires a compatible Noqeri SDK and sibling standard library. PostgreSQL integration also requires psycopg and SQLAlchemy. Companion [Noqeri PR #154](https://github.com/EMN90909/Noqeri/pull/154) addresses host TCP support; the complete compiler/runtime and native database suites must pass before release. Mock CLI tests are not native database execution tests.
