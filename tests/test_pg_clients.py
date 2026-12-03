@@ -56,7 +56,7 @@ def until_ready(sock):
     raise AssertionError("ReadyForQuery not received")
 
 
-def rows(frames):
+def rows(frames, decode=True):
     result = []
     for tag, body in frames:
         if tag != b"D":
@@ -72,7 +72,7 @@ def rows(frames):
             else:
                 if n < 0 or at + n > len(body):
                     raise AssertionError("invalid DataRow length")
-                row.append(body[at:at+n].decode("utf-8"))
+                row.append(body[at:at+n].decode("utf-8") if decode else body[at:at+n])
                 at += n
         if at != len(body):
             raise AssertionError("trailing DataRow bytes")
@@ -113,7 +113,7 @@ def query(sock, statement):
     return until_ready(sock)
 
 
-def extended(sock, name, statement, oids, params, formats):
+def extended(sock, name, statement, oids, params, formats, result_formats=()):
     p = z(name) + z(statement) + struct.pack("!H", len(oids))
     p += b"".join(struct.pack("!I", oid) for oid in oids)
     b = z("") + z(name) + struct.pack("!H", len(formats))
@@ -123,7 +123,8 @@ def extended(sock, name, statement, oids, params, formats):
         b += struct.pack("!i", -1 if val is None else len(val))
         if val is not None:
             b += val
-    b += struct.pack("!H", 0)
+    b += struct.pack("!H", len(result_formats))
+    b += b"".join(struct.pack("!H", fmt) for fmt in result_formats)
     payload = packet(b"P", p) + packet(b"B", b) + packet(b"D", b"P\0")
     payload += packet(b"E", b"\0" + struct.pack("!I", 0)) + packet(b"S")
     sock.sendall(payload)
@@ -163,9 +164,15 @@ class WireTests(unittest.TestCase):
             frames = extended(sock, "call_proc", "CALL wire_add($1)", [25], [b"O'Brien; DROP TABLE wire_users"], [0])
             self.assertFalse(errors(frames), frames)
             self.assertEqual(rows(query(sock, "SELECT name FROM wire_users WHERE id = 3")), [["O'Brien; DROP TABLE wire_users"]])
-            # Unsupported binary result request must error and recover at Sync.
+            frames = extended(sock, "mixed_result", "SELECT id, name, active FROM wire_users WHERE id = 1", [], [], [], [1, 0, 1])
+            self.assertFalse(errors(frames), frames)
+            self.assertEqual(rows(frames, decode=False), [[struct.pack("!q", 1), b"Alice", b"\x01"]])
+            frames = extended(sock, "binary_null", "SELECT active FROM wire_users WHERE id = 2", [], [], [], [1])
+            self.assertFalse(errors(frames), frames)
+            self.assertEqual(rows(frames, decode=False), [[None]])
+            # Invalid result format request must error and recover at Sync.
             sock.sendall(packet(b"P", z("bad") + z("SELECT id FROM wire_users") + struct.pack("!H", 0))
-                         + packet(b"B", z("") + z("bad") + struct.pack("!HHHH", 0, 0, 1, 1))
+                         + packet(b"B", z("") + z("bad") + struct.pack("!HHHH", 0, 0, 1, 2))
                          + packet(b"S"))
             self.assertTrue(errors(until_ready(sock)))
             self.assertEqual(rows(query(sock, "SELECT 1")), [["1"]])
@@ -189,6 +196,9 @@ class DriverTests(unittest.TestCase):
             row = conn.execute("INSERT INTO driver_users (name) VALUES (%s) RETURNING id", ("psycopg",)).fetchone()
             self.assertEqual(row, (1,))
             self.assertEqual(conn.execute("SELECT name FROM driver_users WHERE id = %s", (1,)).fetchone(), ("psycopg",))
+            with conn.cursor(binary=True) as cursor:
+                cursor.execute("SELECT id, name FROM driver_users WHERE id = %s", (1,))
+                self.assertEqual(cursor.fetchone(), (1, "psycopg"))
 
     def test_sqlalchemy_orm(self):
         try:
