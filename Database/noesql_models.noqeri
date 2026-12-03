@@ -59,8 +59,9 @@ export function noeModelEnsure(engine: *NoeWalEngine, session: *NoeModelSession,
     let found: isize = noeModelSchema(&engine.db, name)
     if found >= 0 as isize { return found }
     if found != -1 as isize || noeFindView(&engine.db, name) >= 0 as isize { return -320 as isize }
-    let r: NoeDualResult
-    let s: isize = noeDualSessionExecute(engine, &session.tx, "CREATE TABLE " + name + " (id SERIAL PRIMARY KEY, k TEXT UNIQUE NOT NULL, payload TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL)", 1, &r)
+    let args: [NoeDualLiteral; 1]
+    let s: isize = noeWalEngineExecuteModel(engine, &session.tx.tx, "CREATE TABLE " + name + " (id SERIAL PRIMARY KEY, k TEXT UNIQUE NOT NULL, payload TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL)", slice(&args[0], 0 as usize))
+    if s != 0 as isize { session.tx.active = false }
     if s != 0 as isize { return s }
     return noeModelSchema(&engine.db, name)
 }
@@ -84,10 +85,14 @@ export function noeModelPut(engine: *NoeWalEngine, session: *NoeModelSession, na
     noeModelInt(&args[3], y)
     let r: NoeDualResult
     if found < 0 as isize {
-        return noeDualSessionExecuteBound(engine, &session.tx, "INSERT INTO " + name + " (k, payload, x, y) VALUES ($1, $2, $3, $4)", 1, slice(args), &r)
+        let s: isize = noeWalEngineExecuteModel(engine, &session.tx.tx, "INSERT INTO " + name + " (k, payload, x, y) VALUES ($1, $2, $3, $4)", slice(args))
+        if s != 0 as isize { session.tx.active = false }
+        return s
     }
     if !replace { return -322 as isize }
-    return noeDualSessionExecuteBound(engine, &session.tx, "UPDATE " + name + " SET payload = $2, x = $3, y = $4 WHERE k = $1", 1, slice(args), &r)
+    let s: isize = noeWalEngineExecuteModel(engine, &session.tx.tx, "UPDATE " + name + " SET payload = $2, x = $3, y = $4 WHERE k = $1", slice(args))
+    if s != 0 as isize { session.tx.active = false }
+    return s
 }
 export function noeModelDelete(engine: *NoeWalEngine, session: *NoeModelSession, name: string, key: string): isize {
     if !session.tx.active || name == "" || key == "" { return -321 as isize }
@@ -96,7 +101,9 @@ export function noeModelDelete(engine: *NoeWalEngine, session: *NoeModelSession,
     let args: [NoeDualLiteral; 1]
     noeModelText(&args[0], key)
     let r: NoeDualResult
-    return noeDualSessionExecuteBound(engine, &session.tx, "DELETE FROM " + name + " WHERE k = $1", 1, slice(args), &r)
+    let s: isize = noeWalEngineExecuteModel(engine, &session.tx.tx, "DELETE FROM " + name + " WHERE k = $1", slice(args))
+    if s != 0 as isize { session.tx.active = false }
+    return s
 }
 export function noeModelRead(engine: *NoeWalEngine, name: string, result: *NoeDualResult): isize {
     if name == "" { return -321 as isize }
