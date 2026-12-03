@@ -148,7 +148,7 @@ function main(): void {
     check(noeWalEngineOpen(&second, path) == 0 as isize, "open second engine for replay")
     check(noeWalEngineReadDual(&second, "SELECT name FROM users", 1, &result) == 0 as isize, "SQL WAL replay read")
     check(result.rowCount == 1 as usize && second.db.tables[0].cells[1].textVal == "Alice", "durable cross-language data")
-    check(second.db.dualFormat && second.db.snapshotFormat == 6, "compatibility marker persisted")
+    check(second.db.dualFormat && second.db.snapshotFormat == 7, "compatibility marker persisted")
     check(noeWalEngineReadDual(&second, "names get name", 2, &result) == 0 as isize && result.rowCount == 1 as usize, "view WAL replay")
     check(noeWalEngineBegin(&second, &tx) == 0 as isize, "begin bound mutation")
     args[0].cell.textVal = "O'Brien; DROP TABLE users"
