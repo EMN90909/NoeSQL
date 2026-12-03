@@ -1,10 +1,11 @@
 NOQERI ?= /home/antigravity/EMN90909/Noqeri/build/noqeri
 
-.PHONY: test test-pg-local no-js no-c-family no-rust-zig clean run
+.PHONY: test test-mcp-local test-pg test-pg-local no-js no-c-family no-rust-zig clean run
 
 test: no-js no-c-family no-rust-zig
 	@bash -n bin/noesql
 	@python3 tests/test_dual_cli_transport.py || exit 1
+	@python3 tests/test_mcp_cli.py || exit 1
 	@python3 tests/test_pg_cli.py || exit 1
 	@python3 tests/test_orm_sql_shapes.py || exit 1
 	@echo "=== Running NoeSQL Pure Noqeri Test Suite ==="
@@ -15,8 +16,7 @@ test: no-js no-c-family no-rust-zig
 	          tests/test_dual_frontends.noqeri \
 	          tests/test_procedures.noqeri \
 	          tests/test_pg_codec.noqeri \
-	          tests/test_procedures.noqeri \
-	          tests/test_pg_codec.noqeri \
+	          tests/test_mcp.noqeri \
 	          tests/noesql_native_security.noqeri \
 	          tests/noesql_zig_relational.noqeri \
 	          tests/test_wal_noqeri.noqeri \
@@ -80,3 +80,6 @@ clean:
 
 test-pg-local:
 	@NOQERI="$(NOQERI)" bash scripts/test-pg-local.sh
+
+test-mcp-local:
+	@NOQERI="$(NOQERI)" bash scripts/test-mcp-local.sh
