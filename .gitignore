@@ -6,6 +6,10 @@
 *.nqd
 *.nqd.wal
 *.nqd.lck
+*.noeql
+*.noeql.wal
+*.noeql.lck
+*.noeql.staging
 *.noedb
 *.noedb.wal
 *.noedb.lck

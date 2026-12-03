@@ -31,7 +31,7 @@ export NOESQL_PG_USER=noesql
 export NOESQL_PG_DATABASE=noesql
 export NOESQL_PG_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 export NOESQL_PG_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
-./bin/noesql serve-pg "$tmp/test.noedb" "$NOESQL_PG_PORT" >"$tmp/server.log" 2>&1 &
+./bin/noesql serve-pg "$tmp/test.noeql" "$NOESQL_PG_PORT" >"$tmp/server.log" 2>&1 &
 server=$!
 if ! python3 - <<'PY'
 import os, socket, time

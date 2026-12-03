@@ -34,7 +34,7 @@ class Integration(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.db = str(pathlib.Path(self.temp.name) / "fixture.noedb")
+        self.db = str(pathlib.Path(self.temp.name) / "fixture.noeql")
         for statement in (
             "CREATE TABLE notes (id SERIAL PRIMARY KEY, body TEXT NOT NULL)",
             "INSERT INTO notes (body) VALUES ('hello')",

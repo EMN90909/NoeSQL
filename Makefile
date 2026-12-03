@@ -76,7 +76,7 @@ run:
 	$(NOQERI) run Programs/noesql.noqeri
 
 clean:
-	rm -rf *.noedb *.backup *.restored *.lck tmp_*
+	rm -rf production.noeql production.wal.noeql production.noedb production.wal.noedb tmp_*
 
 test-pg-local:
 	@NOQERI="$(NOQERI)" bash scripts/test-pg-local.sh

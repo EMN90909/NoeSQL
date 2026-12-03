@@ -1810,7 +1810,7 @@ export function noeWalEngineCheckpointLocked(engine: *NoeWalEngine, keepLocked: 
     // 3. Persist current lastTxId into snapshot state
     engine.db.lastTxId = engine.lastTxId
 
-    // 4. Flush complete active database memory to base .noedb snapshot
+    // 4. Flush complete active database memory to base .noeql snapshot
     let saveRes: isize = noeDbSaveV3(&engine.db, engine.dbPath)
     if saveRes != 0 as isize {
         file_unlock(engine.lockFd)

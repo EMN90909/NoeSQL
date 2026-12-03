@@ -41,7 +41,7 @@ def test_cli_help():
 def test_cli_doctor():
     print("[*] Test 2: Truthful CLI Doctor diagnostic check...")
     temp_dir = tempfile.mkdtemp(prefix="noesql_cli_doc_")
-    db_path = os.path.join(temp_dir, "test.noedb")
+    db_path = os.path.join(temp_dir, "test.noeql")
     try:
         # 1. Missing db should fail doctor
         res_fail = run_cmd(["doctor", db_path], expect_success=False)
@@ -49,15 +49,15 @@ def test_cli_doctor():
         assert "CRITICAL" in res_fail.stdout
 
         # 2. Valid database doctor check
-        run_cmd(["test"]) # Ensure production.noedb exists
-        res_doc = run_cmd(["doctor", "production.noedb"])
+        run_cmd(["test"]) # Ensure production.noeql exists
+        res_doc = run_cmd(["doctor", "production.noeql"])
         assert "Snapshot SHA-256 Checksum: VERIFIED (100% Valid)" in res_doc.stdout
         assert "Relational Catalog:" in res_doc.stdout
         assert "departments" in res_doc.stdout
         assert "Overall Status: SNAPSHOT & LEDGER VERIFIED" in res_doc.stdout
 
         # 3. Corrupted snapshot payload should be caught by Doctor's SHA-256 check
-        res_b = run_cmd(["backup", "production.noedb", db_path])
+        res_b = run_cmd(["backup", "production.noeql", db_path])
         head_file = os.path.join(db_path, "HEAD")
         with open(head_file, "r") as f:
             gen = int(f.read().strip())
@@ -78,7 +78,7 @@ def test_cli_doctor():
 
 def test_cli_check():
     print("[*] Test 3: CLI Relational Integrity & B+Tree Checker...")
-    res = run_cmd(["check", "production.noedb"])
+    res = run_cmd(["check", "production.noeql"])
     assert "Primary Key B+Tree:" in res.stdout
     assert "Foreign Key 'dept_id' -> 'departments': 100% referential integrity" in res.stdout
     assert "Relational Consistency & Index Verification: ALL PASSED" in res.stdout
@@ -87,16 +87,16 @@ def test_cli_check():
 def test_cli_backup_restore():
     print("[*] Test 4: CLI Backup & Restore Safeguards (Continuous Lock & Atomic Publish)...")
     temp_dir = tempfile.mkdtemp(prefix="noesql_cli_backup_")
-    backup_path = os.path.join(temp_dir, "backup.noedb")
-    restore_path = os.path.join(temp_dir, "restore.noedb")
+    backup_path = os.path.join(temp_dir, "backup.noeql")
+    restore_path = os.path.join(temp_dir, "restore.noeql")
     try:
         # Create backup
-        res_b = run_cmd(["backup", "production.noedb", backup_path])
+        res_b = run_cmd(["backup", "production.noeql", backup_path])
         assert "Point-in-Time Backup Created & Verified" in res_b.stdout
         assert os.path.exists(os.path.join(backup_path, "HEAD"))
 
         # Refuse to clobber existing backup target
-        res_clobber = run_cmd(["backup", "production.noedb", backup_path], expect_success=False)
+        res_clobber = run_cmd(["backup", "production.noeql", backup_path], expect_success=False)
         assert res_clobber.returncode != 0
         assert "refusing to overwrite" in res_clobber.stdout
 
@@ -114,24 +114,24 @@ def test_cli_backup_restore():
 def test_cli_explain():
     print("[*] Test 5: Real EXPLAIN Query Plan Inspector...")
     # 1. Valid indexed primary key lookup
-    res_idx = run_cmd(["explain", "production.noedb", "SELECT * FROM departments WHERE id: 1;"])
+    res_idx = run_cmd(["explain", "production.noeql", "SELECT * FROM departments WHERE id: 1;"])
     assert "PLAN: INDEX_SCAN" in res_idx.stdout
     assert "Operator: B+Tree Primary Key Index Lookup (noeBTreeSearch)" in res_idx.stdout
     assert "Complexity: O(log N)" in res_idx.stdout
 
     # 2. Valid table scan on unindexed column
-    res_scan = run_cmd(["explain", "production.noedb", "SELECT * FROM departments WHERE name: engineering;"])
+    res_scan = run_cmd(["explain", "production.noeql", "SELECT * FROM departments WHERE name: engineering;"])
     assert "PLAN: TABLE_SCAN" in res_scan.stdout
     assert "Reason: Column 'name' does not possess an active B+Tree index" in res_scan.stdout
     assert "Complexity: O(N)" in res_scan.stdout
 
     # 3. Non-existent table rejected
-    res_bad_tbl = run_cmd(["explain", "production.noedb", "SELECT * FROM missing_tbl WHERE id: 1;"], expect_success=False)
+    res_bad_tbl = run_cmd(["explain", "production.noeql", "SELECT * FROM missing_tbl WHERE id: 1;"], expect_success=False)
     assert res_bad_tbl.returncode != 0
     assert "does not exist in schema catalog" in res_bad_tbl.stdout
 
     # 4. Non-existent column rejected
-    res_bad_col = run_cmd(["explain", "production.noedb", "SELECT * FROM departments WHERE bad_col: 1;"], expect_success=False)
+    res_bad_col = run_cmd(["explain", "production.noeql", "SELECT * FROM departments WHERE bad_col: 1;"], expect_success=False)
     assert res_bad_col.returncode != 0
     assert "does not exist in table 'departments'" in res_bad_col.stdout
 
@@ -140,10 +140,10 @@ def test_cli_explain():
 def test_cli_query():
     print("[*] Test 6: CLI Query Execution & Exit Code Error Propagation...")
     temp_dir = tempfile.mkdtemp(prefix="noesql_cli_query_")
-    db_path = os.path.join(temp_dir, "query_test.noedb")
+    db_path = os.path.join(temp_dir, "query_test.noeql")
     try:
         # Create fresh isolated database via backup
-        run_cmd(["backup", "production.noedb", db_path])
+        run_cmd(["backup", "production.noeql", db_path])
 
         # 1. Successful query on fresh database
         res_ok = run_cmd(["query", db_path, "departments add { id: 99, name: unique_test_dept }"])
@@ -166,11 +166,11 @@ def test_cli_query():
 def test_cli_parallel_execution():
     print("[*] Test 7: Parallel Concurrent CLI Execution (Zero File Clobbering)...")
     commands = [
-        ["doctor", "production.noedb"],
-        ["explain", "production.noedb", "SELECT * FROM departments WHERE id: 1;"],
-        ["explain", "production.noedb", "SELECT * FROM departments WHERE name: engineering;"],
-        ["check", "production.noedb"],
-        ["doctor", "production.noedb"],
+        ["doctor", "production.noeql"],
+        ["explain", "production.noeql", "SELECT * FROM departments WHERE id: 1;"],
+        ["explain", "production.noeql", "SELECT * FROM departments WHERE name: engineering;"],
+        ["check", "production.noeql"],
+        ["doctor", "production.noeql"],
     ]
 
     with ThreadPoolExecutor(max_workers=5) as executor:

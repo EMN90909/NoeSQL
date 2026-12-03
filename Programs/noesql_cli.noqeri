@@ -57,8 +57,13 @@ export function noeCliWriteStatusFile(path: string, code: isize): void {
     }
 }
 
+function noeCliDefaultDatabase(): string {
+    if fs_exists("production.noeql") { return "production.noeql" }
+    if fs_exists("production.noedb") { return "production.noedb" }
+    return "production.noeql"
+}
 export function noeCliDoctor(dbPath: string): isize {
-    if dbPath == "" { dbPath = "production.noedb" }
+    if dbPath == "" { dbPath = noeCliDefaultDatabase() }
     print("================================================================")
     print("  NoeSQL Database Diagnostic Doctor")
     print("  Target Database: " + dbPath)
@@ -216,12 +221,15 @@ export function noeCliDoctor(dbPath: string): isize {
 }
 
 export function noeCliCheck(dbPath: string): isize {
-    if dbPath == "" { dbPath = "production.noedb" }
+    if dbPath == "" { dbPath = noeCliDefaultDatabase() }
     print("================================================================")
     print("  NoeSQL Relational Integrity & B+Tree Checker")
     print("  Target: " + dbPath)
     print("================================================================")
-
+    if !fs_exists(dbPath + "/HEAD") {
+        print("[-] Check Failed: database does not exist or has no HEAD")
+        return -2 as isize
+    }
     let engine: NoeWalEngine
     let oRes: isize = noeWalEngineOpen(&engine, dbPath)
     if oRes != 0 as isize {

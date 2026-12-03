@@ -28,7 +28,7 @@ function main(): void {
     let first: usize = j.nodes[tools].first
     check(first != 0 as usize && j.nodes[first].next == 0 as usize, "disabled query hidden")
     noeMcpReadOnlyPolicy(&p)
-    let path: string = "tmp_noesql_mcp.noedb"
+    let path: string = "tmp_noesql_mcp.noeql"
     fs_remove_tree(path)
     let engine: NoeWalEngine
     check(noeWalEngineOpen(&engine, path) == 0 as isize, "engine open")

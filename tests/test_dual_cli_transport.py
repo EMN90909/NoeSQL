@@ -39,14 +39,14 @@ status.write_text(os.environ.get('MOCK_STATUS','0'))
         return result
 
     def test_sql(self):
-        result = self.invoke("sql", "demo.noedb", "SELECT * FROM users")
+        result = self.invoke("sql", "demo.noeql", "SELECT * FROM users")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "sql\ndemo.noedb\nSELECT * FROM users\n")
+        self.assertEqual(result.stdout, "sql\ndemo.noeql\nSELECT * FROM users\n")
 
     def test_native(self):
-        result = self.invoke("noe", "demo.noedb", "users get *")
+        result = self.invoke("noe", "demo.noeql", "users get *")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "noe\ndemo.noedb\nusers get *\n")
+        self.assertEqual(result.stdout, "noe\ndemo.noeql\nusers get *\n")
 
     def test_arity(self):
         self.assertNotEqual(self.invoke("sql", "db").returncode, 0)
@@ -81,14 +81,19 @@ status.write_text(os.environ.get('MOCK_STATUS','0'))
                 self.assertNotEqual(self.invoke(*args).returncode, 0)
 
     def test_noeql(self):
-        result = self.invoke("noeql", "demo.noedb", "users get *")
+        result = self.invoke("noeql", "demo.noeql", "users get *")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "noeql\ndemo.noedb\nusers get *\n")
+        self.assertEqual(result.stdout, "noeql\ndemo.noeql\nusers get *\n")
 
     def test_translate_noeql(self):
         result = self.invoke("translate", "sql", "noeql", "SELECT * FROM users")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "translate\nsql\nnoeql\nSELECT * FROM users\n")
+
+    def test_legacy_database_path(self):
+        result = self.invoke("noeql", "legacy.noedb", "users get *")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "noeql\nlegacy.noedb\nusers get *\n")
 
     def test_help(self):
         result = self.invoke("help")

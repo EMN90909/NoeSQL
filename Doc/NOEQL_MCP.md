@@ -47,13 +47,13 @@ Protocol reference: https://modelcontextprotocol.io/specification/2025-11-25/bas
 ## Run locally (requires compatible SDK)
 
 ```bash
-./bin/noesql mcp stdio demo.noedb
+./bin/noesql mcp stdio demo.noeql
 ```
 
 Example MCP client configuration (adapt the executable and database paths):
 
 ```json
-{"mcpServers":{"noesql":{"command":"/absolute/path/NoeSQL/bin/noesql","args":["mcp","stdio","/absolute/path/demo.noedb"]}}}
+{"mcpServers":{"noesql":{"command":"/absolute/path/NoeSQL/bin/noesql","args":["mcp","stdio","/absolute/path/demo.noeql"]}}}
 ```
 
 For local HTTP:
@@ -61,7 +61,7 @@ For local HTTP:
 ```bash
 export NOESQL_MCP_ALLOW_LOCAL_HTTP=1
 export NOESQL_MCP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-./bin/noesql mcp http demo.noedb 8765
+./bin/noesql mcp http demo.noeql 8765
 ```
 
 Endpoint: http://127.0.0.1:8765/mcp. Authorization: Bearer <operator token>. Accept: application/json, text/event-stream. Content-Type: application/json. MCP-Protocol-Version: 2025-11-25. The listener rejects unexpected Host and Origin, duplicate headers and transfer encoding; it handles one connection at a time. No public binding, TLS, OAuth, token rotation, multitenant authentication, request-deadline guarantee or production remote access is implemented. Do not expose it through a public proxy. A production remote endpoint must add these protections and be qualified.
@@ -77,3 +77,5 @@ Example tools/call body:
 Run `NOQERI=/path/to/noqeri make test-mcp-local`. This executes the CLI boundary tests, checks the SDK, runs native JSON/permission/typed query regression tests and starts actual stdio and HTTP listeners for live tests. The Noqeri compiler host needs TCP and environment support from companion Noqeri PR #154 for this source profile.
 
 Executed locally: Bash syntax, 13 dual-language CLI transport tests (6.981 s), eight MCP launch tests (2.147 s). The tests use a mock SDK and test transport and environment setup only. Exact blobs: CLI cb881f13e3b36a1975b9034538c177118ba3a556, dual tests 276a6ecce188f3d99701a9c7143eacc7fa8c092f, MCP CLI tests f4a07f162f7ffdaed43a5267e26f6bdafe6edd69. The native SDK remains absent and GitHub DNS lookup fails locally; the actual native test, stdio, HTTP and AI-client integrations have not been executed. No GitHub Actions tests invoked. Keep draft PR #30 unmerged pending native execution and security review.
+
+Canonical database directory extension: `.noeql`; explicit legacy `.noedb` paths remain supported. No change to snapshot or WAL binary layout is implied.

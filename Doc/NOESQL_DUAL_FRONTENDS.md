@@ -20,12 +20,12 @@ No Node, SQLite or PostgreSQL runtime is required by this source.
 Use an isolated disposable database with a compatible Noqeri SDK:
 
 ```sh
-./bin/noesql sql demo.noedb 'CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE, active BOOLEAN)'
-./bin/noesql noeql demo.noedb 'users add {name: "Alice", email: "alice@example.com", active: true}'
-./bin/noesql sql demo.noedb "SELECT name, email FROM users WHERE active = TRUE LIMIT 10"
-./bin/noesql sql demo.noedb "UPDATE users SET name = 'Amina' WHERE id = 1"
-./bin/noesql noeql demo.noedb 'users get name, email where id == 1 take 1'
-./bin/noesql sql demo.noedb 'DELETE FROM users WHERE id = 1'
+./bin/noesql sql demo.noeql 'CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE, active BOOLEAN)'
+./bin/noesql noeql demo.noeql 'users add {name: "Alice", email: "alice@example.com", active: true}'
+./bin/noesql sql demo.noeql "SELECT name, email FROM users WHERE active = TRUE LIMIT 10"
+./bin/noesql sql demo.noeql "UPDATE users SET name = 'Amina' WHERE id = 1"
+./bin/noesql noeql demo.noeql 'users get name, email where id == 1 take 1'
+./bin/noesql sql demo.noeql 'DELETE FROM users WHERE id = 1'
 ```
 
 SQL INTEGER PRIMARY KEY is not an implicit identity; use SERIAL PRIMARY KEY
@@ -196,3 +196,5 @@ Bash syntax passed. The 11 SDK-independent CLI tests were run in the local conta
 The subsequent development milestone adds NQDB0007 stored procedures, the experimental PostgreSQL v3 loopback adapter and SQLAlchemy/psycopg integration source. The current support and verification status supersedes the earlier outstanding-feature notes; see [stored procedures, PostgreSQL transport and ORM milestone](NOESQL_PG_PROCEDURES_ORM.md). Native qualification is still pending.
 
 The native query language is now named **NoeQL**. Historic `noe` CLI examples remain accepted; persisted NOE1 tags and dialect ID 2 are unchanged.
+
+Canonical database directory extension: `.noeql`; explicit legacy `.noedb` paths remain supported. No change to snapshot or WAL binary layout is implied.

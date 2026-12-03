@@ -35,7 +35,7 @@ Example local development launch after installing the compatible SDK and sibling
 ```bash
 export NOESQL_PG_ALLOW_LOCAL=1
 export NOESQL_PG_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
-./bin/noesql serve-pg demo.noedb 55432
+./bin/noesql serve-pg demo.noeql 55432
 ```
 
 Default database and username are both noesql. Connect to 127.0.0.1:55432, sslmode=disable. Keep the password private.
@@ -77,3 +77,5 @@ Local result recorded for this milestone: SQLAlchemy 2.0.50 query-generation tes
 The existing TCP and environment declarations lacked host dispatch implementations. Companion draft [Noqeri PR #154](https://github.com/EMN90909/Noqeri/pull/154) supplies POSIX interpreter-host socket operations and environment reads. Its exact standalone C++ socket regression compiled and passed locally with g++ and real loopback I/O; this is not a full SDK or PostgreSQL integration test. Windows networking and AOT remain pending. C++ changes are confined to the compiler/bootstrap repository, not NoeSQL. Build the companion SDK before native qualification.
 
 In the initial local qualification pass, 11 CLI transport tests, six listener-launch tests and five actual SQLAlchemy query-generation tests passed (22 SDK-independent tests). Later branch changes still require requalification. The native runner remained blocked by the absent Noqeri SDK and sibling library; GitHub DNS resolution also failed, and psycopg is absent. No Actions tests were invoked.
+
+Canonical database directory extension: `.noeql`; explicit legacy `.noedb` paths remain supported. No change to snapshot or WAL binary layout is implied.

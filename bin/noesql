@@ -161,6 +161,7 @@ EOF
     help|--help|-h)
         echo "NoeSQL - Relational Database Management System (Pure Noqeri)"
         echo ""
+        echo "Database extension: .noeql (existing .noedb paths remain supported)"
         echo "Usage:"
         echo "  noesql test                            Run built-in verification suite"
         echo "  noesql doctor [db_path]                Run deep integrity & health check"
