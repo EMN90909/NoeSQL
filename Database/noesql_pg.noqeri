@@ -323,12 +323,13 @@ export function noePgPutCell(b: *NoePgBuffer, kind: int, cell: *NoeRowCell, form
     if kind == noeTypeInt() {
         // INT8 is the exposed integer OID. Encode signed values as
         // two's complement without an out-of-range signed cast.
-        let v: u64 = 0 as u64
-        if cell.intVal < 0 as i64 { v = 18446744073709551615 as u64 - (-(cell.intVal + 1 as i64)) as u64 }
-        else { v = cell.intVal as u64 }
+        let high: i64 = cell.intVal / 4294967296 as i64
+        let low: i64 = cell.intVal % 4294967296 as i64
+        if low < 0 as i64 { low = low + 4294967296 as i64; high = high - 1 as i64 }
+        if high < 0 as i64 { high = high + 4294967296 as i64 }
         noePgPut32(b, 8 as u32)
-        noePgPut32(b, (v / 4294967296 as u64) as u32)
-        noePgPut32(b, (v % 4294967296 as u64) as u32)
+        noePgPut32(b, high as u32)
+        noePgPut32(b, low as u32)
         return
     }
     b.ok = false
@@ -761,13 +762,12 @@ export function noePgDecodeParameter(b: *NoePgBuffer, oid: u32, format: u32, siz
         if oid == 21 as u32 { width = 2 as u32 }
         else if oid == 23 as u32 { width = 4 as u32 }
         if size != width { return false }
-        let u: u64 = 0 as u64
-        let i: usize = 0 as usize
-        while i < size as usize { u = u * 256 as u64 + noePgGet8(b) as u64; i = i + 1 as usize }
-        if width == 2 as u32 && u > 32767 as u64 { out.cell.intVal = u as i64 - 65536 as i64 }
-        else if width == 4 as u32 && u > 2147483647 as u64 { out.cell.intVal = u as i64 - 4294967296 as i64 }
-        else if width == 8 as u32 && u > 9223372036854775807 as u64 { out.cell.intVal = -1 as i64 - (18446744073709551615 as u64 - u) as i64 }
-        else { out.cell.intVal = u as i64 }
+        let first: u8 = noePgGet8(b)
+        let value: i64 = first as i64
+        if first >= 128 as u8 { value = value - 256 as i64 }
+        let i: usize = 1 as usize
+        while i < size as usize { value = value * 256 as i64 + noePgGet8(b) as i64; i = i + 1 as usize }
+        out.cell.intVal = value
         return b.ok
     }
     if format == 1 as u32 && out.kind == noeTypeBool() {
