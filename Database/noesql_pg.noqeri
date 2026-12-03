@@ -11,6 +11,7 @@ record NoePgMeta {
     count: usize
     names: [string; 24]
     kinds: [int; 24]
+    formats: [u32; 24]
 }
 record NoePgStatement {
     valid: bool
@@ -27,6 +28,8 @@ record NoePgPortal {
     source: string
     count: usize
     args: [NoeDualLiteral; 16]
+    resultCount: usize
+    resultFormats: [u32; 24]
 }
 record NoePgConnection {
     session: NoeDualSession
@@ -217,6 +220,7 @@ function noePgMetaAdd(m: *NoePgMeta, name: string, kind: int): bool {
     if m.count >= 24 as usize || noePgKindOid(kind) == 0 as u32 { return false }
     m.names[m.count] = name
     m.kinds[m.count] = kind
+    m.formats[m.count] = 0 as u32
     m.count = m.count + 1 as usize
     return true
 }
@@ -273,7 +277,7 @@ function noePgRowDescription(socket: usize, m: *NoePgMeta): bool {
         else if oid == 16 as u32 { size = 1 as u32 }
         noePgPut16(&b, size)
         noePgPut32(&b, 4294967295 as u32) // typmod -1
-        noePgPut16(&b, 0 as u32) // text format
+        noePgPut16(&b, m.formats[i])
         i = i + 1 as usize
     }
     return noePgSend(socket, 84 as u8, &b)
@@ -289,6 +293,46 @@ function noePgCellText(kind: int, cell: *NoeRowCell): string {
     }
     return cell.textVal
 }
+// Format codes are per portal, not per prepared statement.
+function noePgApplyFormats(m: *NoePgMeta, portal: *NoePgPortal): bool {
+    if portal == null || portal.resultCount == 0 as usize { return true }
+    if portal.resultCount != 1 as usize && portal.resultCount != m.count { return false }
+    let i: usize = 0 as usize
+    while i < m.count {
+        let idx: usize = i
+        if portal.resultCount == 1 as usize { idx = 0 as usize }
+        m.formats[i] = portal.resultFormats[idx]
+        i = i + 1 as usize
+    }
+    return true
+}
+export function noePgPutCell(b: *NoePgBuffer, kind: int, cell: *NoeRowCell, format: u32): void {
+    if format > 1 as u32 { b.ok = false; return }
+    if cell.isNull { noePgPut32(b, 4294967295 as u32); return }
+    if format == 0 as u32 || kind == noeTypeText() {
+        noePgPutValue(b, noePgCellText(kind, cell), false)
+        return
+    }
+    if kind == noeTypeBool() {
+        noePgPut32(b, 1 as u32)
+        let v: u8 = 0 as u8
+        if cell.boolVal { v = 1 as u8 }
+        noePgPut8(b, v)
+        return
+    }
+    if kind == noeTypeInt() {
+        // INT8 is the exposed integer OID. Encode signed values as
+        // two's complement without an out-of-range signed cast.
+        let v: u64 = 0 as u64
+        if cell.intVal < 0 as i64 { v = 18446744073709551615 as u64 - (-(cell.intVal + 1 as i64)) as u64 }
+        else { v = cell.intVal as u64 }
+        noePgPut32(b, 8 as u32)
+        noePgPut32(b, (v / 4294967296 as u64) as u32)
+        noePgPut32(b, (v % 4294967296 as u64) as u32)
+        return
+    }
+    b.ok = false
+}
 function noePgEmitRows(socket: usize, db: *NoeDatabaseState, r: *NoeDualResult, m: *NoePgMeta): bool {
     let b: NoePgBuffer
     let row: usize = 0 as usize
@@ -301,7 +345,7 @@ function noePgEmitRows(socket: usize, db: *NoeDatabaseState, r: *NoeDualResult, 
         if r.returningCount > 0 as usize {
             while c < r.returningCount {
                 let cell: *NoeRowCell = &r.returningValues[c]
-                noePgPutValue(&b, noePgCellText(r.returningKinds[c], cell), cell.isNull)
+                noePgPutCell(&b, r.returningKinds[c], cell, m.formats[c])
                 c = c + 1 as usize
             }
         } else {
@@ -313,14 +357,14 @@ function noePgEmitRows(socket: usize, db: *NoeDatabaseState, r: *NoeDualResult, 
                 if ri >= db.tables[ti].rowCount { noePgPutValue(&b, "", true) }
                 else {
                     let cell: *NoeRowCell = &db.tables[ti].cells[ri * 16 as usize + col]
-                    noePgPutValue(&b, noePgCellText(m.kinds[c], cell), cell.isNull)
+                    noePgPutCell(&b, m.kinds[c], cell, m.formats[c])
                 }
                 c = c + 1 as usize
             }
             let a: usize = 0 as usize
             while a < r.aggregateCount {
                 let cell: *NoeRowCell = noeDualAggregateCell(r, row, a)
-                noePgPutValue(&b, noePgCellText(r.aggregateKinds[a], cell), cell.isNull)
+                noePgPutCell(&b, r.aggregateKinds[a], cell, m.formats[r.columnCount + a])
                 a = a + 1 as usize
             }
         }
@@ -395,7 +439,7 @@ function noePgQueryError(socket: usize, status: isize): bool {
     return noePgError(socket, "0A000", "operation rejected by NoeSQL: " + noeIntToString(status as i64), false)
 }
 // Return 0 on success, 1 on a sent SQL error, -1 on broken transport.
-function noePgRunQuery(socket: usize, engine: *NoeWalEngine, conn: *NoePgConnection, source: string, args: []NoeDualLiteral, describe: bool): int {
+function noePgRunQuery(socket: usize, engine: *NoeWalEngine, conn: *NoePgConnection, source: string, args: []NoeDualLiteral, describe: bool, portal: *NoePgPortal): int {
     let active: bool = conn.session.active
     let normalized: string = noePgLower(source)
     if conn.failedTransaction {
@@ -418,11 +462,15 @@ function noePgRunQuery(socket: usize, engine: *NoeWalEngine, conn: *NoePgConnect
         let meta: NoePgMeta
         meta.count = 0 as usize
         noePgMetaAdd(&meta, name, kind)
+        if !noePgApplyFormats(&meta, portal) { return -1 }
         if describe && !noePgRowDescription(socket, &meta) { return -1 }
         let b: NoePgBuffer
         noePgReset(&b)
         noePgPut16(&b, 1 as u32)
-        noePgPutValue(&b, value, false)
+        let cell: NoeRowCell
+        cell.isNull = false; cell.textVal = value; cell.boolVal = false; cell.intVal = 0 as i64
+        if kind == noeTypeInt() && !noeDualParseInteger(value, &cell.intVal) { return -1 }
+        noePgPutCell(&b, kind, &cell, meta.formats[0])
         if !noePgSend(socket, 68 as u8, &b) { return -1 }
         let tag: string = "SELECT 1"
         if name == "transaction_isolation" || name == "standard_conforming_strings" || name == "server_version" || name == "client_encoding" { tag = "SHOW" }
@@ -454,7 +502,7 @@ function noePgRunQuery(socket: usize, engine: *NoeWalEngine, conn: *NoePgConnect
     if plan.operation == 3 { rows = r.rowCount }
     if plan.operation == 3 || r.returningCount > 0 as usize {
         let m: NoePgMeta
-        if !noePgDescribeResult(&engine.db, &plan, &r, &m) { return -1 }
+        if !noePgDescribeResult(&engine.db, &plan, &r, &m) || !noePgApplyFormats(&m, portal) { return -1 }
         if describe && !noePgRowDescription(socket, &m) { return -1 }
         if !noePgEmitRows(socket, &engine.db, &r, &m) { return -1 }
     }
@@ -659,7 +707,7 @@ export function noePgDecodeParameter(b: *NoePgBuffer, oid: u32, format: u32, siz
     if value == "t" || value == "true" || value == "1" { out.cell.boolVal = true; return true }
     return value == "f" || value == "false" || value == "0"
 }
-function noePgBindMessage(conn: *NoePgConnection, b: *NoePgBuffer): bool {
+function noePgBindMessage(engine: *NoeWalEngine, conn: *NoePgConnection, b: *NoePgBuffer): bool {
     let portalName: string = noePgGetCString(b)
     let statementName: string = noePgGetCString(b)
     let found: isize = noePgStatementFind(conn, statementName)
@@ -690,13 +738,17 @@ function noePgBindMessage(conn: *NoePgConnection, b: *NoePgBuffer): bool {
     }
     let rc: u32 = noePgGet16(b)
     if rc > 24 as u32 { return false }
+    portal.resultCount = rc as usize
     i = 0 as usize
     while i < rc as usize {
-        // This milestone supports text results; binary output is not advertised.
-        if noePgGet16(b) != 0 as u32 { return false }
+        portal.resultFormats[i] = noePgGet16(b)
+        if portal.resultFormats[i] > 1 as u32 { return false }
         i = i + 1 as usize
     }
-    if !noePgDone(b) { return false }
+    if !noePgDone(b) || !noePgRefresh(engine, conn) { return false }
+    // Validate result shape at Bind, before a mutation can take effect.
+    let meta: NoePgMeta
+    if !noePgDescribeSource(&engine.db, portal.source, &meta) || !noePgApplyFormats(&meta, &portal) { return false }
     found = noePgPortalFind(conn, portalName)
     if found >= 0 as isize {
         if portalName != "" { return false }
@@ -830,6 +882,7 @@ function noePgDescribeMessage(socket: usize, engine: *NoeWalEngine, conn: *NoePg
     if !noePgDone(b) || !noePgRefresh(engine, conn) { return 1 }
     let source: string = ""
     let st: *NoePgStatement = null
+    let portal: *NoePgPortal = null
     if tag == 83 as u8 {
         let found: isize = noePgStatementFind(conn, name)
         if found < 0 as isize { return 1 }
@@ -838,10 +891,11 @@ function noePgDescribeMessage(socket: usize, engine: *NoeWalEngine, conn: *NoePg
     } else if tag == 80 as u8 {
         let found: isize = noePgPortalFind(conn, name)
         if found < 0 as isize { return 1 }
-        source = conn.portals[found as usize].source
+        portal = &conn.portals[found as usize]
+        source = portal.source
     } else { return 1 }
     let meta: NoePgMeta
-    if !noePgDescribeSource(&engine.db, source, &meta) { return 1 }
+    if !noePgDescribeSource(&engine.db, source, &meta) || !noePgApplyFormats(&meta, portal) { return 1 }
     if st != null && !noePgParameterDescription(socket, st) { return -1 }
     if meta.count == 0 as usize {
         if noePgEmpty(socket, 110 as u8) { return 0 }
@@ -886,7 +940,7 @@ function noePgServeConnection(socket: usize, engine: *NoeWalEngine, password: st
             if !noePgDone(&b) { result = 2 }
             else {
                 let empty: [NoeDualLiteral; 0]
-                result = noePgRunQuery(socket, engine, &conn, query, slice(empty), true)
+                result = noePgRunQuery(socket, engine, &conn, query, slice(empty), true, null)
             }
             if result < 0 { break }
             if result == 2 {
@@ -899,7 +953,7 @@ function noePgServeConnection(socket: usize, engine: *NoeWalEngine, password: st
             if !noePgParseMessage(engine, &conn, &b) { result = 2 }
             else if !noePgEmpty(socket, 49 as u8) { result = -1 }
         } else if tag == 66 as u8 { // Bind
-            if !noePgBindMessage(&conn, &b) { result = 2 }
+            if !noePgBindMessage(engine, &conn, &b) { result = 2 }
             else if !noePgEmpty(socket, 50 as u8) { result = -1 }
         } else if tag == 68 as u8 { // Describe
             result = noePgDescribeMessage(socket, engine, &conn, &b)
@@ -929,7 +983,7 @@ function noePgServeConnection(socket: usize, engine: *NoeWalEngine, password: st
                             conn.implicitExtended = true
                         }
                     }
-                    if result == 0 { result = noePgRunQuery(socket, engine, &conn, portal.source, slice(portal.args, portal.count), false) }
+                    if result == 0 { result = noePgRunQuery(socket, engine, &conn, portal.source, slice(portal.args, portal.count), false, portal) }
                 }
             }
         } else if tag == 67 as u8 { // Close
