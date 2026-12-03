@@ -1,0 +1,242 @@
+module noqeri.database.noesql.lsp.intelligence
+import "../../Database/noesql_dual.noqeri"
+import "../../Database/noesql_json.noqeri"
+
+// Schema symbols are derived from valid open NoeQL table declarations,
+// never by opening arbitrary paths supplied by an editor.
+record NoeLspDocument {
+    used: bool
+    uri: string
+    text: string
+    version: i64
+}
+record NoeLspState {
+    started: bool
+    shutdown: bool
+    exiting: bool
+    documents: [NoeLspDocument; 8]
+}
+record NoeLspToken {
+    text: string
+    line: usize
+    col: usize
+    length: usize
+    kind: int
+}
+record NoeLspTokens {
+    count: usize
+    tokens: [NoeLspToken; 1024]
+}
+function noeLspAlpha(b: u8): bool {
+    return (b >= 65 as u8 && b <= 90 as u8) || (b >= 97 as u8 && b <= 122 as u8) || b == 95 as u8
+}
+function noeLspDigit(b: u8): bool { return b >= 48 as u8 && b <= 57 as u8 }
+function noeLspKeyword(s: string): bool {
+    return s == "table" || s == "get" || s == "add" || s == "set" || s == "where" || s == "delete" ||
+        s == "alter" || s == "drop" || s == "join" || s == "on" || s == "as" || s == "label" ||
+        s == "take" || s == "sort" || s == "asc" || s == "desc" || s == "group" || s == "having" ||
+        s == "view" || s == "procedure" || s == "call" || s == "begin" || s == "commit" ||
+        s == "rollback" || s == "key" || s == "auto" || s == "required" || s == "unique" ||
+        s == "default" || s == "is" || s == "not" || s == "null" || s == "true" || s == "false" ||
+        s == "with" || s == "returning" || s == "model"
+}
+function noeLspType(s: string): bool { return s == "int" || s == "text" || s == "bool" || s == "ref" }
+export function noeLspScan(text: string, out: *NoeLspTokens): bool {
+    let bytes: [u8; 4096]
+    let n: usize = textLength(text)
+    out.count = 0 as usize
+    if n > 4096 as usize || stringToBytes(text, &bytes[0], 4096 as usize) != n { return false }
+    let i: usize = 0 as usize
+    let line: usize = 0 as usize
+    let col: usize = 0 as usize
+    while i < n {
+        let b: u8 = bytes[i]
+        if b == 13 as u8 || b == 10 as u8 {
+            if b == 13 as u8 && i + 1 as usize < n && bytes[i+1 as usize] == 10 as u8 { i = i + 1 as usize }
+            line = line + 1 as usize; col = 0 as usize; i = i + 1 as usize; continue
+        }
+        if b == 32 as u8 || b == 9 as u8 { i = i + 1 as usize; col = col + 1 as usize; continue }
+        let start: usize = i
+        let kind: int = 6 // operator
+        if noeLspAlpha(b) {
+            i = i + 1 as usize
+            while i < n && (noeLspAlpha(bytes[i]) || noeLspDigit(bytes[i])) { i = i + 1 as usize }
+            kind = 3 // identifier
+        } else if noeLspDigit(b) || (b == 45 as u8 && i + 1 as usize < n && noeLspDigit(bytes[i+1 as usize])) {
+            i = i + 1 as usize
+            while i < n && noeLspDigit(bytes[i]) { i = i + 1 as usize }
+            kind = 5
+        } else if b == 34 as u8 {
+            i = i + 1 as usize
+            while i < n && bytes[i] != 10 as u8 && bytes[i] != 13 as u8 {
+                if bytes[i] == 34 as u8 {
+                    i = i + 1 as usize
+                    if i < n && bytes[i] == 34 as u8 { i = i + 1 as usize; continue }
+                    break
+                }
+                i = i + 1 as usize
+            }
+            kind = 4
+        } else if b == 36 as u8 {
+            i = i + 1 as usize
+            while i < n && noeLspDigit(bytes[i]) { i = i + 1 as usize }
+            kind = 7
+        } else if b == 45 as u8 && i+1 as usize < n && bytes[i+1 as usize] == 45 as u8 {
+            while i < n && bytes[i] != 10 as u8 && bytes[i] != 13 as u8 { i = i + 1 as usize }
+            kind = 8
+        } else {
+            i = i + 1 as usize
+            while i < n && bytes[i] >= 128 as u8 && bytes[i] <= 191 as u8 { i = i + 1 as usize }
+        }
+        let value: string = bytesToString(&bytes[start], i-start)
+        if kind == 3 && noeLspKeyword(value) { kind = 0 }
+        else if kind == 3 && noeLspType(value) { kind = 1 }
+        let width: usize = 0 as usize
+        let at: usize = start
+        while at < i {
+            let c: u8 = bytes[at]
+            if c < 128 as u8 || c >= 192 as u8 {
+                width = width + 1 as usize
+                if c >= 240 as u8 { width = width + 1 as usize }
+            }
+            at = at + 1 as usize
+        }
+        if out.count >= 1024 as usize { return false }
+        let t: *NoeLspToken = &out.tokens[out.count]
+        t.text = value; t.line = line; t.col = col; t.length = width; t.kind = kind
+        out.count = out.count + 1 as usize
+        col = col + width
+    }
+    return true
+}
+function noeLspPoint(line: usize, col: usize): string {
+    return "{\"line\":" + noeIntToString(line as i64) + ",\"character\":" + noeIntToString(col as i64) + "}"
+}
+function noeLspTokenRange(t: *NoeLspToken): string {
+    return "{\"start\":" + noeLspPoint(t.line,t.col) + ",\"end\":" + noeLspPoint(t.line,t.col+t.length) + "}"
+}
+function noeLspPosition(j: *NoeMcpJson, params: usize, line: *usize, col: *usize): bool {
+    let p: usize = noeMcpMember(j, params, "position")
+    let ln: usize = noeMcpMember(j,p,"line")
+    let ch: usize = noeMcpMember(j,p,"character")
+    let a: i64 = 0 as i64
+    let b: i64 = 0 as i64
+    if ln == 0 as usize || ch == 0 as usize || j.nodes[ln].kind != 8 || j.nodes[ch].kind != 8 ||
+        !noeDualParseInteger(j.nodes[ln].value,&a) || !noeDualParseInteger(j.nodes[ch].value,&b) ||
+        a < 0 as i64 || b < 0 as i64 || a > 4096 as i64 || b > 4096 as i64 { return false }
+    line[0] = a as usize; col[0] = b as usize
+    return true
+}
+function noeLspAt(tokens: *NoeLspTokens, line: usize, col: usize): isize {
+    let i: usize = 0 as usize
+    while i < tokens.count {
+        let t: *NoeLspToken = &tokens.tokens[i]
+        if t.line == line && col >= t.col && col < t.col+t.length { return i as isize }
+        i = i+1 as usize
+    }
+    return -1 as isize
+}
+function noeLspTable(tokens: *NoeLspTokens): string {
+    if tokens.count == 0 as usize { return "" }
+    if tokens.tokens[0].text == "table" && tokens.count > 1 as usize { return tokens.tokens[1].text }
+    if tokens.tokens[0].kind == 3 { return tokens.tokens[0].text }
+    return ""
+}
+function noeLspFieldType(kind: int): string {
+    if kind == noeTypeInt() { return "int" }
+    if kind == noeTypeBool() { return "bool" }
+    return "text"
+}
+export function noeLspCompletion(s: *NoeLspState, doc: *NoeLspDocument): string {
+    let tokens: NoeLspTokens
+    if !noeLspScan(doc.text,&tokens) { return "[]" }
+    let table: string = noeLspTable(&tokens)
+    let result: string = "[{\"label\":\"get\",\"kind\":14},{\"label\":\"add\",\"kind\":14},{\"label\":\"where\",\"kind\":14},{\"label\":\"set\",\"kind\":14},{\"label\":\"table\",\"kind\":14},{\"label\":\"join\",\"kind\":14},{\"label\":\"take\",\"kind\":14},{\"label\":\"sort\",\"kind\":14},{\"label\":\"model\",\"kind\":14}"
+    let i: usize = 0 as usize
+    while i < 8 as usize {
+        if s.documents[i].used {
+            let plan: NoeDualPlan
+            if noeDualCompile(s.documents[i].text,2,&plan) == 0 as isize && plan.operation == 1 {
+                result = result + ",{\"label\":" + noeMcpQuote(plan.table) + ",\"kind\":7,\"detail\":\"table\"}"
+                if table == plan.table {
+                    let c: usize = 0 as usize
+                    while c < plan.count {
+                        result = result + ",{\"label\":" + noeMcpQuote(plan.fields[c].name) + ",\"kind\":5,\"detail\":" + noeMcpQuote(noeLspFieldType(plan.fields[c].kind)) + "}"
+                        c = c+1 as usize
+                    }
+                }
+            }
+        }
+        i = i+1 as usize
+    }
+    return result + "]"
+}
+// Definition/hover only resolve a single unambiguous declaration.
+export function noeLspResolve(s: *NoeLspState, doc: *NoeLspDocument, j: *NoeMcpJson, p: usize, hover: bool): string {
+    let line: usize = 0 as usize
+    let col: usize = 0 as usize
+    let tokens: NoeLspTokens
+    if !noeLspPosition(j,p,&line,&col) || !noeLspScan(doc.text,&tokens) { return "null" }
+    let found: isize = noeLspAt(&tokens,line,col)
+    if found < 0 as isize || tokens.tokens[found as usize].kind != 3 { return "null" }
+    let word: string = tokens.tokens[found as usize].text
+    let table: string = noeLspTable(&tokens)
+    if found >= 2 as isize && tokens.tokens[found as usize-1 as usize].text == "." { table = tokens.tokens[found as usize-2 as usize].text }
+    let result: string = "null"
+    let matches: usize = 0 as usize
+    let i: usize = 0 as usize
+    while i < 8 as usize {
+        if s.documents[i].used {
+            let plan: NoeDualPlan
+            if noeDualCompile(s.documents[i].text,2,&plan) == 0 as isize && plan.operation == 1 {
+                let decl: NoeLspTokens
+                if !noeLspScan(s.documents[i].text,&decl) { return "null" }
+                let at: usize = 1 as usize
+                let detail: string = ""
+                if plan.table == word && (found == 0 as isize || table == word) { detail = "table " + word }
+                else if plan.table == table {
+                    let c: usize = 0 as usize
+                    while c < plan.count {
+                        if plan.fields[c].name == word { detail = plan.table + "." + word + ": " + noeLspFieldType(plan.fields[c].kind); break }
+                        c = c+1 as usize
+                    }
+                    at = 2 as usize
+                    while at+1 as usize < decl.count {
+                        if decl.tokens[at].text == word && decl.tokens[at+1 as usize].text == ":" { break }
+                        at = at+1 as usize
+                    }
+                    if at+1 as usize >= decl.count { detail = "" }
+                }
+                if detail != "" && at < decl.count {
+                    matches = matches+1 as usize
+                    if hover { result = "{\"contents\":{\"kind\":\"plaintext\",\"value\":" + noeMcpQuote(detail) + "}}" }
+                    else { result = "{\"uri\":" + noeMcpQuote(s.documents[i].uri) + ",\"range\":" + noeLspTokenRange(&decl.tokens[at]) + "}" }
+                }
+            }
+        }
+        i = i+1 as usize
+    }
+    if matches != 1 as usize { return "null" }
+    return result
+}
+export function noeLspSemantic(doc: *NoeLspDocument): string {
+    let ts: NoeLspTokens
+    if !noeLspScan(doc.text,&ts) { return "{\"data\":[]}" }
+    let result: string = "{\"data\":["
+    let lastLine: usize = 0 as usize
+    let lastCol: usize = 0 as usize
+    let i: usize = 0 as usize
+    while i < ts.count {
+        let t: *NoeLspToken = &ts.tokens[i]
+        let dl: usize = t.line-lastLine
+        let dc: usize = t.col
+        if dl == 0 as usize { dc = t.col-lastCol }
+        let kind: int = t.kind
+        if kind == 3 && (i == 0 as usize || (i == 1 as usize && ts.tokens[0].text == "table")) { kind = 2 }
+        if i > 0 as usize { result = result + "," }
+        result = result + noeIntToString(dl as i64) + "," + noeIntToString(dc as i64) + "," + noeIntToString(t.length as i64) + "," + noeIntToString(kind as i64) + ",0"
+        lastLine = t.line; lastCol = t.col
+        i = i+1 as usize
+    }
+    return result + "]}"
+}
