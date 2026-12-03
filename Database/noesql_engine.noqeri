@@ -543,7 +543,8 @@ function noeReadActiveGeneration(dbPath: string): u64 {
 // ordinals to preserve insertion order. Other cells retain legacy encoding.
 function noeSnapshotSeries(t: *NoeTableData): bool {
     let b: [u8;6]
-    if textLength(t.name)<6 as usize || stringToBytes(t.name,&b[0],6 as usize)!=6 as usize { return false }
+    if textLength(t.name)<6 as usize { return false }
+    stringToBytes(t.name,&b[0],6 as usize)
     if b[0]!=110 as u8 || b[1]!=109 as u8 || b[2]!=95 as u8 || b[3]!=116 as u8 || b[4]!=115 as u8 || b[5]!=95 as u8 { return false }
     return t.fieldCount==5 as usize && t.fields[0].name=="id" && t.fields[1].name=="k" && t.fields[2].name=="payload" && t.fields[3].name=="x" && t.fields[4].name=="y" && t.fields[3].kind==noeTypeInt() && t.fields[4].kind==noeTypeInt()
 }

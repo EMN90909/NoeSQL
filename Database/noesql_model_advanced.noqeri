@@ -502,6 +502,57 @@ function noeHnswScore(t: *NoeTableData,row: usize,q: *float,dim: usize,scores: *
     scores[row]=dot;scored[row]=true
     return true
 }
+// Read only the visited node's adjacency list. Index rows are inserted in
+// ordinal order and immutable until the readiness marker is invalidated.
+function noeHnswReadLinks(ix: *NoeTableData,row: usize,count: usize,links: *isize,level: *usize): bool {
+    if row>=count { return false }
+    let b: usize=row*16 as usize
+    if ix.cells[b+1 as usize].textVal!=noeIntToString(row as i64) { return false }
+    let rawLevel: i64=ix.cells[b+3 as usize].intVal
+    if rawLevel<0 as i64 || rawLevel>4 as i64 { return false }
+    level[0]=rawLevel as usize
+    let j: NoeMcpJson
+    let root: usize=noeMcpParse(ix.cells[b+2 as usize].textVal,&j)
+    if root==0 as usize || j.nodes[root].kind!=3 { return false }
+    let node: usize=j.nodes[root].first
+    let i: usize=0 as usize
+    while i<40 as usize {
+        let v: i64=0 as i64
+        if node==0 as usize || j.nodes[node].kind!=8 || !noeDualParseInteger(j.nodes[node].value,&v) || v<0 as i64 || v>count as i64 || v==row as i64+1 as i64 { return false }
+        if v>0 as i64 && i/8 as usize>level[0] { return false }
+        links[i]=(v-1 as i64) as isize
+        node=j.nodes[node].next;i=i+1 as usize
+    }
+    return node==0 as usize
+}
+function noeHnswBetter(scores: *float,a: usize,b: usize): bool {
+    return scores[a]>scores[b] || (scores[a]==scores[b] && a<b)
+}
+function noeHnswHeapPush(heap: *usize,n: *usize,scores: *float,row: usize): void {
+    let p: usize=n[0]
+    n[0]=n[0]+1 as usize
+    while p>0 as usize {
+        let parent: usize=(p-1 as usize)/2 as usize
+        if !noeHnswBetter(scores,row,heap[parent]) { break }
+        heap[p]=heap[parent];p=parent
+    }
+    heap[p]=row
+}
+function noeHnswHeapPop(heap: *usize,n: *usize,scores: *float): usize {
+    let result: usize=heap[0]
+    n[0]=n[0]-1 as usize
+    if n[0]==0 as usize { return result }
+    let last: usize=heap[n[0]]
+    let p: usize=0 as usize
+    while p*2 as usize+1 as usize<n[0] {
+        let child: usize=p*2 as usize+1 as usize
+        if child+1 as usize<n[0] && noeHnswBetter(scores,heap[child+1 as usize],heap[child]) { child=child+1 as usize }
+        if !noeHnswBetter(scores,heap[child],last) { break }
+        heap[p]=heap[child];p=child
+    }
+    heap[p]=last
+    return result
+}
 export function noeFloatHnsw(engine: *NoeWalEngine, collection: string, json: string, k: usize, ef: usize, out: *string): isize {
     let q: [float;64]
     let dim: usize=0 as usize
@@ -524,36 +575,18 @@ export function noeFloatHnsw(engine: *NoeWalEngine, collection: string, json: st
     if top>4 as usize || entry< -1 as isize || entry>=count as isize { return -324 as isize }
     if t.rowCount>0 as usize && t.cells[3 as usize].intVal!=dim as i64 { return -327 as isize }
     if entry<0 as isize { out[0]="[]";return 0 as isize }
-    let links: [isize;20480]
-    let level: [usize;512]
+    if ready!=count as isize { return -324 as isize }
     let scores: [float;512]
     let scored: [bool;512]
     let seen: [bool;512]
-    let expanded: [bool;512]
+    let heap: [usize;512]
+    let heapCount: usize=0 as usize
+    let links: [isize;40]
+    let nodeLevel: usize=0 as usize
     let row: usize=0 as usize
     let i: usize=0 as usize
-    while row<t.rowCount {
-        let ir: isize=noeModelFind(ix,noeIntToString(row as i64))
-        if ir<0 as isize { return -324 as isize }
-        let b: usize=ir as usize*16 as usize
-        level[row]=ix.cells[b+3 as usize].intVal as usize
-        if level[row]>4 as usize { return -324 as isize }
-        let j: NoeMcpJson
-        let root: usize=noeMcpParse(ix.cells[b+2 as usize].textVal,&j)
-        if root==0 as usize || j.nodes[root].kind!=3 { return -324 as isize }
-        let node: usize=j.nodes[root].first
-        i=0 as usize
-        while i<40 as usize {
-            let v: i64=0 as i64
-            if node==0 as usize || j.nodes[node].kind!=8 || !noeDualParseInteger(j.nodes[node].value,&v) || v<0 as i64 || v>count || v==row as i64+1 as i64 { return -324 as isize }
-            links[row*40 as usize+i]=(v-1 as i64) as isize
-            node=j.nodes[node].next;i=i+1 as usize
-        }
-        if node!=0 as usize { return -324 as isize }
-        seen[row]=false;expanded[row]=false;scored[row]=false
-        row=row+1 as usize
-    }
-    if level[entry as usize]!=top || !noeHnswScore(t,entry as usize,&q[0],dim,&scores[0],&scored[0]) { return -324 as isize }
+    while row<t.rowCount { scored[row]=false;seen[row]=false;row=row+1 as usize }
+    if !noeHnswReadLinks(ix,entry as usize,t.rowCount,&links[0],&nodeLevel) || nodeLevel!=top || !noeHnswScore(t,entry as usize,&q[0],dim,&scores[0],&scored[0]) { return -324 as isize }
     let current: usize=entry as usize
     let layer: usize=top
     while layer>0 as usize {
@@ -561,11 +594,12 @@ export function noeFloatHnsw(engine: *NoeWalEngine, collection: string, json: st
         while changed {
             changed=false
             let origin: usize=current
+            if !noeHnswReadLinks(ix,origin,t.rowCount,&links[0],&nodeLevel) || nodeLevel<layer { return -324 as isize }
             i=0 as usize
             while i<8 as usize {
-                let next: isize=links[(origin*5 as usize+layer)*8 as usize+i]
+                let next: isize=links[layer*8 as usize+i]
                 if next>=0 as isize {
-                    if level[next as usize]<layer || !noeHnswScore(t,next as usize,&q[0],dim,&scores[0],&scored[0]) { return -324 as isize }
+                    if ix.cells[next as usize*16 as usize+3 as usize].intVal<layer as i64 || !noeHnswScore(t,next as usize,&q[0],dim,&scores[0],&scored[0]) { return -324 as isize }
                     if scores[next as usize]>scores[current] { current=next as usize;changed=true }
                 }
                 i=i+1 as usize
@@ -574,48 +608,47 @@ export function noeFloatHnsw(engine: *NoeWalEngine, collection: string, json: st
         layer=layer-1 as usize
     }
     seen[current]=true
+    noeHnswHeapPush(&heap[0],&heapCount,&scores[0],current)
     let steps: usize=0 as usize
-    while steps<ef {
-        let best: isize=-1 as isize
-        row=0 as usize
-        while row<t.rowCount {
-            if seen[row] && !expanded[row] {
-                if best<0 as isize { best=row as isize }
-                else if scores[row]>scores[best as usize] { best=row as isize }
-            }
-            row=row+1 as usize
-        }
-        if best<0 as isize { break }
-        expanded[best as usize]=true
+    while steps<ef && heapCount>0 as usize {
+        let best: usize=noeHnswHeapPop(&heap[0],&heapCount,&scores[0])
+        if !noeHnswReadLinks(ix,best,t.rowCount,&links[0],&nodeLevel) { return -324 as isize }
         i=0 as usize
         while i<8 as usize {
-            let next: isize=links[best as usize*40 as usize+i]
+            let next: isize=links[i]
             if next>=0 as isize && !seen[next as usize] {
                 if !noeHnswScore(t,next as usize,&q[0],dim,&scores[0],&scored[0]) { return -324 as isize }
                 seen[next as usize]=true
+                noeHnswHeapPush(&heap[0],&heapCount,&scores[0],next as usize)
             }
             i=i+1 as usize
         }
         steps=steps+1 as usize
     }
-    let result: string="["
+    let bestRows: [usize;32]
     let found: usize=0 as usize
-    while found<k {
-        let best: isize=-1 as isize
-        row=0 as usize
-        while row<t.rowCount {
-            if seen[row] {
-                if best<0 as isize { best=row as isize }
-                else if scores[row]>scores[best as usize] { best=row as isize }
+    row=0 as usize
+    while row<t.rowCount {
+        if seen[row] {
+            let at: usize=0 as usize
+            while at<found && !noeHnswBetter(&scores[0],row,bestRows[at]) { at=at+1 as usize }
+            if at<k {
+                if found<k { found=found+1 as usize }
+                i=found-1 as usize
+                while i>at { bestRows[i]=bestRows[i-1 as usize];i=i-1 as usize }
+                bestRows[at]=row
             }
-            row=row+1 as usize
         }
-        if best<0 as isize { break }
-        seen[best as usize]=false
-        if found>0 as usize { result=result+"," }
-        result=result+"{\"key\":"+noeMcpQuote(t.cells[best as usize*16 as usize+1 as usize].textVal)+",\"cosinePpm\":"+noeIntToString((scores[best as usize]*1000000.0) as i64)+"}"
+        row=row+1 as usize
+    }
+    let result: string="["
+    i=0 as usize
+    while i<found {
+        let best: usize=bestRows[i]
+        if i>0 as usize { result=result+"," }
+        result=result+"{\"key\":"+noeMcpQuote(t.cells[best*16 as usize+1 as usize].textVal)+",\"cosinePpm\":"+noeIntToString((scores[best]*1000000.0) as i64)+"}"
         if textLength(result)>6000 as usize { return -325 as isize }
-        found=found+1 as usize
+        i=i+1 as usize
     }
     out[0]=result+"]"
     return 0 as isize

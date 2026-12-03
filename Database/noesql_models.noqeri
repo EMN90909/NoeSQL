@@ -212,7 +212,7 @@ export function noeDocumentFind(engine: *NoeWalEngine, collection: string, path:
         if marker>=0 as isize {
             let at: usize=marker as usize*16 as usize
             if ix.cells[at+2 as usize].textVal==noeDocPathJson(path) {
-                if ix.cells[at+4 as usize].intVal!=t.rowCount as i64 || ix.rowCount!=t.rowCount+1 as usize { return -324 as isize }
+                if ix.cells[at+4 as usize].intVal!=t.rowCount as i64 || ix.rowCount!=t.rowCount+1 as usize || marker!=t.rowCount as isize { return -324 as isize }
                 ready=marker
             }
         }
@@ -227,9 +227,9 @@ export function noeDocumentFind(engine: *NoeWalEngine, collection: string, path:
         let matches: bool=false
         if ready>=0 as isize {
             let ix: *NoeTableData=&engine.db.tables[index as usize]
-            let hit: isize=noeModelFind(ix,noeIntToString(i as i64))
-            if hit<0 as isize || ix.cells[hit as usize*16 as usize+3 as usize].intVal!=i as i64 { return -324 as isize }
-            matches=ix.cells[hit as usize*16 as usize+2 as usize].textVal==canonical
+            let ib: usize=i*16 as usize
+            if ix.cells[ib+1 as usize].textVal!=noeIntToString(i as i64) || ix.cells[ib+3 as usize].intVal!=i as i64 { return -324 as isize }
+            matches=ix.cells[ib+2 as usize].textVal==canonical
         } else {
             if !noeModelJson(json,true) { return -324 as isize }
             matches=noeDocumentMatch(json,path,scalar)
