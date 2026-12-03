@@ -30,14 +30,14 @@ never manufacture a "production certified" flag.
 
 The v3 code now has an explicit operator-only maintenance path:
 
-    noesql v3-check /private/data/app.noedb
-    noesql v3-audit-permissions /private/data/app.noedb
-    noesql backup /private/data/app.noedb /private/backup/app-verified.noedb
-    noesql v3-check /private/backup/app-verified.noedb
-    noesql v3-vacuum /private/data/app.noedb
+    noesql v3-check /private/data/app[retired-extension]
+    noesql v3-audit-permissions /private/data/app[retired-extension]
+    noesql backup /private/data/app[retired-extension] /private/backup/app-verified[retired-extension]
+    noesql v3-check /private/backup/app-verified[retired-extension]
+    noesql v3-vacuum /private/data/app[retired-extension]
     # Read the DRY-RUN result; stop all uncoordinated external backup readers.
-    noesql v3-vacuum /private/data/app.noedb --apply --discard-history
-    noesql v3-check /private/data/app.noedb
+    noesql v3-vacuum /private/data/app[retired-extension] --apply --discard-history
+    noesql v3-check /private/data/app[retired-extension]
 
 The vacuum takes the v3 **exclusive cross-process flock** and re-verifies
 the committed HEAD/current generation and both legacy/stable-key index trees.
