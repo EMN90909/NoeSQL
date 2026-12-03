@@ -205,8 +205,12 @@ export function noeFloatVectorPut(engine: *NoeWalEngine, collection: string, key
         if t.cells[i*16 as usize+3 as usize].intVal!=n as i64 { return noeModelFinish(engine,&session,-327 as isize) }
         i=i+1 as usize
     }
+    let existed: bool=noeModelFind(t,key)>=0 as isize
     s=noeModelPut(engine,&session,name,key,json,n as i64,0 as i64,true)
-    if s==0 as isize { s=noeModelInvalidateHnsw(engine,&session,collection) }
+    if s==0 as isize {
+        if existed { s=noeModelInvalidateHnsw(engine,&session,collection) }
+        else { s=noeHnswAppend(engine,&session,collection,n) }
+    }
     return noeModelFinish(engine,&session,s)
 }
 // Normalize using max component before the square root to avoid
@@ -371,7 +375,9 @@ function noeHnswLink(v: *float, links: *isize, a: usize, b: usize, layer: usize,
     let i: usize=0 as usize
     let worst: usize=start
     let low: float=2.0
-    while i<8 as usize {
+    let limit: usize=8 as usize
+    if layer==0 as usize { limit=6 as usize }
+    while i<limit {
         let pos: usize=start+i
         if links[pos]==b as isize { return }
         if links[pos]<0 as isize { links[pos]=b as isize; return }
@@ -382,8 +388,8 @@ function noeHnswLink(v: *float, links: *isize, a: usize, b: usize, layer: usize,
     if noeHnswDot(v,a,b,dim)>low { links[worst]=b as isize }
 }
 // Rebuild under the same writer transaction as publication. Index rows
-// are keyed by source row ordinal; a readiness record is invalidated by
-// every vector mutation. Ordinals are valid only for that source snapshot.
+// are keyed by source row ordinal. Appends preserve ordinals; updates
+// and deletions invalidate the graph until explicit rebuild.
 function noeHnswBuild(t: *NoeTableData, values: *float, links: *isize, level: *usize, valid: *bool, dim: *usize, entry: *isize, top: *usize): isize {
     let i: usize=0 as usize
     while i<20480 as usize { links[i]=-1 as isize;i=i+1 as usize }
@@ -652,4 +658,109 @@ export function noeFloatHnsw(engine: *NoeWalEngine, collection: string, json: st
     }
     out[0]=result+"]"
     return 0 as isize
+}
+
+function noeHnswPayload(links: *isize): string {
+    let result: string="["
+    let i: usize=0 as usize
+    while i<40 as usize {
+        if i>0 as usize { result=result+"," }
+        result=result+noeIntToString((links[i]+1 as isize) as i64)
+        i=i+1 as usize
+    }
+    return result+"]"
+}
+// Insert one new node into an existing published graph. Existing vectors
+// are scored to select neighbors; only modified adjacency rows, the new
+// node and the marker are written. No full graph reconstruction.
+function noeHnswAppend(engine: *NoeWalEngine,session: *NoeModelSession,collection: string,dim: usize): isize {
+    let ixName: string="nm_hnsw_"+collection
+    let ii: isize=noeFindTable(&engine.db,ixName)
+    if ii<0 as isize { return 0 as isize }
+    let ix: *NoeTableData=&engine.db.tables[ii as usize]
+    let marker: isize=noeModelFind(ix,"@ready")
+    if marker<0 as isize { return 0 as isize }
+    let ti: isize=noeFindTable(&engine.db,noeModelName("vecf",collection))
+    if ti<0 as isize { return -324 as isize }
+    let t: *NoeTableData=&engine.db.tables[ti as usize]
+    let count: usize=t.rowCount
+    if count==0 as usize || count>511 as usize { return noeModelInvalidateHnsw(engine,session,collection) }
+    let row: usize=count-1 as usize
+    let at: usize=marker as usize*16 as usize
+    let oldCount: i64=0 as i64
+    if !noeDualParseInteger(ix.cells[at+2 as usize].textVal,&oldCount) || oldCount!=row as i64 || marker!=row as isize || ix.rowCount!=count { return -324 as isize }
+    let entry: isize=ix.cells[at+4 as usize].intVal as isize
+    let top: usize=ix.cells[at+3 as usize].intVal as usize
+    if entry< -1 as isize || entry>=row as isize || top>4 as usize { return -324 as isize }
+    let values: [float;32768]
+    let links: [isize;20480]
+    let level: [usize;512]
+    let valid: [bool;512]
+    let prev: isize=-1 as isize
+    let i: usize=0 as usize
+    while i<count {
+        let n: usize=0 as usize
+        if !noeFloatVector(t.cells[i*16 as usize+2 as usize].textVal,&values[i*64 as usize],&n) || n!=dim { return -327 as isize }
+        valid[i]=noeFloatNormalize(&values[i*64 as usize],n)
+        if i<row {
+            if !noeHnswReadLinks(ix,i,row,&links[i*40 as usize],&level[i]) { return -324 as isize }
+            if valid[i] { prev=i as isize }
+        }
+        i=i+1 as usize
+    }
+    i=0 as usize
+    while i<40 as usize { links[row*40 as usize+i]=-1 as isize;i=i+1 as usize }
+    level[row]=0 as usize
+    if valid[row] {
+        let seed: usize=row+1 as usize
+        while seed%4 as usize==0 as usize && level[row]<4 as usize { level[row]=level[row]+1 as usize;seed=seed/4 as usize }
+        if entry<0 as isize || level[row]>top { entry=row as isize;top=level[row] }
+        let layer: usize=0 as usize
+        while layer<=level[row] {
+            let best: [usize;8]
+            let rank: [float;8]
+            let n: usize=0 as usize
+            let limit: usize=8 as usize
+            if layer==0 as usize { limit=6 as usize }
+            i=0 as usize
+            while i<row {
+                if valid[i] && level[i]>=layer {
+                    let score: float=noeHnswDot(&values[0],row,i,dim)
+                    let pos: usize=0 as usize
+                    while pos<n && rank[pos]>=score { pos=pos+1 as usize }
+                    if pos<limit {
+                        if n<limit { n=n+1 as usize }
+                        let j: usize=n-1 as usize
+                        while j>pos { best[j]=best[j-1 as usize];rank[j]=rank[j-1 as usize];j=j-1 as usize }
+                        best[pos]=i;rank[pos]=score
+                    }
+                }
+                i=i+1 as usize
+            }
+            i=0 as usize
+            while i<n {
+                noeHnswLink(&values[0],&links[0],row,best[i],layer,dim)
+                noeHnswLink(&values[0],&links[0],best[i],row,layer,dim)
+                i=i+1 as usize
+            }
+            layer=layer+1 as usize
+        }
+        links[row*40 as usize+6 as usize]=prev
+        if prev>=0 as isize { links[prev as usize*40 as usize+7 as usize]=row as isize }
+    }
+    // Marker must remain the last row, preserving direct ordinal access.
+    let s: isize=noeModelDelete(engine,session,ixName,"@ready")
+    if s!=0 as isize { return s }
+    i=0 as usize
+    while i<row {
+        let payload: string=noeHnswPayload(&links[i*40 as usize])
+        if engine.db.tables[ii as usize].cells[i*16 as usize+2 as usize].textVal!=payload {
+            s=noeModelPut(engine,session,ixName,noeIntToString(i as i64),payload,level[i] as i64,0 as i64,true)
+            if s!=0 as isize { return s }
+        }
+        i=i+1 as usize
+    }
+    s=noeModelPut(engine,session,ixName,noeIntToString(row as i64),noeHnswPayload(&links[row*40 as usize]),level[row] as i64,0 as i64,false)
+    if s!=0 as isize { return s }
+    return noeModelPut(engine,session,ixName,"@ready",noeIntToString(count as i64),top as i64,entry as i64,true)
 }
