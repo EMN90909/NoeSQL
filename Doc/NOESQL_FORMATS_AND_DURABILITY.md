@@ -1,3 +1,19 @@
+# Current native database format — v0.9.6 development
+
+The canonical database directory extension is **.noeql**. The pure Noqeri engine stores checksummed immutable NQDB snapshots (NQDB0003 for the legacy writer and NQDB0007 for the current dual writer), an NWAL0001 journal, a HEAD generation pointer and an outcome ledger. It still accepts explicit paths ending in .noedb or paths with no extension. The naming change alone does not change the binary layout.
+
+Legacy directory databases created by the current engine may be copied using the qualified CLI's backup command to a new .noeql directory. Verify the result using doctor and check and retain the source. Stop legacy writers before operating on an upgraded snapshot. A historical single-file NQDB0002/Zig/JS database is **not** the same format and cannot be converted by renaming it.
+
+The development branch now has an existing-only open boundary for diagnostics, SELECT, backup and MCP. Missing HEAD with orphaned snapshots, WAL or ledger is rejected instead of reinitializing the directory. The backup path rejects pre-existing staging directories instead of recursively deleting them. These new native safeguards require runtime qualification. Do not infer crash or multi-writer correctness from the SDK-independent tests.
+
+Local validation in this update: Bash syntax passed and 14 mock-SDK CLI transport tests passed (9.649 s). The runner and test files exactly matched Git blobs f50c8b739c37b398446708e12f852186fad7fd65 and 047133bad63b675db153054dc22d7888597d0824. The new tests/test_database_paths.py native suite covers legacy copy, cold read, missing paths, orphaned state, staging protection and default selection, but was not executed. The Noqeri SDK is absent in the local environment; GitHub DNS failed and the published SDK archive could not be downloaded. No GitHub Actions tests were invoked. Native database, driver, ORM, MCP, scalability and multi-model qualification remain outstanding.
+
+---
+
+## Historical reference/Zig format documentation (October 2026)
+
+The material below is retained for historical reference only. It describes removed reference/Zig components, not the current pure Noqeri directory engine. Its commands and historical benchmarks are not current release instructions.
+
 # NoeSQL unified .noedb format (19 October 2026)
 
 `.noedb` now uses the same `NQDB0002` page and `NQTX0002` WAL wire format as Zig. See [unified format details](NOESQL_UNIFIED_NOEDB_FORMAT.md). Legacy reference `.nqd`/`.nqdb` files remain JSON/NWAL and are migrated explicitly, never silently.
