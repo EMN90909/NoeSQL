@@ -20,7 +20,10 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
     let value: string = noeJsonRender(&j, noeMcpMember(&j, root, "value"))
     out[0] = "{\"ok\":true}"
     if op == "get" { return noeModelGet(engine, model, collection, key, out) }
-    if op == "delete" { return noeModelRemove(engine, model, collection, key) }
+    if op == "delete" {
+        if model=="vecf" { return noeFloatVectorRemove(engine,collection,key) }
+        return noeModelRemove(engine, model, collection, key)
+    }
     if op == "put" {
         if model == "doc" { return noeDocumentPut(engine, collection, key, value) }
         if model == "kv" { return noeKvPut(engine, collection, key, value) }

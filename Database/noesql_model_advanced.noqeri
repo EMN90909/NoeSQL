@@ -205,10 +205,10 @@ export function noeFloatVectorPut(engine: *NoeWalEngine, collection: string, key
         if t.cells[i*16 as usize+3 as usize].intVal!=n as i64 { return noeModelFinish(engine,&session,-327 as isize) }
         i=i+1 as usize
     }
-    let existed: bool=noeModelFind(t,key)>=0 as isize
+    let existing: isize=noeModelFind(t,key)
     s=noeModelPut(engine,&session,name,key,json,n as i64,0 as i64,true)
     if s==0 as isize {
-        if existed { s=noeModelInvalidateHnsw(engine,&session,collection) }
+        if existing>=0 as isize { s=noeHnswRepair(engine,&session,collection,existing as usize,false) }
         else { s=noeHnswAppend(engine,&session,collection,n) }
     }
     return noeModelFinish(engine,&session,s)
@@ -389,7 +389,7 @@ function noeHnswLink(v: *float, links: *isize, a: usize, b: usize, layer: usize,
 }
 // Rebuild under the same writer transaction as publication. Index rows
 // are keyed by source row ordinal. Appends preserve ordinals; updates
-// and deletions invalidate the graph until explicit rebuild.
+// and deletions repair affected links and remap shifted ordinals.
 function noeHnswBuild(t: *NoeTableData, values: *float, links: *isize, level: *usize, valid: *bool, dim: *usize, entry: *isize, top: *usize): isize {
     let i: usize=0 as usize
     while i<20480 as usize { links[i]=-1 as isize;i=i+1 as usize }
@@ -763,4 +763,138 @@ function noeHnswAppend(engine: *NoeWalEngine,session: *NoeModelSession,collectio
     s=noeModelPut(engine,session,ixName,noeIntToString(row as i64),noeHnswPayload(&links[row*40 as usize]),level[row] as i64,0 as i64,false)
     if s!=0 as isize { return s }
     return noeModelPut(engine,session,ixName,"@ready",noeIntToString(count as i64),top as i64,entry as i64,true)
+}
+
+// Repair only nodes whose links were invalidated, plus the replacement
+// node. Deletion shifts legacy row ordinals, so every reference is remapped;
+// unchanged graph topology is preserved. Chain links are always regenerated.
+function noeHnswRepair(engine: *NoeWalEngine,session: *NoeModelSession,collection: string,changed: usize,removed: bool): isize {
+    let ixName: string="nm_hnsw_"+collection
+    let ii: isize=noeFindTable(&engine.db,ixName)
+    if ii<0 as isize { return 0 as isize }
+    let ix: *NoeTableData=&engine.db.tables[ii as usize]
+    let marker: isize=noeModelFind(ix,"@ready")
+    if marker<0 as isize { return 0 as isize }
+    let ti: isize=noeFindTable(&engine.db,noeModelName("vecf",collection))
+    if ti<0 as isize { return -324 as isize }
+    let t: *NoeTableData=&engine.db.tables[ti as usize]
+    let count: usize=t.rowCount
+    let oldCount: usize=count
+    if removed { oldCount=oldCount+1 as usize }
+    if oldCount>511 as usize || changed>=oldCount || marker!=oldCount as isize || ix.rowCount!=oldCount+1 as usize { return -324 as isize }
+    let declared: i64=0 as i64
+    if !noeDualParseInteger(ix.cells[marker as usize*16 as usize+2 as usize].textVal,&declared) || declared!=oldCount as i64 { return -324 as isize }
+    let values: [float;32768]
+    let links: [isize;20480]
+    let levels: [usize;512]
+    let valid: [bool;512]
+    let affected: [bool;512]
+    let dim: usize=0 as usize
+    let entry: isize=-1 as isize
+    let top: usize=0 as usize
+    let row: usize=0 as usize
+    while row<count {
+        let n: usize=0 as usize
+        if !noeFloatVector(t.cells[row*16 as usize+2 as usize].textVal,&values[row*64 as usize],&n) || (dim!=0 as usize && n!=dim) { return -327 as isize }
+        dim=n;valid[row]=noeFloatNormalize(&values[row*64 as usize],n)
+        let old: usize=row
+        if removed && row>=changed { old=old+1 as usize }
+        if !noeHnswReadLinks(ix,old,oldCount,&links[row*40 as usize],&levels[row]) { return -324 as isize }
+        affected[row]=false
+        if !removed && row==changed {
+            affected[row]=true;levels[row]=0 as usize
+            if valid[row] {
+                let seed: usize=row+1 as usize
+                while seed%4 as usize==0 as usize && levels[row]<4 as usize { levels[row]=levels[row]+1 as usize;seed=seed/4 as usize }
+            }
+        }
+        if valid[row] && (entry<0 as isize || levels[row]>top) { entry=row as isize;top=levels[row] }
+        let i: usize=0 as usize
+        while i<40 as usize {
+            let at: usize=row*40 as usize+i
+            let target: isize=links[at]
+            if (!removed && row==changed) || !valid[row] || i==6 as usize || i==7 as usize { links[at]=-1 as isize }
+            else if target==changed as isize { links[at]=-1 as isize;affected[row]=true }
+            else if removed && target>changed as isize { links[at]=target-1 as isize }
+            i=i+1 as usize
+        }
+        row=row+1 as usize
+    }
+    // Refill affected neighborhoods. Existing nonincident links survive.
+    row=0 as usize
+    while row<count {
+        if affected[row] && valid[row] {
+            let layer: usize=0 as usize
+            while layer<=levels[row] {
+                let best: [usize;8]
+                let rank: [float;8]
+                let n: usize=0 as usize
+                let limit: usize=8 as usize
+                if layer==0 as usize { limit=6 as usize }
+                let i: usize=0 as usize
+                while i<count {
+                    if i!=row && valid[i] && levels[i]>=layer {
+                        let score: float=noeHnswDot(&values[0],row,i,dim)
+                        let pos: usize=0 as usize
+                        while pos<n && rank[pos]>=score { pos=pos+1 as usize }
+                        if pos<limit {
+                            if n<limit { n=n+1 as usize }
+                            let j: usize=n-1 as usize
+                            while j>pos { best[j]=best[j-1 as usize];rank[j]=rank[j-1 as usize];j=j-1 as usize }
+                            best[pos]=i;rank[pos]=score
+                        }
+                    }
+                    i=i+1 as usize
+                }
+                i=0 as usize
+                while i<n {
+                    noeHnswLink(&values[0],&links[0],row,best[i],layer,dim)
+                    noeHnswLink(&values[0],&links[0],best[i],row,layer,dim)
+                    i=i+1 as usize
+                }
+                layer=layer+1 as usize
+            }
+        }
+        row=row+1 as usize
+    }
+    let prev: isize=-1 as isize
+    row=0 as usize
+    while row<count {
+        if valid[row] {
+            links[row*40 as usize+6 as usize]=prev
+            if prev>=0 as isize { links[prev as usize*40 as usize+7 as usize]=row as isize }
+            prev=row as isize
+        }
+        row=row+1 as usize
+    }
+    row=0 as usize
+    let s: isize=0 as isize
+    while row<count {
+        let payload: string=noeHnswPayload(&links[row*40 as usize])
+        let at: usize=row*16 as usize
+        if engine.db.tables[ii as usize].cells[at+2 as usize].textVal!=payload || engine.db.tables[ii as usize].cells[at+3 as usize].intVal!=levels[row] as i64 {
+            s=noeModelPut(engine,session,ixName,noeIntToString(row as i64),payload,levels[row] as i64,0 as i64,true)
+            if s!=0 as isize { return s }
+        }
+        row=row+1 as usize
+    }
+    if removed {
+        s=noeModelDelete(engine,session,ixName,noeIntToString(count as i64))
+        if s!=0 as isize { return s }
+    }
+    return noeModelPut(engine,session,ixName,"@ready",noeIntToString(count as i64),top as i64,entry as i64,true)
+}
+export function noeFloatVectorRemove(engine: *NoeWalEngine,collection: string,key: string): isize {
+    let name: string=noeModelName("vecf",collection)
+    if name=="" || key=="" { return -321 as isize }
+    let session: NoeModelSession
+    let s: isize=noeModelBegin(engine,&session)
+    if s!=0 as isize { return s }
+    let ti: isize=noeFindTable(&engine.db,name)
+    if ti<0 as isize { return noeModelFinish(engine,&session,-323 as isize) }
+    let row: isize=noeModelFind(&engine.db.tables[ti as usize],key)
+    if row<0 as isize { return noeModelFinish(engine,&session,0 as isize) }
+    s=noeModelDelete(engine,&session,name,key)
+    if s==0 as isize { s=noeHnswRepair(engine,&session,collection,row as usize,true) }
+    return noeModelFinish(engine,&session,s)
 }
