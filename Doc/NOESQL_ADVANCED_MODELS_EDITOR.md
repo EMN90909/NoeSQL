@@ -51,3 +51,5 @@ Locally executed with exact committed editor blobs:
 - Offline packager archive smoke test, XML parsing, entry allowlist and deterministic rebuild passed using exact package source/metadata blobs and a local GPL-3 license fixture, not the exact repository LICENSE. The resulting archive was not published, distributed or installed. Packager blob ef488525a4fbd8ecfce2b0a60d6a36fa0735ed99.
 
 Native tests/test_advanced_models_lsp.py covers schema enforcement and patch, reserved namespace, atomic KV/expiry, shortest path, float cosine, downsampling/pruning, and editor schema/definition/hover/token requests. Native tests were not executed: Noqeri SDK absent and GitHub DNS unavailable in local container. Run `make test-models-local NOQERI=/path/to/noqeri` and `make test-vscode-local` with appropriate dependencies. No GitHub Actions tests invoked. PR #30 must remain unmerged pending native qualification.
+
+Re-ran the unchanged exact-blob CLI transport suite locally: 17/17 passed in 8.508 seconds (runner 4f49054c5ecf1d6a715bb4b7aed25780e3b7fe08; tests 6770f298278e2597b7857ee435b8f39c7cc0d4f5). This is mock-SDK transport verification, not database execution.
