@@ -398,3 +398,25 @@ export function noeGraphOutgoing(engine: *NoeWalEngine,t: *NoeTableData,collecti
     }
     return 0 as isize
 }
+
+export function noeSeriesSweep(engine: *NoeWalEngine,collection: string,out: *string): isize {
+    let name: string=noeModelName("ts",collection)
+    if name=="" { return -321 as isize }
+    let session: NoeModelSession
+    let s: isize=noeModelBegin(engine,&session)
+    if s!=0 as isize { return s }
+    let ti: isize=noeFindTable(&engine.db,name)
+    if ti<0 as isize { return noeModelFinish(engine,&session,-323 as isize) }
+    let cutoff: i64=0 as i64
+    s=noeSeriesCutoff(&engine.db.tables[ti as usize],&cutoff)
+    if s!=0 as isize { return noeModelFinish(engine,&session,s) }
+    let deleted: usize=0 as usize
+    if cutoff>0 as i64 {
+        s=noeSeriesDeleteBefore(engine,&session,name,cutoff)
+        if s!=0 as isize { return noeModelFinish(engine,&session,s) }
+        deleted=engine.lastAffected
+    }
+    s=noeModelFinish(engine,&session,s)
+    if s==0 as isize { out[0]="{\"deleted\":"+noeIntToString(deleted as i64)+"}" }
+    return s
+}

@@ -6,7 +6,7 @@ function noeModelArgInt(j: *NoeMcpJson, root: usize, key: string, out: *i64): bo
     return n != 0 as usize && j.nodes[n].kind == 8 && noeDualParseInteger(j.nodes[n].value, out)
 }
 export function noeModelIsMutation(op: string): bool {
-    return op == "put" || op == "delete" || op == "vertex" || op == "edge" || op == "delete_vertex" || op == "delete_edge" || op == "append" || op == "patch" || op == "schema" || op == "put_ttl" || op == "cas" || op == "increment" || op == "prune" || op == "retention" || op == "index"
+    return op == "put" || op == "delete" || op == "vertex" || op == "edge" || op == "delete_vertex" || op == "delete_edge" || op == "append" || op == "patch" || op == "schema" || op == "put_ttl" || op == "cas" || op == "increment" || op == "prune" || op == "retention" || op == "index" || op == "sweep"
 }
 export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *string): isize {
     let j: NoeMcpJson
@@ -102,6 +102,7 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
         return noeFloatCosine(engine,collection,value,a as usize,out)
     }
     if model == "ts" {
+        if op=="sweep" { return noeSeriesSweep(engine,collection,out) }
         if op == "retention" {
             let ttl: i64 = 0 as i64
             if !noeModelArgInt(&j,root,"retentionMs",&ttl) { return -321 as isize }
@@ -250,7 +251,7 @@ export function noeModelOperationValid(model: string,op: string): bool {
     if model=="graph" { return op=="vertex" || op=="edge" || op=="delete_vertex" || op=="delete_edge" || op=="traverse" || op=="shortest" || op=="pattern" || op=="index" }
     if model=="vec" { return op=="put" || op=="get" || op=="delete" || op=="search" }
     if model=="vecf" { return op=="put" || op=="get" || op=="delete" || op=="cosine" || op=="hnsw" || op=="index" }
-    if model=="ts" { return op=="append" || op=="range" || op=="aggregate" || op=="delete" || op=="prune" || op=="downsample" || op=="retention" }
+    if model=="ts" { return op=="append" || op=="range" || op=="aggregate" || op=="delete" || op=="prune" || op=="downsample" || op=="retention" || op=="sweep" }
     return false
 }
 export function noeModelDispatchNoeQL(engine: *NoeWalEngine,source: string,out: *string): isize {

@@ -6,6 +6,7 @@ import "noesql_wal.noqeri"
 import "noesql_auth.noqeri"
 import "noesql_limits.noqeri"
 import "noesql_isolation.noqeri"
+import "noesql_series_codec.noqeri"
 import "../../Noqeri/Lib/std/file.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
@@ -538,6 +539,71 @@ function noeReadActiveGeneration(dbPath: string): u64 {
     return gen
 }
 
+// NQDB0008: optional lossless time-series numeric block, with source
+// ordinals to preserve insertion order. Other cells retain legacy encoding.
+function noeSnapshotSeries(t: *NoeTableData): bool {
+    let b: [u8;6]
+    if textLength(t.name)<6 as usize || stringToBytes(t.name,&b[0],6 as usize)!=6 as usize { return false }
+    if b[0]!=110 as u8 || b[1]!=109 as u8 || b[2]!=95 as u8 || b[3]!=116 as u8 || b[4]!=115 as u8 || b[5]!=95 as u8 { return false }
+    return t.fieldCount==5 as usize && t.fields[0].name=="id" && t.fields[1].name=="k" && t.fields[2].name=="payload" && t.fields[3].name=="x" && t.fields[4].name=="y" && t.fields[3].kind==noeTypeInt() && t.fields[4].kind==noeTypeInt()
+}
+function noeSnapshotWriteSeries(h: usize,t: *NoeTableData): isize {
+    if !noeSnapshotSeries(t) || t.rowCount==0 as usize { if noeWriteU8(h,0 as u8)<0 as isize { return -1 as isize };return 0 as isize }
+    let order: [usize;512]
+    let stamps: [i64;512]
+    let values: [i64;512]
+    let buf: [u8;11000]
+    let i: usize=0 as usize
+    while i<t.rowCount {
+        let b: usize=i*16 as usize
+        if t.cells[b+3 as usize].isNull || t.cells[b+4 as usize].isNull { if noeWriteU8(h,0 as u8)<0 as isize { return -1 as isize };return 0 as isize }
+        let stamp: i64=t.cells[b+3 as usize].intVal
+        let pos: usize=i
+        while pos>0 as usize && stamps[pos-1 as usize]>stamp {
+            order[pos]=order[pos-1 as usize];stamps[pos]=stamps[pos-1 as usize];values[pos]=values[pos-1 as usize];pos=pos-1 as usize
+        }
+        order[pos]=i;stamps[pos]=stamp;values[pos]=t.cells[b+4 as usize].intVal
+        i=i+1 as usize
+    }
+    let n: isize=noeTsEncode(slice(&stamps[0],t.rowCount),slice(&values[0],t.rowCount),slice(buf))
+    // Raw x/y consume 18 bytes including null flags; use compression
+    // only when length prefix, ordinal map and codec save space.
+    if n<=0 as isize || n as usize+4 as usize+t.rowCount*4 as usize>=t.rowCount*18 as usize { if noeWriteU8(h,0 as u8)<0 as isize { return -1 as isize };return 0 as isize }
+    if noeWriteU8(h,1 as u8)<0 as isize || noeWriteU32(h,n as u32)<0 as isize || file_write_all(h,slice(&buf[0],n as usize))!=n { return -1 as isize }
+    i=0 as usize
+    while i<t.rowCount {
+        if noeWriteU32(h,order[i] as u32)<0 as isize { return -1 as isize }
+        i=i+1 as usize
+    }
+    return 1 as isize
+}
+function noeSnapshotReadSeries(h: usize,t: *NoeTableData): isize {
+    let mode: u8=0 as u8
+    if noeReadU8(h,&mode)!=1 as isize || mode>1 as u8 { return -1 as isize }
+    if mode==0 as u8 { return 0 as isize }
+    if !noeSnapshotSeries(t) || t.rowCount==0 as usize { return -1 as isize }
+    let n: u32=0 as u32
+    let buf: [u8;11000]
+    if noeReadU32(h,&n)!=4 as isize || n==0 as u32 || n>11000 as u32 || file_read_exact(h,slice(&buf[0],n as usize))!=n as isize { return -1 as isize }
+    let stamps: [i64;512]
+    let values: [i64;512]
+    if noeTsDecode(slice(&buf[0],n as usize),slice(stamps),slice(values))!=t.rowCount as isize { return -1 as isize }
+    let seen: [bool;512]
+    let i: usize=0 as usize
+    while i<t.rowCount { seen[i]=false;i=i+1 as usize }
+    i=0 as usize
+    while i<t.rowCount {
+        let row: u32=0 as u32
+        if noeReadU32(h,&row)!=4 as isize || row>=t.rowCount as u32 || seen[row as usize] { return -1 as isize }
+        seen[row as usize]=true
+        let b: usize=row as usize*16 as usize
+        t.cells[b+3 as usize].isNull=false;t.cells[b+3 as usize].intVal=stamps[i];t.cells[b+3 as usize].textVal="";t.cells[b+3 as usize].boolVal=false
+        t.cells[b+4 as usize].isNull=false;t.cells[b+4 as usize].intVal=values[i];t.cells[b+4 as usize].textVal="";t.cells[b+4 as usize].boolVal=false
+        i=i+1 as usize
+    }
+    return 1 as isize
+}
+
 export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     // Fault injection check
     if fs_exists(dbPath + "/.noesql_testing_faults_enabled") && fs_exists(dbPath + "/FAULT_SNAPSHOT_SAVE_FAIL.flag") {
@@ -582,6 +648,11 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     // NQDB0006 adds a view catalog after the table payload.
     // NQDB0007 appends the procedure catalog after the view catalog.
     if db.dualFormat { magic[7] = 55 as u8 }
+    let scan: usize=0 as usize
+    while db.dualFormat && scan<db.tableCount {
+        if noeSnapshotSeries(&db.tables[scan]) { magic[7]=56 as u8;break }
+        scan=scan+1 as usize
+    }
     let wMagic: isize = file_write_all(genHandle as usize, slice(magic))
     if wMagic < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return wMagic }
     if noeWriteI64(genHandle as usize, nextGen as i64) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -20 as isize }
@@ -645,10 +716,16 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
         }
 
         // Serialize rows & cells
+        let columns: usize=t.fieldCount
+        if magic[7]==56 as u8 {
+            let mode: isize=noeSnapshotWriteSeries(genHandle as usize,t)
+            if mode<0 as isize { file_close(genHandle as usize);file_unlock(lockHandle as usize);file_close(lockHandle as usize);return -44 as isize }
+            if mode==1 as isize { columns=3 as usize }
+        }
         let rIdx: usize = 0 as usize
         while rIdx < t.rowCount {
             let cIdx: usize = 0 as usize
-            while cIdx < t.fieldCount {
+            while cIdx < columns {
                 let cell: *NoeRowCell = &t.cells[rIdx * 16 as usize + cIdx]
                 let nullB: u8 = 0 as u8
                 if cell.isNull { nullB = 1 as u8 }
@@ -844,7 +921,7 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     file_unlock(lockHandle as usize)
     file_close(lockHandle as usize)
     db.snapshotFormat = 3
-    if db.dualFormat { db.snapshotFormat = 7 }
+    if db.dualFormat { db.snapshotFormat = (magic[7]-48 as u8) as int }
     return 0 as isize
 }
 
@@ -875,7 +952,7 @@ export function noeDbCheckV3(db: *NoeDatabaseState, dbPath: string): isize {
 
     // Check NQDB0003
     if buf[0] != 78 as u8 || buf[1] != 81 as u8 || buf[2] != 68 as u8 || buf[3] != 66 as u8 ||
-       buf[4] != 48 as u8 || buf[5] != 48 as u8 || buf[6] != 48 as u8 || (buf[7] != 51 as u8 && buf[7] != 52 as u8 && buf[7] != 53 as u8 && buf[7] != 54 as u8 && buf[7] != 55 as u8) {
+       buf[4] != 48 as u8 || buf[5] != 48 as u8 || buf[6] != 48 as u8 || (buf[7] != 51 as u8 && buf[7] != 52 as u8 && buf[7] != 53 as u8 && buf[7] != 54 as u8 && buf[7] != 55 as u8 && buf[7] != 56 as u8) {
         return -5 as isize // Bad magic
     }
     return 0 as isize // Verified
@@ -1112,10 +1189,16 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         }
 
         // Deserialize rows and cells
+        let columns: usize=t.fieldCount
+        if db.snapshotFormat>=8 {
+            let mode: isize=noeSnapshotReadSeries(h as usize,t)
+            if mode<0 as isize { file_close(h as usize);return -79 as isize }
+            if mode==1 as isize { columns=3 as usize }
+        }
         let rIdx: usize = 0 as usize
         while rIdx < t.rowCount {
             let cIdx: usize = 0 as usize
-            while cIdx < t.fieldCount {
+            while cIdx < columns {
                 let cell: *NoeRowCell = &t.cells[rIdx * 16 as usize + cIdx]
                 let isNullU8: u8 = 0 as u8
                 let rNull: isize = noeReadU8(h as usize, &isNullU8)

@@ -113,6 +113,14 @@ class AdvancedModels(unittest.TestCase):
         self.model("ts","metrics","append",timestamp=1,sample=8,value={})
         self.assertEqual(self.model("ts","metrics","aggregate",first=0,last=9223372036854775807)["count"],2)
 
+    def test_idle_sweep(self):
+        now=int(time.time()*1000)
+        self.model("ts","metrics","append",timestamp=now,sample=7,value={})
+        self.model("ts","metrics","retention",retentionMs=1000)
+        time.sleep(1.1)
+        self.assertEqual(self.model("ts","metrics","sweep")["deleted"],1)
+        self.assertEqual(self.model("ts","metrics","sweep")["deleted"],0)
+
     def test_downsample_and_prune(self):
         for t,v in ((10,1),(15,3),(20,7)):
             self.model("ts","metrics","append",timestamp=t,sample=v,value={})
