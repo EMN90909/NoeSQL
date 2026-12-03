@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+if python3 -c 'import sqlalchemy' 2>/dev/null; then
+    python3 tests/test_pg_orm_shapes.py
+fi
 NOQERI="${NOQERI:-$(command -v noqeri || true)}"
 if [ -z "$NOQERI" ] || [ ! -x "$NOQERI" ] || [ ! -d ../Noqeri/Lib/std ]; then
     echo 'BLOCKED: install Noqeri SDK and sibling standard library before native protocol tests.' >&2
