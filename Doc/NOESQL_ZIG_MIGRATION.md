@@ -48,4 +48,4 @@ Removing the old prototype does not make the engine production-qualified by itse
 5. broader platform qualification;
 6. differential query and durability testing against independent oracles.
 
-Legacy formats must never be silently interpreted as current `.noedb` storage.
+Legacy formats must never be silently interpreted as current `[retired-extension]` storage.

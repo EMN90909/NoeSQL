@@ -1,12 +1,12 @@
 > Historical prototype document. The current pure Noqeri engine uses `.noeql` directory databases, not this NQDB0002 single-file layout. See [current format](NOESQL_FORMATS_AND_DURABILITY.md). Do not rename incompatible historical files to `.noeql`.
 
-# Unified NoeSQL `.noedb` page layout
+# Unified NoeSQL `[retired-extension]` page layout
 
 Date: 2026-10-19. Status: **prototype with shared Zig-compatible binary page and WAL format**. This is not a self-hosted native Noqeri SQL engine, a full ACID certification, or a benchmark result.
 
 ## Canonical bytes
 
-`.noedb` now uses Zig's existing NQDB0002 pager layout, not the earlier reference JSON checkpoint. `Runtime/noesql-zig-pages.mjs` encodes and decodes exactly the `Native/zig/src/pager_v2.zig` format:
+`[retired-extension]` now uses Zig's existing NQDB0002 pager layout, not the earlier reference JSON checkpoint. `Runtime/noesql-zig-pages.mjs` encodes and decodes exactly the `Native/zig/src/pager_v2.zig` format:
 
 - Header: 96 bytes; ASCII `NQDB0002`, little-endian 32-bit page size `4096`, maximum pages `256`, little-endian 64-bit generation, 32-byte active-page bitmap, and SHA-256 over header bytes 0..55 stored at bytes 56..87.
 - Page slots: slot `id` at offset `96 + id * (4096 + 32)`, 4096 bytes of page data followed by SHA-256 of those bytes. Unused slots are sparse/padded zeros.
@@ -17,13 +17,13 @@ The Zig pager's `page_get` can retrieve this same page 0 and the payload pages; 
 
 ## Locking and atomicity
 
-On Linux the reference writer uses system `flock` to hold the **same persistent** `.noedb.lck` inode and exclusive lock as Zig. Never unlink that lockfile. Writers stage a checksummed full-state page mutation transaction, sync WAL and directory, fsync a temporary checkpoint, rename, sync parent, then truncate and fsync the WAL. Replay accepts complete checksummed committed transactions, rejects stale WAL generations, and discards partial tails before appending. Failure injection and checksum/locking regression tests are included.
+On Linux the reference writer uses system `flock` to hold the **same persistent** `[retired-extension].lck` inode and exclusive lock as Zig. Never unlink that lockfile. Writers stage a checksummed full-state page mutation transaction, sync WAL and directory, fsync a temporary checkpoint, rename, sync parent, then truncate and fsync the WAL. Replay accepts complete checksummed committed transactions, rejects stale WAL generations, and discards partial tails before appending. Failure injection and checksum/locking regression tests are included.
 
 This reference bridge intentionally uses **at most 256 mutated pages per transaction**, with one manifest plus at most 255 UTF-8 data pages (~1 MiB JSON). Larger database states reject before any new transaction begins. Shrinking state zeroes previously occupied reference payload pages atomically, and a reference writer fails closed if the native database contains page ids outside the reserved reference application area. Matching-generation WAL records must match the checkpoint's already committed page bytes. An eventual native incremental row/index encoding and transaction machinery must remove this limit and improve write amplification.
 
 ## Migration
 
-Do **not** rename old JSON `.nqdb` / `.nqd` files to `.noedb`; they are incompatible. To migrate an existing legacy reference file, execute `node Runtime/noesql-cli.mjs migrate ./existing.nqdb ./new.noedb`. The source remains untouched and existing destinations are refused. Keep backups before migration. Existing `.nqdb` and `.nqd` filenames remain readable using the legacy reference codec, and the SQLite backend still requires its own `.sqlite` filename.
+Do **not** rename old JSON `.nqdb` / `.nqd` files to `[retired-extension]`; they are incompatible. To migrate an existing legacy reference file, execute `node Runtime/noesql-cli.mjs migrate ./existing.nqdb ./new[retired-extension]`. The source remains untouched and existing destinations are refused. Keep backups before migration. Existing `.nqdb` and `.nqd` filenames remain readable using the legacy reference codec, and the SQLite backend still requires its own `.sqlite` filename.
 
 ## Qualification boundary
 

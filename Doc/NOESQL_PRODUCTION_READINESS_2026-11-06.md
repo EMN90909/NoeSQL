@@ -21,7 +21,7 @@
 | --- | --- | --- |
 | v3 new metadata, generation and index files | Create with owner-only mode (0600); newly created versions/index directories with 0700 on Unix | Source changed, tests added; **not executed** |
 | v3 final-component symlink defense | Linux `O_NOFOLLOW` when opening lock, HEAD, generation and index-blob files; require regular files | Source changed, tests added; **not executed** |
-| Existing v3 permission exposure | Read-only `noesql v3-audit-permissions <absolute-db.noedb>` audits the parent directory, HEAD, lock, all retained generation files and index blobs | Source changed, tests added; **not executed** |
+| Existing v3 permission exposure | Read-only `noesql v3-audit-permissions <absolute-db[retired-extension]>` audits the parent directory, HEAD, lock, all retained generation files and index blobs | Source changed, tests added; **not executed** |
 | v3 restricted embedded execution | `v3_store::execute_authorized` uses `AccessControl::prepare` for grants and row scoping and validates result budget **before** publishing HEAD | Source changed, tests added; **not executed** |
 | Host script reader | `read_source` reads at most `MAX_SOURCE_BYTES + 1` bytes before rejecting, instead of allocating the entire script | Source changed, test added; **not executed** |
 | v3 lock acquisition | Fail immediately on non-contention errors instead of retrying every OS error for 10 seconds | Source changed; **not executed** |
@@ -70,8 +70,8 @@ The script exits with failure when a prerequisite or a test fails. It writes a l
 After compiling the native CLI, test a private existing database:
 
 ```bash
-noesql v3-check /private/data/example.noedb
-noesql v3-audit-permissions /private/data/example.noedb
+noesql v3-check /private/data/example[retired-extension]
+noesql v3-audit-permissions /private/data/example[retired-extension]
 ```
 
 If the audit reports existing files with group/other access, preserve the original and take a **verified logical backup to a new database path in a trusted private directory**. Do not mutate or remove database generations to silence warnings. Validate backup and restore before any application cutover.
