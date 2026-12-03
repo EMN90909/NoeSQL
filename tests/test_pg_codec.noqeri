@@ -35,6 +35,19 @@ function main(): void {
     noePgPutText(&b, "unterminated", false)
     noePgGetCString(&b)
     require(!b.ok, "unterminated cstring")
+    noePgReset(&b)
+    arg.cell.isNull = false
+    arg.cell.intVal = -9223372036854775807 as i64 - 1 as i64
+    noePgPutCell(&b, noeTypeInt(), &arg.cell, 1 as u32)
+    require(noePgGet32(&b) == 8 as u32 && noePgGet32(&b) == 2147483648 as u32 && noePgGet32(&b) == 0 as u32 && noePgDone(&b), "binary result minimum int8")
+    noePgReset(&b)
+    arg.cell.boolVal = true
+    noePgPutCell(&b, noeTypeBool(), &arg.cell, 1 as u32)
+    require(noePgGet32(&b) == 1 as u32 && noePgGet8(&b) == 1 as u8 && noePgDone(&b), "binary boolean result")
+    noePgReset(&b)
+    arg.cell.isNull = true
+    noePgPutCell(&b, noeTypeText(), &arg.cell, 1 as u32)
+    require(noePgGet32(&b) == 4294967295 as u32 && noePgDone(&b), "binary NULL result")
     print("PostgreSQL codec tests passed")
 }
 main()
