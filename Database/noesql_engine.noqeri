@@ -1337,6 +1337,22 @@ export function noeParseI64(str: string): i64 {
     return res * sign
 }
 
+export function noeReservedModelName(name: string): bool {
+    let b: [u8; 3]
+    if textLength(name) < 3 as usize { return false }
+    stringToBytes(name, &b[0], 3 as usize)
+    return b[0] == 110 as u8 && b[1] == 109 as u8 && b[2] == 95 as u8
+}
+// Use the legacy parser's own tokenization, not a substring search.
+export function noeLegacyModelTarget(line: string): bool {
+    let b: [u8; 1024]
+    let n: usize = textLength(line)
+    if n > 1024 as usize || stringToBytes(line,&b[0],1024 as usize) != n { return true }
+    let cur: usize = 0 as usize
+    let first: string = noeParseToken(&b[0],n,&cur)
+    if first == "table" { return noeReservedModelName(noeParseToken(&b[0],n,&cur)) }
+    return noeReservedModelName(first)
+}
 export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize {
     if textLength(line) > 1024 as usize { return -115 as isize }
     let buf: [u8; 1024]
