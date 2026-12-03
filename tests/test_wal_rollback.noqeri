@@ -11,7 +11,7 @@ function assert_true(cond: bool, msg: string): void {
 
 function main(): void {
     print("=== Testing Real Transaction Rollback (In-Memory & Index Reversion) ===")
-    let dbPath: string = "tmp_test_rollback.noedb"
+    let dbPath: string = "tmp_test_rollback.noeql"
     fs_remove_tree(dbPath)
     fs_remove(dbPath + ".lck")
 

@@ -12,7 +12,7 @@ print("  TEST: Coordinated Multi-Process Checkpoint Isolation")
 print("  Verifying stale process cannot overwrite newer writes during checkpoint")
 print("================================================================================")
 
-DB_PATH = os.path.join(NOESQL_DIR, "tmp_test_ckpt_isolation.noedb")
+DB_PATH = os.path.join(NOESQL_DIR, "tmp_test_ckpt_isolation.noeql")
 
 def cleanup():
     if os.path.exists(DB_PATH):
@@ -27,7 +27,7 @@ cleanup()
 init_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_test_ckpt_isolation.noedb"
+    let dbPath: string = "tmp_test_ckpt_isolation.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("OPEN_FAILED") return }
@@ -59,7 +59,7 @@ import "../../Noqeri/Lib/std/thread.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_test_ckpt_isolation.noedb"
+    let dbPath: string = "tmp_test_ckpt_isolation.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("B_OPEN_FAILED") return }
@@ -88,7 +88,7 @@ import "../../Noqeri/Lib/std/thread.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_test_ckpt_isolation.noedb"
+    let dbPath: string = "tmp_test_ckpt_isolation.noeql"
 
     // Wait for B to be open
     while !fs_exists("tmp_flag_b_ready.txt") {
@@ -144,7 +144,7 @@ assert p_b.returncode == 0, f"B failed: {err_b}"
 verify_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_test_ckpt_isolation.noedb"
+    let dbPath: string = "tmp_test_ckpt_isolation.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("OPEN_FAILED") return }

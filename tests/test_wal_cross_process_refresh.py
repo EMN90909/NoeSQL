@@ -11,7 +11,7 @@ print("=========================================================================
 print("  TEST: Cross-Process State Refresh & Persistent Monotonic Transaction IDs")
 print("================================================================================")
 
-DB_PATH = os.path.join(NOESQL_DIR, "tmp_test_refresh.noedb")
+DB_PATH = os.path.join(NOESQL_DIR, "tmp_test_refresh.noeql")
 
 def cleanup():
     if os.path.exists(DB_PATH):
@@ -28,7 +28,7 @@ import "../../Noqeri/Lib/std/thread.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_test_refresh.noedb"
+    let dbPath: string = "tmp_test_refresh.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("A_OPEN_FAILED") return }
@@ -95,7 +95,7 @@ import "../../Noqeri/Lib/std/thread.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_test_refresh.noedb"
+    let dbPath: string = "tmp_test_refresh.noeql"
 
     // Wait until A has initialized schema and committed Tx 1
     while !fs_exists("tmp_flag_a.txt") {
@@ -209,7 +209,7 @@ print(f"Verified physical WAL disk size ({wal_disk_size} bytes) matches B_FINAL_
 proc_c_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let dbPath: string = "tmp_test_refresh.noedb"
+    let dbPath: string = "tmp_test_refresh.noeql"
     let engine: NoeWalEngine
     let openRes: isize = noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize { print("C_OPEN_FAILED") return }
