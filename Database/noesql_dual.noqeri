@@ -33,6 +33,7 @@ record NoeDualField {
 record NoeDualPlan {
     operation: int
     table: string
+    routine: NoeStoredProcedure
     cteName: string
     cteTable: string
     cteCount: usize
@@ -431,7 +432,55 @@ function noeDualReadLimit(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     noeDualNext(c)
     return true
 }
+function noeDualRoutine(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    p.table = noeDualName(c)
+    if p.table == "" || !noeDualTake(c, "(") { return false }
+    p.routine.name = p.table
+    p.routine.dialect = c.dialect
+    p.routine.argCount = 0 as usize
+    p.routine.stepCount = 0 as usize
+    if !noeDualTake(c, ")") {
+        while true {
+            if p.routine.argCount >= 16 as usize { return false }
+            let kind: int = 0
+            if noeDualTake(c, "int") || noeDualTake(c, "integer") || noeDualTake(c, "bigint") { kind = noeTypeInt() }
+            else if noeDualTake(c, "text") { kind = noeTypeText() }
+            else if noeDualTake(c, "bool") || noeDualTake(c, "boolean") { kind = noeTypeBool() }
+            else { return false }
+            p.routine.argKinds[p.routine.argCount] = kind
+            p.routine.argCount = p.routine.argCount + 1 as usize
+            if !noeDualTake(c, ",") { break }
+        }
+        if !noeDualTake(c, ")") { return false }
+    }
+    if !noeDualTake(c, "as") { return false }
+    while true {
+        if p.routine.stepCount >= 4 as usize || c.kind != 3 || c.value == "" { return false }
+        p.routine.steps[p.routine.stepCount] = c.value
+        p.routine.stepCount = p.routine.stepCount + 1 as usize
+        noeDualNext(c)
+        if !noeDualTake(c, ",") { break }
+    }
+    noeDualTake(c, ";")
+    return c.kind == 0
+}
+function noeDualReadCall(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    p.table = noeDualName(c)
+    if p.table == "" || !noeDualTake(c, "(") { return false }
+    if !noeDualTake(c, ")") {
+        while true {
+            if p.count >= 16 as usize || !noeDualReadLiteral(c, &p.values[p.count]) { return false }
+            p.count = p.count + 1 as usize
+            if !noeDualTake(c, ",") { break }
+        }
+        if !noeDualTake(c, ")") { return false }
+    }
+    noeDualTake(c, ";")
+    return c.kind == 0
+}
 function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    if noeDualTake(c, "call") { p.operation = 15; return noeDualReadCall(c, p) }
+    if c.dialect == 2 && noeDualTake(c, "procedure") { p.operation = 13; return noeDualRoutine(c, p) }
     // Transaction control is handled by a session, not the row executor.
     if noeDualTake(c, "begin") {
         p.operation = 8
@@ -451,6 +500,7 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     }
     if c.dialect == 1 {
         if noeDualTake(c, "create") {
+            if noeDualTake(c, "procedure") { p.operation = 13; return noeDualRoutine(c, p) }
             if noeDualTake(c, "view") {
                 p.operation = 11
                 if !noeDualReadCte(c, p, true) { return false }
@@ -465,6 +515,7 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
             p.operation = 6
         } else if noeDualTake(c, "drop") {
             if noeDualTake(c, "view") { p.operation = 12 }
+            else if noeDualTake(c, "procedure") { p.operation = 14 }
             else {
                 if !noeDualTake(c, "table") { return false }
                 p.operation = 7
@@ -494,7 +545,7 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
             if noeDualTake(c, "add") { p.operation = 2 }
             else if noeDualTake(c, "get") { p.operation = 3 }
             else if noeDualTake(c, "alter") { p.operation = 6 }
-            else if noeDualTake(c, "drop") { p.operation = 7; if noeDualTake(c, "view") { p.operation = 12 } }
+            else if noeDualTake(c, "drop") { p.operation = 7; if noeDualTake(c, "view") { p.operation = 12 } else if noeDualTake(c, "procedure") { p.operation = 14 } }
             else if noeDualTake(c, "where") {
                 if !noeDualReadWhere(c, p) { return false }
                 if noeDualTake(c, "set") { p.operation = 4 }
@@ -655,7 +706,7 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
         if c.dialect == 1 { noeDualTake(c, "column") }
         if !noeDualReadField(c, &p.fields[0]) { return false }
         if !noeDualAddName(p, p.fields[0].name) { return false }
-    } else if p.operation != 7 && p.operation != 12 { return false }
+    } else if p.operation != 7 && p.operation != 12 && p.operation != 14 { return false }
     noeDualTake(c, ";")
     return c.kind == 0
 }
@@ -786,7 +837,7 @@ export function noeDualCompileBound(source: string, dialect: int, args: []NoeDua
     if len(args) > 16 as usize { return -306 as isize }
     let status: isize = noeDualCompile(source, dialect, plan)
     if status < 0 as isize { return status }
-    if plan.operation == 2 || plan.operation == 4 {
+    if plan.operation == 2 || plan.operation == 4 || plan.operation == 15 {
         let i: usize = 0 as usize
         while i < plan.count {
             if !noeDualBindOne(&plan.values[i], args) { plan.operation = 0; return -306 as isize }
@@ -1326,6 +1377,22 @@ function noeDualWindow(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPlan,
     }
     return 0 as isize
 }
+// Check only mutation templates; no nested routine calls, transaction control,
+// schema mutations, or queries may be hidden in a stored body.
+export function noeDualRoutineStepValid(source: string, dialect: int, argc: usize): bool {
+    let step: NoeDualPlan
+    if noeDualCompile(source, dialect, &step) != 0 as isize { return false }
+    if step.operation != 2 && step.operation != 4 && step.operation != 5 { return false }
+    let i: usize = 0 as usize
+    if step.operation == 2 || step.operation == 4 {
+        while i < step.count {
+            if step.values[i].parameter > argc { return false }
+            i = i + 1 as usize
+        }
+    }
+    if step.hasWhere && step.predicate < 7 && step.whereValue.parameter > argc { return false }
+    return true
+}
 export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResult): isize {
     if db == null || p == null || out == null { return -300 as isize }
     out.affected = 0 as usize
@@ -1336,10 +1403,33 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
     while initCol < 16 as usize { out.columnSources[initCol] = 0; initCol = initCol + 1 as usize }
     out.rowCount = 0 as usize
     out.columnCount = 0 as usize
-    if p.operation < 1 || (p.operation > 7 && p.operation != 11 && p.operation != 12) || p.count > 16 as usize || p.aggregateCount > 8 as usize || p.groupCount > 8 as usize || p.limit > 512 as usize { return -301 as isize }
+    if p.operation < 1 || (p.operation > 7 && p.operation != 11 && p.operation != 12 && p.operation != 13 && p.operation != 14) || p.count > 16 as usize || p.aggregateCount > 8 as usize || p.groupCount > 8 as usize || p.limit > 512 as usize { return -301 as isize }
     if p.operation == 1 {
         if p.count == 0 as usize { return -301 as isize }
         return noeDualCreate(db, p)
+    }
+    if p.operation == 13 {
+        if db.procedureCount >= 16 as usize || p.routine.name != p.table || p.routine.argCount > 16 as usize || p.routine.stepCount == 0 as usize || p.routine.stepCount > 4 as usize { return -301 as isize }
+        if noeFindProcedure(db, p.table) >= 0 as isize { return -302 as isize }
+        let i: usize = 0 as usize
+        while i < p.routine.stepCount {
+            if !noeDualRoutineStepValid(p.routine.steps[i], p.routine.dialect, p.routine.argCount) { return -301 as isize }
+            i = i + 1 as usize
+        }
+        db.procedures[db.procedureCount] = p.routine
+        db.procedureCount = db.procedureCount + 1 as usize
+        return 0 as isize
+    }
+    if p.operation == 14 {
+        let found: isize = noeFindProcedure(db, p.table)
+        if found < 0 as isize { return -302 as isize }
+        let i: usize = found as usize
+        while i + 1 as usize < db.procedureCount {
+            db.procedures[i] = db.procedures[i + 1 as usize]
+            i = i + 1 as usize
+        }
+        db.procedureCount = db.procedureCount - 1 as usize
+        return 0 as isize
     }
     if p.operation == 11 {
         if db.viewCount >= 16 as usize || p.cteName != p.table || p.cteCount == 0 as usize || p.cteCount > 16 as usize { return -300 as isize }
@@ -1860,9 +1950,60 @@ export function noeDualRender(p: *NoeDualPlan, dialect: int): string {
     if p.operation == 8 { return "begin" }
     if p.operation == 9 { return "commit" }
     if p.operation == 10 { return "rollback" }
-    if p.operation < 1 || (p.operation > 7 && p.operation != 11 && p.operation != 12) { return "" }
+    if p.operation < 1 || (p.operation > 7 && p.operation != 11 && p.operation != 12 && p.operation != 13 && p.operation != 14 && p.operation != 15) { return "" }
     let tableName: string = noeDualRenderName(p.table, dialect)
     if tableName == "" { return "" }
+    if p.operation == 14 {
+        if dialect == 1 { return "drop procedure " + tableName }
+        return tableName + " drop procedure"
+    }
+    if p.operation == 15 {
+        let call: string = "call " + tableName + "("
+        let i: usize = 0 as usize
+        while i < p.count {
+            let val: string = noeDualRenderLiteral(&p.values[i], dialect)
+            if val == "" { return "" }
+            if i > 0 as usize { call = call + ", " }
+            call = call + val
+            i = i + 1 as usize
+        }
+        call = call + ")"
+        if textLength(call) > 1024 as usize { return "" }
+        return call
+    }
+    if p.operation == 13 {
+        let result: string = "create procedure " + tableName + "("
+        if dialect == 2 { result = "procedure " + tableName + "(" }
+        let i: usize = 0 as usize
+        while i < p.routine.argCount {
+            if i > 0 as usize { result = result + ", " }
+            if p.routine.argKinds[i] == noeTypeInt() { result = result + "int" }
+            else if p.routine.argKinds[i] == noeTypeText() { result = result + "text" }
+            else if p.routine.argKinds[i] == noeTypeBool() { result = result + "bool" }
+            else { return "" }
+            i = i + 1 as usize
+        }
+        result = result + ") as "
+        i = 0 as usize
+        while i < p.routine.stepCount {
+            if !noeDualRoutineStepValid(p.routine.steps[i], p.routine.dialect, p.routine.argCount) { return "" }
+            let body: NoeDualPlan
+            if noeDualCompile(p.routine.steps[i], p.routine.dialect, &body) != 0 as isize { return "" }
+            let lit: NoeDualLiteral
+            lit.parameter = 0 as usize
+            lit.kind = noeTypeText()
+            lit.cell.isNull = false
+            lit.cell.textVal = noeDualRender(&body, dialect)
+            if lit.cell.textVal == "" { return "" }
+            let encoded: string = noeDualRenderLiteral(&lit, dialect)
+            if encoded == "" { return "" }
+            if i > 0 as usize { result = result + ", " }
+            result = result + encoded
+            i = i + 1 as usize
+        }
+        if textLength(result) > 1024 as usize { return "" }
+        return result
+    }
     if p.operation == 12 {
         if dialect == 1 { return "drop view " + tableName }
         return tableName + " drop view"
