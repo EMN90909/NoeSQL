@@ -1,0 +1,116 @@
+module noqeri.database.noesql.series_codec
+
+// NTS1 payload: magic, unsigned varint count, then strictly increasing
+// nonnegative timestamp deltas and signed ZigZag values. Value deltas are
+// optional (flag byte 1); flag 0 stores the absolute value. The caller
+// owns framing, checksums and atomic persistence. No allocation or IO.
+function noeTsZigzag(x: i64): u64 {
+    if x>=0 as i64 { return (x as u64)*2 as u64 }
+    return ((-(x+1 as i64)) as u64)*2 as u64+1 as u64
+}
+function noeTsUnzigzag(x: u64): i64 {
+    let half: i64=(x/2 as u64) as i64
+    if x%2 as u64==0 as u64 { return half }
+    return -half-1 as i64
+}
+function noeTsVarSize(x: u64): usize {
+    let n: usize=1 as usize
+    while x>=128 as u64 { x=x/128 as u64;n=n+1 as usize }
+    return n
+}
+function noeTsWriteVar(dst: []u8, pos: *usize, value: u64): bool {
+    let x: u64=value
+    while true {
+        if pos[0]>=len(dst) { return false }
+        let b: u8=(x%128 as u64) as u8
+        x=x/128 as u64
+        if x!=0 as u64 { b=b+128 as u8 }
+        dst[pos[0]]=b;pos[0]=pos[0]+1 as usize
+        if x==0 as u64 { return true }
+    }
+    return false
+}
+function noeTsReadVar(src: []u8, pos: *usize, result: *u64): bool {
+    let value: u64=0 as u64
+    let factor: u64=1 as u64
+    let i: usize=0 as usize
+    while i<10 as usize {
+        if pos[0]>=len(src) { return false }
+        let b: u8=src[pos[0]];pos[0]=pos[0]+1 as usize
+        let low: u64=(b%128 as u8) as u64
+        if i==9 as usize && low>1 as u64 { return false }
+        value=value+low*factor
+        if b<128 as u8 {
+            if i>0 as usize && low==0 as u64 { return false }
+            result[0]=value;return true
+        }
+        if i==9 as usize { return false }
+        factor=factor*128 as u64;i=i+1 as usize
+    }
+    return false
+}
+function noeTsSub(a: i64,b: i64,out: *i64): bool {
+    let lo: i64=-9223372036854775807 as i64-1 as i64
+    let hi: i64=9223372036854775807 as i64
+    if (b>0 as i64 && a<lo+b) || (b<0 as i64 && a>hi+b) { return false }
+    out[0]=a-b;return true
+}
+function noeTsAdd(a: i64,b: i64,out: *i64): bool {
+    let lo: i64=-9223372036854775807 as i64-1 as i64
+    let hi: i64=9223372036854775807 as i64
+    if (b>0 as i64 && a>hi-b) || (b<0 as i64 && a<lo-b) { return false }
+    out[0]=a+b;return true
+}
+// Returns encoded byte count, or -1 on invalid input / short buffer.
+// On failure, caller must discard the partial output.
+export function noeTsEncode(stamps: []i64, values: []i64, dst: []u8): isize {
+    let n: usize=len(stamps)
+    if n!=len(values) || n>512 as usize || len(dst)<5 as usize { return -1 as isize }
+    dst[0]=78 as u8;dst[1]=84 as u8;dst[2]=83 as u8;dst[3]=49 as u8
+    let pos: usize=4 as usize
+    if !noeTsWriteVar(dst,&pos,n as u64) { return -1 as isize }
+    let last: i64=0 as i64
+    let previous: i64=0 as i64
+    let i: usize=0 as usize
+    while i<n {
+        let stamp: i64=stamps[i]
+        if stamp<0 as i64 || (i>0 as usize && stamp<=last) { return -1 as isize }
+        if !noeTsWriteVar(dst,&pos,(stamp-last) as u64) || pos>=len(dst) { return -1 as isize }
+        let delta: i64=0 as i64
+        let encoded: u64=noeTsZigzag(values[i])
+        let flag: u8=0 as u8
+        if i>0 as usize && noeTsSub(values[i],previous,&delta) {
+            let d: u64=noeTsZigzag(delta)
+            if noeTsVarSize(d)<noeTsVarSize(encoded) { flag=1 as u8;encoded=d }
+        }
+        dst[pos]=flag;pos=pos+1 as usize
+        if !noeTsWriteVar(dst,&pos,encoded) { return -1 as isize }
+        last=stamp;previous=values[i];i=i+1 as usize
+    }
+    return pos as isize
+}
+// Reject noncanonical varints, overflow, trailing bytes and invalid flags.
+export function noeTsDecode(src: []u8, stamps: []i64, values: []i64): isize {
+    if len(src)<5 as usize || src[0]!=78 as u8 || src[1]!=84 as u8 || src[2]!=83 as u8 || src[3]!=49 as u8 { return -1 as isize }
+    let pos: usize=4 as usize
+    let count: u64=0 as u64
+    if !noeTsReadVar(src,&pos,&count) || count>512 as u64 || count>len(stamps) as u64 || count>len(values) as u64 { return -1 as isize }
+    let last: i64=0 as i64
+    let previous: i64=0 as i64
+    let i: usize=0 as usize
+    while i<count as usize {
+        let delta: u64=0 as u64
+        if !noeTsReadVar(src,&pos,&delta) || delta>9223372036854775807 as u64 || (i>0 as usize && delta==0 as u64) || pos>=len(src) { return -1 as isize }
+        let stamp: i64=0 as i64
+        if !noeTsAdd(last,delta as i64,&stamp) { return -1 as isize }
+        let flag: u8=src[pos];pos=pos+1 as usize
+        let raw: u64=0 as u64
+        if flag>1 as u8 || (i==0 as usize && flag!=0 as u8) || !noeTsReadVar(src,&pos,&raw) { return -1 as isize }
+        let value: i64=noeTsUnzigzag(raw)
+        if flag==1 as u8 && !noeTsAdd(previous,value,&value) { return -1 as isize }
+        stamps[i]=stamp;values[i]=value
+        last=stamp;previous=value;i=i+1 as usize
+    }
+    if pos!=len(src) { return -1 as isize }
+    return count as isize
+}
