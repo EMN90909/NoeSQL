@@ -644,6 +644,10 @@ export function noeCliQuery(dbPath: string, stmt: string): isize {
 // Explicit dialects avoid guessing whether a name is a SQL keyword.
 // Legacy 'query' remains unchanged.
 export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
+    if dialect == 2 {
+        let model: string = noeModelCompile(stmt)
+        if model != "" { return noeCliModel(dbPath, model) }
+    }
     let plan: NoeDualPlan
     let parsed: isize = noeDualCompile(stmt, dialect, &plan)
     if parsed < 0 as isize {
