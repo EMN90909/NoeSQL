@@ -2,6 +2,7 @@ module noqeri.database.noesql.models
 import "noesql_wal_engine.noqeri"
 import "noesql_json.noqeri"
 import "noesql_document_rules.noqeri"
+extern function clockMillis(): i64
 
 // Bounded model collections use the same typed row store, WAL and transactions.
 // Collection names are validated before composing SQL identifiers. Values are
@@ -152,6 +153,15 @@ export function noeModelGet(engine: *NoeWalEngine, model: string, collection: st
     let t: *NoeTableData = &engine.db.tables[r.tableIndex]
     let row: isize = noeModelFind(t, key)
     if row < 0 as isize { return -323 as isize }
+    if model == "kv" {
+        let expires: i64 = t.cells[row as usize*16 as usize+3 as usize].intVal
+        if expires < 0 as i64 { return -324 as isize }
+        if expires > 0 as i64 {
+            let now: i64 = clockMillis()
+            if now <= 0 as i64 { return -332 as isize }
+            if expires <= now { return -323 as isize }
+        }
+    }
     out[0] = t.cells[row as usize * 16 as usize + 2 as usize].textVal
     if !noeModelJson(out[0], model == "doc") { return -324 as isize }
     return 0 as isize
@@ -245,4 +255,53 @@ export function noeDocumentPatch(engine: *NoeWalEngine, collection: string, key:
     if schema >= 0 as isize && !noeDocumentConforms(t.cells[schema as usize*16 as usize+2 as usize].textVal,value) { return noeModelFinish(engine,&session,-331 as isize) }
     s = noeModelPut(engine,&session,name,key,value,0 as i64,0 as i64,true)
     return noeModelFinish(engine,&session,s)
+}
+
+export function noeKvExpirePut(engine: *NoeWalEngine, collection: string, key: string, json: string, ttl: i64): isize {
+    let name: string = noeModelName("kv",collection)
+    let now: i64 = clockMillis()
+    if name == "" || !noeModelJson(json,false) || ttl <= 0 as i64 || now <= 0 as i64 || now > 9223372036854775807 as i64-ttl { return -332 as isize }
+    let session: NoeModelSession
+    let s: isize = noeModelBegin(engine,&session)
+    if s != 0 as isize { return s }
+    s = noeModelPut(engine,&session,name,key,json,now+ttl,0 as i64,true)
+    return noeModelFinish(engine,&session,s)
+}
+// CAS compares canonical JSON bytes, not object-key-order-insensitive values.
+// A missing or expired key fails; successful replacements preserve TTL.
+export function noeKvAtomic(engine: *NoeWalEngine, collection: string, key: string, expected: string, replacement: string, delta: i64, counter: bool, out: *string): isize {
+    let name: string = noeModelName("kv",collection)
+    if name == "" || (!counter && (!noeModelJson(expected,false) || !noeModelJson(replacement,false))) { return -321 as isize }
+    let session: NoeModelSession
+    let s: isize = noeModelBegin(engine,&session)
+    if s != 0 as isize { return s }
+    let ti: isize = noeModelEnsure(engine,&session,name)
+    if ti < 0 as isize { return noeModelFinish(engine,&session,ti) }
+    let t: *NoeTableData = &engine.db.tables[ti as usize]
+    let row: isize = noeModelFind(t,key)
+    let old: string = ""
+    let expiry: i64 = 0 as i64
+    if row >= 0 as isize {
+        old = t.cells[row as usize*16 as usize+2 as usize].textVal
+        expiry = t.cells[row as usize*16 as usize+3 as usize].intVal
+        if expiry < 0 as i64 { return noeModelFinish(engine,&session,-324 as isize) }
+        if expiry > 0 as i64 {
+            let now: i64 = clockMillis()
+            if now <= 0 as i64 { return noeModelFinish(engine,&session,-332 as isize) }
+            if expiry <= now { old = ""; expiry = 0 as i64 }
+        }
+    }
+    let next: string = replacement
+    if counter {
+        let n: i64 = 0 as i64
+        if old != "" && !noeDualParseInteger(old,&n) { return noeModelFinish(engine,&session,-321 as isize) }
+        if (delta > 0 as i64 && n > 9223372036854775807 as i64-delta) || (delta < 0 as i64 && n < (-9223372036854775807 as i64-1 as i64)-delta) { return noeModelFinish(engine,&session,-328 as isize) }
+        n = n+delta
+        if n == (-9223372036854775807 as i64-1 as i64) { next = "-9223372036854775808" }
+        else { next = noeIntToString(n) }
+    } else if old != expected { return noeModelFinish(engine,&session,-333 as isize) }
+    s = noeModelPut(engine,&session,name,key,next,expiry,0 as i64,true)
+    s = noeModelFinish(engine,&session,s)
+    if s == 0 as isize { out[0] = next }
+    return s
 }
