@@ -337,6 +337,7 @@ export function noeSeriesPrune(engine: *NoeWalEngine,collection: string,cutoff: 
     let session: NoeModelSession
     let s: isize=noeModelBegin(engine,&session)
     if s!=0 as isize { return s }
+    if noeFindTable(&engine.db,name)<0 as isize { return noeModelFinish(engine,&session,-323 as isize) }
     let ti: isize=noeModelEnsure(engine,&session,name)
     if ti<0 as isize { return noeModelFinish(engine,&session,ti) }
     let args: [NoeDualLiteral;1]
