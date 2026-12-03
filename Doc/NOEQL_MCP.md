@@ -26,7 +26,7 @@ NoeSQL/
   scripts/test-mcp-local.sh
 ```
 
-Relational is the existing data model. Document, graph, vector, key-value and time-series are future native model implementations, not enabled by MCP. NoeSQL still has bounded relational query, storage, PostgreSQL and ORM feature gaps.
+Relational is the shared storage model. Bounded document, graph, integer-vector, key-value and time-series APIs now use the same store; they are not specialized storage engines. MCP still exposes read-only SQL/NoeQL and schema discovery, not dedicated model tools. See [model APIs and LSP](NOESQL_MODELS_LSP.md). Native qualification remains pending.
 
 ## MCP protocol profile
 
