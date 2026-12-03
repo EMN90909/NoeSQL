@@ -16,7 +16,7 @@ export function noeGraphVertex(engine: *NoeWalEngine, graph: string, id: i64, pr
     let status: isize = noeModelBegin(engine, &s)
     if status != 0 as isize { return status }
     status = noeModelPut(engine, &s, name, key, props, id, 0 as i64, true)
-    if status==0 as isize { status=noeModelInvalidateIndex(engine,&s,"nm_gidx_"+graph) }
+    if status==0 as isize { status=noeGraphMaintain(engine,&s,graph,key,false) }
     return noeModelFinish(engine, &s, status)
 }
 export function noeGraphEdge(engine: *NoeWalEngine, graph: string, id: i64, fromId: i64, toId: i64, props: string): isize {
@@ -31,7 +31,7 @@ export function noeGraphEdge(engine: *NoeWalEngine, graph: string, id: i64, from
     let t: *NoeTableData = &engine.db.tables[ti as usize]
     if noeModelFind(t, noeGraphKey("v", fromId)) < 0 as isize || noeModelFind(t, noeGraphKey("v", toId)) < 0 as isize { return noeModelFinish(engine, &s, -326 as isize) }
     status = noeModelPut(engine, &s, name, key, props, fromId, toId, true)
-    if status==0 as isize { status=noeModelInvalidateIndex(engine,&s,"nm_gidx_"+graph) }
+    if status==0 as isize { status=noeGraphMaintain(engine,&s,graph,key,false) }
     return noeModelFinish(engine, &s, status)
 }
 export function noeGraphRemove(engine: *NoeWalEngine, graph: string, id: i64, vertex: bool): isize {
@@ -54,8 +54,9 @@ export function noeGraphRemove(engine: *NoeWalEngine, graph: string, id: i64, ve
             i = i + 1 as usize
         }
     }
+    status=noeGraphMaintain(engine,&s,graph,key,true)
+    if status!=0 as isize { return noeModelFinish(engine,&s,status) }
     status = noeModelDelete(engine, &s, name, key)
-    if status==0 as isize { status=noeModelInvalidateIndex(engine,&s,"nm_gidx_"+graph) }
     return noeModelFinish(engine, &s, status)
 }
 // BFS over a single stable snapshot. Cycles are visited once; depth and
@@ -313,8 +314,8 @@ function noeModelI64(n: i64): string {
     return noeIntToString(n)
 }
 
-// Persist an adjacency projection sorted by source vertex. Index rows store
-// source, destination and source-row ordinal. A marker records source count.
+// Stable edge keys support incremental adjacency maintenance. The initial
+// build orders by source, but subsequent writes may append in any order.
 export function noeGraphIndex(engine: *NoeWalEngine,collection: string): isize {
     let name: string=noeModelName("graph",collection)
     if name=="" { return -321 as isize }
@@ -352,14 +353,14 @@ export function noeGraphIndex(engine: *NoeWalEngine,collection: string): isize {
     while row<n {
         let b: usize=order[row]*16 as usize
         let source: *NoeTableData=&engine.db.tables[ti as usize]
-        s=noeModelPut(engine,&session,ix,noeIntToString(row as i64),noeIntToString(order[row] as i64),source.cells[b+3 as usize].intVal,source.cells[b+4 as usize].intVal,false)
+        s=noeModelPut(engine,&session,ix,source.cells[b+1 as usize].textVal,"{}",source.cells[b+3 as usize].intVal,source.cells[b+4 as usize].intVal,false)
         if s!=0 as isize { return noeModelFinish(engine,&session,s) }
         row=row+1 as usize
     }
-    s=noeModelPut(engine,&session,ix,"@ready",noeIntToString(count as i64),0 as i64,n as i64,true)
+    s=noeModelPut(engine,&session,ix,"@ready",noeIntToString(count as i64),2 as i64,n as i64,true)
     return noeModelFinish(engine,&session,s)
 }
-// Read the sorted edge projection from the same refreshed source snapshot.
+// Read the maintained edge projection from the same refreshed source snapshot.
 // Fall back to a scan if absent or invalidated; fail on inconsistent metadata.
 export function noeGraphOutgoing(engine: *NoeWalEngine,t: *NoeTableData,collection: string,vertex: i64,rows: *usize,count: *usize): isize {
     count[0]=0 as usize
@@ -367,24 +368,24 @@ export function noeGraphOutgoing(engine: *NoeWalEngine,t: *NoeTableData,collecti
     if ii>=0 as isize {
         let ix: *NoeTableData=&engine.db.tables[ii as usize]
         let marker: isize=noeModelFind(ix,"@ready")
-        if marker>=0 as isize {
+        if marker>=0 as isize && ix.cells[marker as usize*16 as usize+3 as usize].intVal==2 as i64 {
             let at: usize=marker as usize*16 as usize
             let total: i64=0 as i64
             let edges: i64=ix.cells[at+4 as usize].intVal
-            if !noeDualParseInteger(ix.cells[at+2 as usize].textVal,&total) || total!=t.rowCount as i64 || edges<0 as i64 || edges>511 as i64 || marker!=edges as isize || ix.rowCount!=edges as usize+1 as usize { return -324 as isize }
-            let lo: usize=0 as usize
-            let hi: usize=edges as usize
-            while lo<hi {
-                let mid: usize=lo+(hi-lo)/2 as usize
-                if ix.cells[mid*16 as usize+3 as usize].intVal<vertex { lo=mid+1 as usize } else { hi=mid }
-            }
-            while lo<edges as usize && ix.cells[lo*16 as usize+3 as usize].intVal==vertex {
-                let b: usize=lo*16 as usize
-                let row: i64=0 as i64
-                if !noeDualParseInteger(ix.cells[b+2 as usize].textVal,&row) || row<0 as i64 || row>=total { return -324 as isize }
-                let src: usize=row as usize*16 as usize
-                if t.cells[src+3 as usize].intVal!=vertex || t.cells[src+4 as usize].intVal!=ix.cells[b+4 as usize].intVal || t.cells[src+4 as usize].intVal<=0 as i64 { return -324 as isize }
-                rows[count[0]]=row as usize;count[0]=count[0]+1 as usize;lo=lo+1 as usize
+            if !noeDualParseInteger(ix.cells[at+2 as usize].textVal,&total) || total!=t.rowCount as i64 || edges<0 as i64 || edges>511 as i64 || ix.rowCount!=edges as usize+1 as usize { return -324 as isize }
+            let i: usize=0 as usize
+            while i<ix.rowCount {
+                let b: usize=i*16 as usize
+                if i!=marker as usize && ix.cells[b+3 as usize].intVal==vertex {
+                    let row: isize=noeModelFind(t,ix.cells[b+1 as usize].textVal)
+                    if row<0 as isize { return -324 as isize }
+                    let src: usize=row as usize*16 as usize
+                    if t.cells[src+3 as usize].intVal!=vertex || t.cells[src+4 as usize].intVal!=ix.cells[b+4 as usize].intVal || t.cells[src+4 as usize].intVal<=0 as i64 { return -324 as isize }
+                    let pos: usize=count[0]
+                    while pos>0 as usize && rows[pos-1 as usize]>row as usize { rows[pos]=rows[pos-1 as usize];pos=pos-1 as usize }
+                    rows[pos]=row as usize;count[0]=count[0]+1 as usize
+                }
+                i=i+1 as usize
             }
             return 0 as isize
         }
@@ -419,4 +420,46 @@ export function noeSeriesSweep(engine: *NoeWalEngine,collection: string,out: *st
     s=noeModelFinish(engine,&session,s)
     if s==0 as isize { out[0]="{\"deleted\":"+noeIntToString(deleted as i64)+"}" }
     return s
+}
+
+function noeGraphMaintain(engine: *NoeWalEngine,session: *NoeModelSession,collection: string,key: string,removing: bool): isize {
+    let ix: string="nm_gidx_"+collection
+    let ii: isize=noeFindTable(&engine.db,ix)
+    if ii<0 as isize { return 0 as isize }
+    let index: *NoeTableData=&engine.db.tables[ii as usize]
+    let marker: isize=noeModelFind(index,"@ready")
+    if marker<0 as isize { return 0 as isize }
+    let at: usize=marker as usize*16 as usize
+    if index.cells[at+3 as usize].intVal!=2 as i64 { return noeModelInvalidateIndex(engine,session,ix) }
+    let edges: i64=index.cells[at+4 as usize].intVal
+    if edges<0 as i64 || index.rowCount as i64!=edges+1 as i64 { return -324 as isize }
+    let ti: isize=noeFindTable(&engine.db,noeModelName("graph",collection))
+    if ti<0 as isize { return -324 as isize }
+    let t: *NoeTableData=&engine.db.tables[ti as usize]
+    let row: isize=noeModelFind(t,key)
+    if row<0 as isize { if removing { return 0 as isize };return -324 as isize }
+    let b: usize=row as usize*16 as usize
+    let total: i64=t.rowCount as i64
+    let x: i64=t.cells[b+3 as usize].intVal
+    let y: i64=t.cells[b+4 as usize].intVal
+    let old: isize=noeModelFind(index,key)
+    let s: isize=0 as isize
+    if removing {
+        if y>0 as i64 {
+            if old<0 as isize { return -324 as isize }
+            s=noeModelDelete(engine,session,ix,key)
+            if s!=0 as isize { return s }
+            edges=edges-1 as i64
+        }
+        return noeModelPut(engine,session,ix,"@ready",noeIntToString(total-1 as i64),2 as i64,edges,true)
+    }
+    if y>0 as i64 {
+        if old<0 as isize {
+            if edges>=511 as i64 { return noeModelInvalidateIndex(engine,session,ix) }
+            edges=edges+1 as i64
+        }
+        s=noeModelPut(engine,session,ix,key,"{}",x,y,true)
+        if s!=0 as isize { return s }
+    }
+    return noeModelPut(engine,session,ix,"@ready",noeIntToString(total),2 as i64,edges,true)
 }

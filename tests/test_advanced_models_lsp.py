@@ -60,8 +60,10 @@ class AdvancedModels(unittest.TestCase):
         self.assertEqual([x["key"] for x in r],["a"])
         self.model("doc","people","patch",key="a",value={"name":"Bob"})
         self.assertEqual(self.model("doc","people","find",path=["name"],value="Alice"),[])
-        self.model("doc","people","index",path=["name"])
         self.assertEqual(len(self.model("doc","people","find",path=["name"],value="Bob")),2)
+        self.model("doc","people","delete",key="b")
+        self.model("doc","people","put",key="c",value={"name":"Bob"})
+        self.assertEqual([x["key"] for x in self.model("doc","people","find",path=["name"],value="Bob")],["a","c"])
 
     def test_weighted_graph(self):
         for i in (1,2,3):
