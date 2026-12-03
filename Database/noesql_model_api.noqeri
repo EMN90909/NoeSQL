@@ -1,12 +1,12 @@
 module noqeri.database.noesql.model_api
-import "noesql_analytics_models.noqeri"
+import "noesql_model_advanced.noqeri"
 
 function noeModelArgInt(j: *NoeMcpJson, root: usize, key: string, out: *i64): bool {
     let n: usize = noeMcpMember(j, root, key)
     return n != 0 as usize && j.nodes[n].kind == 8 && noeDualParseInteger(j.nodes[n].value, out)
 }
 export function noeModelIsMutation(op: string): bool {
-    return op == "put" || op == "delete" || op == "vertex" || op == "edge" || op == "delete_vertex" || op == "delete_edge" || op == "append"
+    return op == "put" || op == "delete" || op == "vertex" || op == "edge" || op == "delete_vertex" || op == "delete_edge" || op == "append" || op == "patch" || op == "schema" || op == "put_ttl" || op == "cas" || op == "increment" || op == "prune"
 }
 export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *string): isize {
     let j: NoeMcpJson
@@ -25,6 +25,23 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
         if model == "doc" { return noeDocumentPut(engine, collection, key, value) }
         if model == "kv" { return noeKvPut(engine, collection, key, value) }
         if model == "vec" { return noeVectorPut(engine, collection, key, value) }
+        if model == "vecf" { return noeFloatVectorPut(engine, collection, key, value) }
+    }
+    if model == "doc" && op == "patch" { return noeDocumentPatch(engine,collection,key,value) }
+    if model == "doc" && op == "schema" { return noeDocumentSetSchema(engine,collection,value) }
+    if model == "kv" && op == "put_ttl" {
+        let ttl: i64 = 0 as i64
+        if !noeModelArgInt(&j,root,"ttlMs",&ttl) { return -321 as isize }
+        return noeKvExpirePut(engine,collection,key,value,ttl)
+    }
+    if model == "kv" && op == "cas" {
+        let expected: string = noeJsonRender(&j,noeMcpMember(&j,root,"expected"))
+        return noeKvAtomic(engine,collection,key,expected,value,0 as i64,false,out)
+    }
+    if model == "kv" && op == "increment" {
+        let delta: i64 = 0 as i64
+        if !noeModelArgInt(&j,root,"delta",&delta) { return -321 as isize }
+        return noeKvAtomic(engine,collection,key,"","",delta,true,out)
     }
     if model == "doc" && op == "find" {
         let path: [string; 8]
@@ -51,6 +68,16 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
             return noeGraphEdge(engine, collection, id, a, b, value)
         }
         if op == "delete_vertex" || op == "delete_edge" { return noeGraphRemove(engine, collection, id, op == "delete_vertex") }
+        if op == "shortest" {
+            if !noeModelArgInt(&j,root,"target",&a) { return -321 as isize }
+            return noeGraphShortest(engine,collection,id,a,out)
+        }
+        if op == "pattern" {
+            if noeMcpMember(&j,root,"target") != 0 as usize && !noeModelArgInt(&j,root,"target",&a) { return -321 as isize }
+            let field: string = noeJsonString(&j,root,"field")
+            if field != "" && value == "" { return -321 as isize }
+            return noeGraphPattern(engine,collection,id,a,field,value,out)
+        }
         if op == "traverse" {
             if !noeModelArgInt(&j, root, "depth", &a) || a < 0 as i64 || a > 32 as i64 { return -321 as isize }
             return noeGraphTraverse(engine, collection, id, a as usize, out)
@@ -60,7 +87,24 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
         if !noeModelArgInt(&j, root, "k", &a) || a < 1 as i64 || a > 32 as i64 { return -321 as isize }
         return noeVectorSearch(engine, collection, value, a as usize, out)
     }
+    if model == "vecf" && op == "cosine" {
+        if !noeModelArgInt(&j,root,"k",&a) || a < 1 as i64 || a > 32 as i64 { return -321 as isize }
+        return noeFloatCosine(engine,collection,value,a as usize,out)
+    }
     if model == "ts" {
+        if op == "prune" {
+            let retention: i64 = 0 as i64
+            let now: i64 = clockMillis()
+            if !noeModelArgInt(&j,root,"retentionMs",&retention) || retention <= 0 as i64 || now <= 0 as i64 { return -332 as isize }
+            let cutoff: i64 = 0 as i64
+            if now > retention { cutoff = now-retention }
+            return noeSeriesPrune(engine,collection,cutoff,out)
+        }
+        if op == "downsample" {
+            let width: i64 = 0 as i64
+            if !noeModelArgInt(&j,root,"first",&a) || !noeModelArgInt(&j,root,"last",&b) || !noeModelArgInt(&j,root,"width",&width) { return -321 as isize }
+            return noeSeriesDownsample(engine,collection,a,b,width,out)
+        }
         if op == "append" {
             if !noeModelArgInt(&j, root, "timestamp", &a) || !noeModelArgInt(&j, root, "sample", &b) { return -321 as isize }
             return noeSeriesAppend(engine, collection, a, b, value)
