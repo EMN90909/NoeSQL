@@ -392,6 +392,73 @@ function noePgLower(source: string): string {
     return bytesToString(&buf[start], end - start)
 }
 // Explicit fixed compatibility probes used by common PostgreSQL drivers.
+// Recognize SQLAlchemy 2.x table-existence queries exactly after ASCII
+// whitespace normalization. No arbitrary pg_catalog SQL is interpreted.
+function noePgCatalogMode(source: string): int {
+    let normalized: string = noePgLower(source)
+    let input: [u8; 1024]
+    let output: [u8; 1024]
+    let n: usize = stringToBytes(normalized, &input[0], 1024 as usize)
+    let i: usize = 0 as usize
+    let used: usize = 0 as usize
+    let pendingSpace: bool = false
+    while i < n {
+        let ch: u8 = input[i]
+        if ch == 32 as u8 || ch == 9 as u8 || ch == 10 as u8 || ch == 13 as u8 { pendingSpace = true }
+        else {
+            if pendingSpace && used > 0 as usize { output[used] = 32 as u8; used = used + 1 as usize }
+            output[used] = ch; used = used + 1 as usize; pendingSpace = false
+        }
+        i = i + 1 as usize
+    }
+    let q: string = bytesToString(&output[0], used)
+    let prefix: string = "select pg_catalog.pg_class.relname from pg_catalog.pg_class join pg_catalog.pg_namespace on pg_catalog.pg_namespace.oid = pg_catalog.pg_class.relnamespace where pg_catalog.pg_class.relname = "
+    let casted: string = "$1::varchar and pg_catalog.pg_class.relkind = any (array[$2::varchar, $3::varchar, $4::varchar, $5::varchar, $6::varchar])"
+    let plain: string = "$1 and pg_catalog.pg_class.relkind = any (array[$2, $3, $4, $5, $6])"
+    let visible: string = " and pg_catalog.pg_table_is_visible(pg_catalog.pg_class.oid) and pg_catalog.pg_namespace.nspname != "
+    let explicit: string = " and pg_catalog.pg_namespace.nspname = "
+    if q == prefix + casted + visible + "$7::varchar" || q == prefix + plain + visible + "$7" { return 1 }
+    if q == prefix + casted + explicit + "$7::varchar" || q == prefix + plain + explicit + "$7" { return 2 }
+    return 0
+}
+function noePgCatalogQuery(socket: usize, engine: *NoeWalEngine, conn: *NoePgConnection, args: []NoeDualLiteral, mode: int, describe: bool, portal: *NoePgPortal): int {
+    if len(args) != 7 as usize {
+        if noePgError(socket, "08P01", "catalog lookup requires seven text parameters", false) { return 1 }
+        return -1
+    }
+    let i: usize = 0 as usize
+    while i < len(args) {
+        if args[i].kind != noeTypeText() || args[i].cell.isNull {
+            if noePgError(socket, "22023", "catalog lookup requires non-null text", false) { return 1 }
+            return -1
+        }
+        i = i + 1 as usize
+    }
+    if !noePgRefresh(engine, conn) { return -1 }
+    let name: string = args[0].cell.textVal
+    let schema: string = args[6].cell.textVal
+    let kind: string = ""
+    if noeFindTable(&engine.db, name) >= 0 as isize { kind = "r" }
+    else if noeFindView(&engine.db, name) >= 0 as isize { kind = "v" }
+    let matchKind: bool = false
+    i = 1 as usize
+    while i < 6 as usize {
+        if kind != "" && args[i].cell.textVal == kind { matchKind = true }
+        i = i + 1 as usize
+    }
+    let matchSchema: bool = (mode == 1 && schema != "public") || (mode == 2 && schema == "public")
+    let meta: NoePgMeta
+    meta.count = 0 as usize
+    if !noePgMetaAdd(&meta, "relname", noeTypeText()) || !noePgApplyFormats(&meta, portal) { return -1 }
+    if describe && !noePgRowDescription(socket, &meta) { return -1 }
+    if matchKind && matchSchema {
+        let b: NoePgBuffer
+        noePgReset(&b); noePgPut16(&b, 1 as u32)
+        noePgPutValue(&b, name, false)
+        if !noePgSend(socket, 68 as u8, &b) || !noePgCommand(socket, "SELECT 1") { return -1 }
+    } else if !noePgCommand(socket, "SELECT 0") { return -1 }
+    return 0
+}
 function noePgProbe(source: string, name: *string, value: *string, kind: *int): bool {
     let q: string = noePgLower(source)
     kind[0] = noeTypeText()
@@ -454,6 +521,12 @@ function noePgRunQuery(socket: usize, engine: *NoeWalEngine, conn: *NoePgConnect
     if normalized == "" && textLength(source) <= 1024 as usize {
         if noePgEmpty(socket, 73 as u8) { return 0 }
         return -1
+    }
+    let catalogMode: int = noePgCatalogMode(source)
+    if catalogMode != 0 {
+        let status: int = noePgCatalogQuery(socket, engine, conn, args, catalogMode, describe, portal)
+        if status > 0 { noePgAbort(engine, conn, active) }
+        return status
     }
     let name: string = ""
     let value: string = ""
@@ -640,7 +713,16 @@ function noePgParseMessage(engine: *NoeWalEngine, conn: *NoePgConnection, b: *No
     let probeName: string = ""
     let probeValue: string = ""
     let probeKind: int = 0
-    if noePgProbe(source, &probeName, &probeValue, &probeKind) || noePgLower(source) == "" {
+    if noePgCatalogMode(source) != 0 {
+        if n > 7 as u32 { return false }
+        st.count = 7 as usize
+        i = 0 as usize
+        while i < st.count {
+            if st.oids[i] == 0 as u32 { st.oids[i] = 25 as u32 }
+            if noePgOidKind(st.oids[i]) != noeTypeText() { return false }
+            i = i + 1 as usize
+        }
+    } else if noePgProbe(source, &probeName, &probeValue, &probeKind) || noePgLower(source) == "" {
         if n != 0 as u32 { return false }
     } else {
         let plan: NoeDualPlan
@@ -862,6 +944,7 @@ function noePgDescribeSource(db: *NoeDatabaseState, source: string, m: *NoePgMet
     let name: string = ""
     let value: string = ""
     let kind: int = 0
+    if noePgCatalogMode(source) != 0 { return noePgMetaAdd(m, "relname", noeTypeText()) }
     if noePgProbe(source, &name, &value, &kind) { return noePgMetaAdd(m, name, kind) }
     if noePgLower(source) == "" { return true }
     let p: NoeDualPlan
