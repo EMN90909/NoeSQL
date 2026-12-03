@@ -190,3 +190,32 @@ export function noeMcpQuote(value: string): string {
     dst[at] = 34 as u8
     return bytesToString(&dst[0], at + 1 as usize)
 }
+
+export function noeJsonRender(j: *NoeMcpJson, node: usize): string {
+    if node == 0 as usize || node >= j.used { return "" }
+    let k: int = j.nodes[node].kind
+    if k == 7 { return noeMcpQuote(j.nodes[node].value) }
+    if k >= 8 && k <= 11 { return j.nodes[node].value }
+    if k != 1 && k != 3 { return "" }
+    let result: string = "["
+    if k == 1 { result = "{" }
+    let i: usize = j.nodes[node].first
+    let first: bool = true
+    while i != 0 as usize {
+        if !first { result = result + "," }
+        first = false
+        if k == 1 { result = result + noeMcpQuote(j.nodes[i].key) + ":" }
+        let child: string = noeJsonRender(j, i)
+        if child == "" { return "" }
+        result = result + child
+        if textLength(result) > 8192 as usize { return "" }
+        i = j.nodes[i].next
+    }
+    if k == 1 { return result + "}" }
+    return result + "]"
+}
+export function noeJsonString(j: *NoeMcpJson, node: usize, key: string): string {
+    let i: usize = noeMcpMember(j, node, key)
+    if i == 0 as usize || j.nodes[i].kind != 7 { return "" }
+    return j.nodes[i].value
+}
