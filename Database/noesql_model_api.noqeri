@@ -6,7 +6,7 @@ function noeModelArgInt(j: *NoeMcpJson, root: usize, key: string, out: *i64): bo
     return n != 0 as usize && j.nodes[n].kind == 8 && noeDualParseInteger(j.nodes[n].value, out)
 }
 export function noeModelIsMutation(op: string): bool {
-    return op == "put" || op == "delete" || op == "vertex" || op == "edge" || op == "delete_vertex" || op == "delete_edge" || op == "append" || op == "patch" || op == "schema" || op == "put_ttl" || op == "cas" || op == "increment" || op == "prune" || op == "retention"
+    return op == "put" || op == "delete" || op == "vertex" || op == "edge" || op == "delete_vertex" || op == "delete_edge" || op == "append" || op == "patch" || op == "schema" || op == "put_ttl" || op == "cas" || op == "increment" || op == "prune" || op == "retention" || op == "index"
 }
 export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *string): isize {
     let j: NoeMcpJson
@@ -87,6 +87,7 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
         if !noeModelArgInt(&j, root, "k", &a) || a < 1 as i64 || a > 32 as i64 { return -321 as isize }
         return noeVectorSearch(engine, collection, value, a as usize, out)
     }
+    if model == "vecf" && op == "index" { return noeFloatHnswReindex(engine,collection) }
     if model == "vecf" && op == "hnsw" {
         let ef: i64=64 as i64
         if !noeModelArgInt(&j,root,"k",&a) || a<1 as i64 || a>32 as i64 { return -321 as isize }
@@ -175,7 +176,7 @@ export function noeModelOperationValid(model: string,op: string): bool {
     if model=="kv" { return op=="put" || op=="get" || op=="delete" || op=="put_ttl" || op=="cas" || op=="increment" }
     if model=="graph" { return op=="vertex" || op=="edge" || op=="delete_vertex" || op=="delete_edge" || op=="traverse" || op=="shortest" || op=="pattern" }
     if model=="vec" { return op=="put" || op=="get" || op=="delete" || op=="search" }
-    if model=="vecf" { return op=="put" || op=="get" || op=="delete" || op=="cosine" || op=="hnsw" }
+    if model=="vecf" { return op=="put" || op=="get" || op=="delete" || op=="cosine" || op=="hnsw" || op=="index" }
     if model=="ts" { return op=="append" || op=="range" || op=="aggregate" || op=="delete" || op=="prune" || op=="downsample" || op=="retention" }
     return false
 }

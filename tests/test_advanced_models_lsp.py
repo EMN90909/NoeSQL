@@ -74,9 +74,13 @@ class AdvancedModels(unittest.TestCase):
     def test_bounded_hierarchical_vector_search(self):
         for key,value in (("east",[1,0]),("north",[0,1]),("west",[-1,0]),("south",[0,-1])):
             self.model("vecf","embedding","put",key=key,value=value)
+        self.model("vecf","embedding","index")
         exact=self.model("vecf","embedding","cosine",value=[1,0],k=1)
         self.assertEqual(self.model("vecf","embedding","hnsw",value=[1,0],k=1,efSearch=4),exact)
         self.model("vecf","embedding","delete",key="east")
+        result=self.model("vecf","embedding","hnsw",value=[1,0],k=3,efSearch=8)
+        self.assertNotIn("east",[x["key"] for x in result])
+        self.model("vecf","embedding","index")
         result=self.model("vecf","embedding","hnsw",value=[1,0],k=3,efSearch=8)
         self.assertNotIn("east",[x["key"] for x in result])
         self.model("vecf","embedding","hnsw",value=[1,0],k=3,efSearch=1,ok=False)

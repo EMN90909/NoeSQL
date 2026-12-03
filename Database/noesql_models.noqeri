@@ -175,6 +175,7 @@ export function noeModelRemove(engine: *NoeWalEngine, model: string, collection:
     let s: isize = noeModelBegin(engine, &session)
     if s != 0 as isize { return s }
     s = noeModelDelete(engine, &session, name, key)
+    if s==0 as isize && model=="vecf" { s=noeModelInvalidateHnsw(engine,&session,collection) }
     return noeModelFinish(engine, &session, s)
 }
 // Match a scalar field at a nested object path (exact JSON scalar equality).
@@ -304,4 +305,12 @@ export function noeKvAtomic(engine: *NoeWalEngine, collection: string, key: stri
     s = noeModelFinish(engine,&session,s)
     if s == 0 as isize { out[0] = next }
     return s
+}
+
+export function noeModelInvalidateHnsw(engine: *NoeWalEngine,session: *NoeModelSession,collection: string): isize {
+    let name: string="nm_hnsw_"+collection
+    let ti: isize=noeFindTable(&engine.db,name)
+    if ti<0 as isize { return 0 as isize }
+    if noeModelFind(&engine.db.tables[ti as usize],"@ready")<0 as isize { return 0 as isize }
+    return noeModelDelete(engine,session,name,"@ready")
 }
