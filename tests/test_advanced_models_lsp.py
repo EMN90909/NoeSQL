@@ -74,7 +74,11 @@ class AdvancedModels(unittest.TestCase):
     def test_bounded_hierarchical_vector_search(self):
         for key,value in (("east",[1,0]),("north",[0,1]),("west",[-1,0]),("south",[0,-1])):
             self.model("vecf","embedding","put",key=key,value=value)
-        self.model("vecf","embedding","index")
+        self.invoke("noeql","vector embedding index")
+        short=json.loads(self.invoke("noeql","vector embedding near [1,0] top 1 ef 4").strip().splitlines()[-1])
+        self.assertEqual(short[0]["key"],"east")
+        self.invoke("noeql","vector embedding near [1,0] top 0",False)
+        self.invoke("noeql","vector embedding near [1,0] top 2 top 3",False)
         exact=self.model("vecf","embedding","cosine",value=[1,0],k=1)
         self.assertEqual(self.model("vecf","embedding","hnsw",value=[1,0],k=1,efSearch=4),exact)
         self.model("vecf","embedding","delete",key="east")

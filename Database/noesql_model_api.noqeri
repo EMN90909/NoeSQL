@@ -133,7 +133,78 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
 // NoeQL model grammar: model <kind> <collection> <operation> {JSON members}
 // The body uses strict JSON values, with identity fields forbidden. A single
 // canonical model request is produced and used by both interfaces.
+// Short vector grammar: vector <collection> near [components] [top N] [ef N]
+// Index creation: vector <collection> index. Exact reference: vector ... exact.
+function noeVectorShort(source: string): string {
+    let bytes: [u8;1024]
+    let n: usize=textLength(source)
+    if n==0 as usize || n>1024 as usize || stringToBytes(source,&bytes[0],1024 as usize)!=n { return "" }
+    let pos: usize=0 as usize
+    let parts: [string;3]
+    let i: usize=0 as usize
+    while i<3 as usize {
+        while pos<n && bytes[pos]<=32 as u8 { pos=pos+1 as usize }
+        let begin: usize=pos
+        while pos<n && ((bytes[pos]>=97 as u8 && bytes[pos]<=122 as u8) || bytes[pos]==95 as u8 || (bytes[pos]>=48 as u8 && bytes[pos]<=57 as u8)) { pos=pos+1 as usize }
+        if begin==pos { return "" }
+        parts[i]=bytesToString(&bytes[begin],pos-begin)
+        if i<2 as usize && (pos==n || bytes[pos]>32 as u8) { return "" }
+        i=i+1 as usize
+    }
+    if parts[0]!="vector" || noeModelName("vecf",parts[1])=="" { return "" }
+    while pos<n && bytes[pos]<=32 as u8 { pos=pos+1 as usize }
+    let end: usize=n
+    while end>pos && bytes[end-1 as usize]<=32 as u8 { end=end-1 as usize }
+    if end>pos && bytes[end-1 as usize]==59 as u8 { end=end-1 as usize }
+    while end>pos && bytes[end-1 as usize]<=32 as u8 { end=end-1 as usize }
+    let prefix: string="{\"model\":\"vecf\",\"collection\":"+noeMcpQuote(parts[1])
+    if parts[2]=="index" {
+        if pos!=end { return "" }
+        return prefix+",\"op\":\"index\"}"
+    }
+    if parts[2]!="near" && parts[2]!="exact" { return "" }
+    if pos>=end || bytes[pos]!=91 as u8 { return "" }
+    let first: usize=pos
+    while pos<end && bytes[pos]!=93 as u8 { pos=pos+1 as usize }
+    if pos>=end { return "" }
+    pos=pos+1 as usize
+    let vector: string=bytesToString(&bytes[first],pos-first)
+    let j: NoeMcpJson
+    let root: usize=noeMcpParse(vector,&j)
+    if root==0 as usize || j.nodes[root].kind!=3 { return "" }
+    let node: usize=j.nodes[root].first
+    if node==0 as usize { return "" }
+    while node!=0 as usize { if j.nodes[node].kind!=8 { return "" };node=j.nodes[node].next }
+    let k: i64=10 as i64
+    let ef: i64=64 as i64
+    let hasTop: bool=false
+    let hasEf: bool=false
+    while pos<end {
+        if bytes[pos]>32 as u8 { return "" }
+        while pos<end && bytes[pos]<=32 as u8 { pos=pos+1 as usize }
+        if pos==end { break }
+        let begin: usize=pos
+        while pos<end && bytes[pos]>=97 as u8 && bytes[pos]<=122 as u8 { pos=pos+1 as usize }
+        if begin==pos || pos>=end || bytes[pos]>32 as u8 { return "" }
+        let option: string=bytesToString(&bytes[begin],pos-begin)
+        while pos<end && bytes[pos]<=32 as u8 { pos=pos+1 as usize }
+        let number: usize=pos
+        while pos<end && bytes[pos]>=48 as u8 && bytes[pos]<=57 as u8 { pos=pos+1 as usize }
+        let value: i64=0 as i64
+        if number==pos || !noeDualParseInteger(bytesToString(&bytes[number],pos-number),&value) { return "" }
+        if option=="top" && !hasTop { k=value;hasTop=true }
+        else if option=="ef" && !hasEf && parts[2]=="near" { ef=value;hasEf=true }
+        else { return "" }
+    }
+    if k<1 as i64 || k>32 as i64 || ef<k || ef>512 as i64 { return "" }
+    let op: string="hnsw"
+    if parts[2]=="exact" { op="cosine" }
+    return prefix+",\"op\":"+noeMcpQuote(op)+",\"value\":"+vector+",\"k\":"+noeIntToString(k)+",\"efSearch\":"+noeIntToString(ef)+"}"
+}
+
 export function noeModelCompile(source: string): string {
+    let short: string=noeVectorShort(source)
+    if short!="" { return short }
     let bytes: [u8;1024]
     let n: usize=textLength(source)
     if n==0 as usize || n>1024 as usize || stringToBytes(source,&bytes[0],1024 as usize)!=n { return "" }
