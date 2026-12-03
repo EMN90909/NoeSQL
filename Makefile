@@ -33,6 +33,11 @@ test: no-js no-c-family no-rust-zig
 	          tests/test_fuzz_storage_parser.noqeri \
 	          tests/test_security_auth.noqeri \
 	          tests/test_backup_restore.noqeri \
+	          tests/test_series_codec.noqeri \
+	          tests/test_series_snapshot.noqeri \
+	          tests/test_slotted_page.noqeri \
+	          tests/test_disk_catalog.noqeri \
+	          tests/test_disk_records.noqeri \
 	          Programs/noesql.noqeri; do \
 		echo "Running $$f ..."; \
 		$(NOQERI) run "$$f" || exit 1; \
@@ -98,3 +103,7 @@ package-vscode:
 test-vscode-local:
 	node --check Tooling/VSCode/extension.js
 	node --test Tooling/VSCode/extension.test.js
+
+.PHONY: test-storage-local
+test-storage-local:
+	@NOQERI="$(NOQERI)" bash scripts/test-storage-local.sh

@@ -1,0 +1,81 @@
+module noqeri.database.noesql.disk_records
+import "noesql_disk_catalog.noqeri"
+
+// NREC1 immutable record revisions. Each page stores a key and a value,
+// or a deletion tombstone. Collection root is a linked chain of revisions;
+// lookups stream using bounded cache memory. No integrated SQL executor,
+// secondary index, overflow values, compaction or concurrent readers yet.
+extern function stringToBytes(s: string,dst: *u8,maxLen: usize): usize
+extern function bytesToString(src: *u8,len: usize): string
+function noeRecPut64(b: *u8,at: usize,x: u64): void {
+    let i: usize=0 as usize
+    while i<8 as usize { b[at+i]=(x%256 as u64) as u8;x=x/256 as u64;i=i+1 as usize }
+}
+function noeRecGet64(b: *u8,at: usize): u64 {
+    let n: u64=0 as u64
+    let i: usize=8 as usize
+    while i>0 as usize { i=i-1 as usize;n=n*256 as u64+b[at+i] as u64 }
+    return n
+}
+// Return 0 found, 1 missing, negative error. The caller owns the byte buffer.
+export function noeDiskRecordGet(p: *NoeDiskPager,root: u64,key: string,out: []u8,used: *usize): isize {
+    used[0]=0 as usize
+    if textLength(key)==0 as usize || textLength(key)>128 as usize || root>p.staged { return -1 as isize }
+    let at: u64=root
+    let b: [u8;4096]
+    while at!=0 as u64 {
+        if noeDiskRead(p,at,slice(b))!=0 as isize || b[0]!=78 as u8 || b[1]!=82 as u8 || b[2]!=69 as u8 || b[3]!=67 as u8 || b[4]!=1 as u8 || b[5]>1 as u8 || b[6]==0 as u8 || b[6]>128 as u8 || b[7]!=0 as u8 { return -2 as isize }
+        let prev: u64=noeRecGet64(&b[0],8 as usize)
+        let n: u64=noeRecGet64(&b[0],16 as usize)
+        let k: usize=b[6] as usize
+        if prev>=at || n>4096 as u64-24 as u64-k as u64 || (b[5]==1 as u8 && n!=0 as u64) { return -3 as isize }
+        if bytesToString(&b[24],k)==key {
+            if b[5]==1 as u8 { return 1 as isize }
+            if n>len(out) as u64 { return -4 as isize }
+            let i: usize=0 as usize
+            while i<n as usize { out[i]=b[24 as usize+k+i];i=i+1 as usize }
+            used[0]=n as usize
+            return 0 as isize
+        }
+        at=prev
+    }
+    return 1 as isize
+}
+export function noeDiskRecordSet(p: *NoeDiskPager,root: u64,key: string,value: []u8,deleted: bool,out: *u64): isize {
+    let k: usize=textLength(key)
+    if k==0 as usize || k>128 as usize || len(value)>4096 as usize-24 as usize-k || root>p.staged || (deleted && len(value)!=0 as usize) { return -1 as isize }
+    let b: [u8;4096]
+    let i: usize=0 as usize
+    while i<4096 as usize { b[i]=0 as u8;i=i+1 as usize }
+    b[0]=78 as u8;b[1]=82 as u8;b[2]=69 as u8;b[3]=67 as u8;b[4]=1 as u8;b[6]=k as u8
+    if deleted { b[5]=1 as u8 }
+    if stringToBytes(key,&b[24],128 as usize)!=k { return -2 as isize }
+    noeRecPut64(&b[0],8 as usize,root);noeRecPut64(&b[0],16 as usize,len(value) as u64)
+    i=0 as usize
+    while i<len(value) { b[24 as usize+k+i]=value[i];i=i+1 as usize }
+    return noeDiskAppend(p,slice(b),out)
+}
+// Transaction staging: changes to record and catalog roots are published
+// together by the caller with noeDiskCommit. No separate metadata writes.
+export function noeDiskCollectionSet(p: *NoeDiskPager,catalog: u64,name: string,kind: u8,key: string,value: []u8,deleted: bool,out: *u64): isize {
+    if kind==0 as u8 || kind>6 as u8 { return -1 as isize }
+    let oldKind: u8=0 as u8
+    let root: u64=0 as u64
+    let s: isize=noeCatalogFind(p,catalog,name,&oldKind,&root)
+    if s<0 as isize { return s }
+    if s==0 as isize && oldKind!=kind { return -2 as isize }
+    if s==1 as isize && deleted { return 1 as isize }
+    let next: u64=0 as u64
+    s=noeDiskRecordSet(p,root,key,value,deleted,&next)
+    if s!=0 as isize { return s }
+    return noeCatalogSet(p,catalog,name,kind,next,out)
+}
+export function noeDiskCollectionGet(p: *NoeDiskPager,catalog: u64,name: string,kind: u8,key: string,out: []u8,used: *usize): isize {
+    used[0]=0 as usize
+    let oldKind: u8=0 as u8
+    let root: u64=0 as u64
+    let s: isize=noeCatalogFind(p,catalog,name,&oldKind,&root)
+    if s!=0 as isize { return s }
+    if oldKind!=kind { return -2 as isize }
+    return noeDiskRecordGet(p,root,key,out,used)
+}

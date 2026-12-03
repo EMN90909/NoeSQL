@@ -179,3 +179,11 @@ model ts metrics sweep {}
 ```
 
 Indexes are transactionally published in reserved tables. Mutations invalidate them; queries use exact/scan fallback until explicit rebuild. The vector index uses lazy visited-node reads, heap expansion, and bounded links. These are bounded experimental implementations, not production-grade indexes. Idle-series retention can be scheduled with `bash scripts/retention-worker.sh --once demo.noeql metrics` or run under a supervisor without `--once`. NQDB0008 compresses timestamp/value columns when profitable; metadata and WAL remain uncompressed. A new slotted-page primitive is not yet integrated into the executor. See [qualification and limits](Doc/NOESQL_MODEL_STORAGE_HARDENING.md).
+
+### Disk-storage development
+
+The development branch adds transactional document/graph projection maintenance and incremental HNSW append maintenance (vector updates/deletes still invalidate). A separate append-only disk pager, 16-frame page cache, dynamic linked catalog and binary record store are available as experimental Noqeri modules. They are not connected to the SQL/NoeQL executor; existing database limits still apply. No storage migration is performed automatically.
+
+```bash
+make test-storage-local NOQERI=/absolute/path/to/noqeri
+```
