@@ -21,10 +21,10 @@ Use an isolated disposable database with a compatible Noqeri SDK:
 
 ```sh
 ./bin/noesql sql demo.noedb 'CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE, active BOOLEAN)'
-./bin/noesql noe demo.noedb 'users add {name: "Alice", email: "alice@example.com", active: true}'
+./bin/noesql noeql demo.noedb 'users add {name: "Alice", email: "alice@example.com", active: true}'
 ./bin/noesql sql demo.noedb "SELECT name, email FROM users WHERE active = TRUE LIMIT 10"
 ./bin/noesql sql demo.noedb "UPDATE users SET name = 'Amina' WHERE id = 1"
-./bin/noesql noe demo.noedb 'users get name, email where id == 1 take 1'
+./bin/noesql noeql demo.noedb 'users get name, email where id == 1 take 1'
 ./bin/noesql sql demo.noedb 'DELETE FROM users WHERE id = 1'
 ```
 
@@ -175,7 +175,7 @@ The formal bounded grammar is in `Grammar/noesql-dual-v0.9.6.md`. Native regress
 
 The native source implements grouped ordering by one projected group key, sorting group values and aggregate cells together before LIMIT. One nonrecursive, read-only CTE may project named columns from a base table and apply one typed predicate; its outer SELECT reads only those columns and combines the CTE filter with its own. Nested/recursive CTEs, CTE joins and mutation CTEs are rejected. Single-table ROW_NUMBER, RANK and DENSE_RANK support one optional partition key and one required window order key. Rankings run over filtered rows before LIMIT; window ordering is independent from final output ordering. Multiple windows, joined windows, frames and analytic aggregates remain unsupported.
 
-The canonical renderer is exposed as `./bin/noesql format sql 'SELECT id FROM users'` and `./bin/noesql translate sql noe 'SELECT id FROM users'`. The native compiler must execute the actual renderer; shell transport tests use a mock. The CLI has a one-line argument transport and is not a language server.
+The canonical renderer is exposed as `./bin/noesql format sql 'SELECT id FROM users'` and `./bin/noesql translate sql noeql 'SELECT id FROM users'`. The native compiler must execute the actual renderer; shell transport tests use a mock. The CLI has a one-line argument transport and is not a language server.
 
 ### Local results
 
@@ -194,3 +194,5 @@ Bash syntax passed. The 11 SDK-independent CLI tests were run in the local conta
 ## PostgreSQL protocol and procedure follow-up
 
 The subsequent development milestone adds NQDB0007 stored procedures, the experimental PostgreSQL v3 loopback adapter and SQLAlchemy/psycopg integration source. The current support and verification status supersedes the earlier outstanding-feature notes; see [stored procedures, PostgreSQL transport and ORM milestone](NOESQL_PG_PROCEDURES_ORM.md). Native qualification is still pending.
+
+The native query language is now named **NoeQL**. Historic `noe` CLI examples remain accepted; persisted NOE1 tags and dialect ID 2 are unchanged.
