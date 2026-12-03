@@ -49,8 +49,8 @@ case "$CMD" in
         fi
         exec "$NOQERI_BIN" run "$SCRIPT_DIR/Programs/noesql_pg.noqeri"
         ;;
-    doctor|check|backup|restore|explain|query|sql|noe|format|translate)
-        if [ "$CMD" = sql ] || [ "$CMD" = noe ]; then
+    doctor|check|backup|restore|explain|query|sql|noe|noeql|format|translate)
+        if [ "$CMD" = sql ] || [ "$CMD" = noe ] || [ "$CMD" = noeql ]; then
             if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
                 echo "Usage: noesql $CMD <db_path> '<one statement>'" >&2
                 exit 1
@@ -64,13 +64,13 @@ case "$CMD" in
         if [ "$CMD" = format ] || [ "$CMD" = translate ]; then
             export LC_ALL=C
             if [ "$CMD" = format ]; then
-                if [ "$#" -ne 2 ]; then echo "Usage: noesql format <sql|noe> '<statement>'" >&2; exit 1; fi
+                if [ "$#" -ne 2 ]; then echo "Usage: noesql format <sql|noeql> '<statement>'" >&2; exit 1; fi
             else
-                if [ "$#" -ne 3 ]; then echo "Usage: noesql translate <sql|noe> <sql|noe> '<statement>'" >&2; exit 1; fi
+                if [ "$#" -ne 3 ]; then echo "Usage: noesql translate <sql|noeql> <sql|noeql> '<statement>'" >&2; exit 1; fi
             fi
-            case "$1" in sql|noe) ;; *) echo 'Invalid source dialect' >&2; exit 1;; esac
+            case "$1" in sql|noe|noeql) ;; *) echo 'Invalid source dialect' >&2; exit 1;; esac
             if [ "$CMD" = translate ]; then
-                case "$2" in sql|noe) ;; *) echo 'Invalid target dialect' >&2; exit 1;; esac
+                case "$2" in sql|noe|noeql) ;; *) echo 'Invalid target dialect' >&2; exit 1;; esac
             fi
             stmt="${!#}"
             if [ -z "$stmt" ] || [ "${#stmt}" -gt 1024 ]; then echo 'Invalid statement length' >&2; exit 1; fi
@@ -136,8 +136,8 @@ EOF
         echo "  noesql explain <db_path> <query>       Inspect query execution plan (O(log N) vs O(N))"
         echo "  noesql query <db_path> <statement>     Execute a statement or transaction"
         echo "  noesql sql <db_path> <statement>       Execute traditional SQL (experimental)"
-        echo "  noesql noe <db_path> <statement>       Execute native DSL (experimental)"
-        echo "  noesql format <sql|noe> <statement>    Canonical query formatting"
+        echo "  noesql noeql <db_path> <statement>     Execute NoeQL (experimental; noe is a legacy alias)"
+        echo "  noesql format <sql|noeql> <statement>    Canonical query formatting"
         echo "  noesql translate <from> <to> <statement> Translate supported query syntax"
         echo "  noesql serve-pg <db_path> [port]        Local PostgreSQL v3 development listener"
         echo "  noesql help                            Show this help message"
