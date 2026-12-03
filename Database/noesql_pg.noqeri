@@ -1104,7 +1104,7 @@ function noePgServeConnection(socket: usize, engine: *NoeWalEngine, password: st
 export function noePgServe(dbPath: string, port: u32, user: string, database: string, password: string): isize {
     if dbPath == "" || user == "" || database == "" || textLength(password) < 16 as usize || textLength(password) > 512 as usize { return -1 as isize }
     let engine: NoeWalEngine
-    let opened: isize = noeWalEngineOpen(&engine, dbPath)
+    let opened: isize = noeWalEngineOpenCanonical(&engine, dbPath, true)
     if opened != 0 as isize { return opened }
     let listener: isize = tcp_listen("127.0.0.1", port, 16)
     if listener < 0 as isize { noeWalEngineClose(&engine); return listener }
