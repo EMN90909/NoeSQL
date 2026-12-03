@@ -1,0 +1,195 @@
+module noqeri.database.noesql.models
+import "noesql_wal_engine.noqeri"
+import "noesql_json.noqeri"
+
+// Bounded model collections use the same typed row store, WAL and transactions.
+// Collection names are validated before composing SQL identifiers. Values are
+// bound, not interpolated. Each collection occupies one of the 16 table slots.
+record NoeModelSession {
+    tx: NoeDualSession
+}
+export function noeModelName(model: string, collection: string): string {
+    if model != "doc" && model != "kv" && model != "graph" && model != "vec" && model != "ts" { return "" }
+    let bytes: [u8; 40]
+    let n: usize = textLength(collection)
+    if n == 0 as usize || n > 40 as usize || stringToBytes(collection, &bytes[0], 40 as usize) != n { return "" }
+    let i: usize = 0 as usize
+    while i < n {
+        let b: u8 = bytes[i]
+        if (b < 97 as u8 || b > 122 as u8) && b != 95 as u8 && (i == 0 as usize || b < 48 as u8 || b > 57 as u8) { return "" }
+        i = i + 1 as usize
+    }
+    return "nm_" + model + "_" + collection
+}
+export function noeModelInt(v: *NoeDualLiteral, value: i64): void {
+    v.parameter = 0 as usize; v.kind = noeTypeInt()
+    v.cell.isNull = false; v.cell.intVal = value
+}
+export function noeModelText(v: *NoeDualLiteral, value: string): void {
+    v.parameter = 0 as usize; v.kind = noeTypeText()
+    v.cell.isNull = false; v.cell.textVal = value
+}
+function noeModelSchema(db: *NoeDatabaseState, name: string): isize {
+    let ti: isize = noeFindTable(db, name)
+    if ti < 0 as isize { return ti }
+    let t: *NoeTableData = &db.tables[ti as usize]
+    if t.fieldCount != 5 as usize { return -320 as isize }
+    if t.fields[0].name != "id" || t.fields[0].kind != noeTypeInt() || !t.fields[0].isKey || !t.fields[0].auto ||
+        t.fields[1].name != "k" || t.fields[1].kind != noeTypeText() || !t.fields[1].required || !t.fields[1].unique ||
+        t.fields[2].name != "payload" || t.fields[2].kind != noeTypeText() || !t.fields[2].required ||
+        t.fields[3].name != "x" || t.fields[3].kind != noeTypeInt() || !t.fields[3].required ||
+        t.fields[4].name != "y" || t.fields[4].kind != noeTypeInt() || !t.fields[4].required { return -320 as isize }
+    return ti
+}
+export function noeModelBegin(engine: *NoeWalEngine, session: *NoeModelSession): isize {
+    noeDualSessionInit(&session.tx)
+    let r: NoeDualResult
+    return noeDualSessionExecute(engine, &session.tx, "BEGIN", 1, &r)
+}
+export function noeModelFinish(engine: *NoeWalEngine, session: *NoeModelSession, status: isize): isize {
+    if status != 0 as isize {
+        noeDualSessionClose(engine, &session.tx)
+        return status
+    }
+    let r: NoeDualResult
+    return noeDualSessionExecute(engine, &session.tx, "COMMIT", 1, &r)
+}
+export function noeModelEnsure(engine: *NoeWalEngine, session: *NoeModelSession, name: string): isize {
+    if !session.tx.active || name == "" { return -320 as isize }
+    let found: isize = noeModelSchema(&engine.db, name)
+    if found >= 0 as isize { return found }
+    if found != -1 as isize || noeFindView(&engine.db, name) >= 0 as isize { return -320 as isize }
+    let r: NoeDualResult
+    let s: isize = noeDualSessionExecute(engine, &session.tx, "CREATE TABLE " + name + " (id SERIAL PRIMARY KEY, k TEXT UNIQUE NOT NULL, payload TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL)", 1, &r)
+    if s != 0 as isize { return s }
+    return noeModelSchema(&engine.db, name)
+}
+export function noeModelFind(t: *NoeTableData, key: string): isize {
+    let i: usize = 0 as usize
+    while i < t.rowCount {
+        if t.cells[i * 16 as usize + 1 as usize].textVal == key { return i as isize }
+        i = i + 1 as usize
+    }
+    return -1 as isize
+}
+export function noeModelPut(engine: *NoeWalEngine, session: *NoeModelSession, name: string, key: string, payload: string, x: i64, y: i64, replace: bool): isize {
+    if key == "" || textLength(key) > 128 as usize || textLength(payload) > 384 as usize { return -321 as isize }
+    let ti: isize = noeModelEnsure(engine, session, name)
+    if ti < 0 as isize { return ti }
+    let found: isize = noeModelFind(&engine.db.tables[ti as usize], key)
+    let args: [NoeDualLiteral; 4]
+    noeModelText(&args[0], key)
+    noeModelText(&args[1], payload)
+    noeModelInt(&args[2], x)
+    noeModelInt(&args[3], y)
+    let r: NoeDualResult
+    if found < 0 as isize {
+        return noeDualSessionExecuteBound(engine, &session.tx, "INSERT INTO " + name + " (k, payload, x, y) VALUES ($1, $2, $3, $4)", 1, slice(args), &r)
+    }
+    if !replace { return -322 as isize }
+    return noeDualSessionExecuteBound(engine, &session.tx, "UPDATE " + name + " SET payload = $2, x = $3, y = $4 WHERE k = $1", 1, slice(args), &r)
+}
+export function noeModelDelete(engine: *NoeWalEngine, session: *NoeModelSession, name: string, key: string): isize {
+    if !session.tx.active || name == "" || key == "" { return -321 as isize }
+    let ti: isize = noeModelSchema(&engine.db, name)
+    if ti < 0 as isize { return ti }
+    let args: [NoeDualLiteral; 1]
+    noeModelText(&args[0], key)
+    let r: NoeDualResult
+    return noeDualSessionExecuteBound(engine, &session.tx, "DELETE FROM " + name + " WHERE k = $1", 1, slice(args), &r)
+}
+export function noeModelRead(engine: *NoeWalEngine, name: string, result: *NoeDualResult): isize {
+    if name == "" { return -321 as isize }
+    let args: [NoeDualLiteral; 1]
+    let s: isize = noeWalEngineReadBound(engine, "SELECT * FROM " + name, 1, slice(&args[0], 0 as usize), 512 as usize, result)
+    if s != 0 as isize { return s }
+    if noeModelSchema(&engine.db, name) < 0 as isize { return -320 as isize }
+    return 0 as isize
+}
+export function noeModelJson(payload: string, objectOnly: bool): bool {
+    let j: NoeMcpJson
+    let root: usize = noeMcpParse(payload, &j)
+    return root != 0 as usize && (!objectOnly || j.nodes[root].kind == 1)
+}
+export function noeDocumentPut(engine: *NoeWalEngine, collection: string, key: string, json: string): isize {
+    let name: string = noeModelName("doc", collection)
+    if name == "" || !noeModelJson(json, true) { return -321 as isize }
+    let session: NoeModelSession
+    let s: isize = noeModelBegin(engine, &session)
+    if s != 0 as isize { return s }
+    s = noeModelPut(engine, &session, name, key, json, 0 as i64, 0 as i64, true)
+    return noeModelFinish(engine, &session, s)
+}
+export function noeKvPut(engine: *NoeWalEngine, collection: string, key: string, json: string): isize {
+    let name: string = noeModelName("kv", collection)
+    if name == "" || !noeModelJson(json, false) { return -321 as isize }
+    let session: NoeModelSession
+    let s: isize = noeModelBegin(engine, &session)
+    if s != 0 as isize { return s }
+    s = noeModelPut(engine, &session, name, key, json, 0 as i64, 0 as i64, true)
+    return noeModelFinish(engine, &session, s)
+}
+export function noeModelGet(engine: *NoeWalEngine, model: string, collection: string, key: string, out: *string): isize {
+    if model != "doc" && model != "kv" && model != "vec" { return -321 as isize }
+    let r: NoeDualResult
+    let s: isize = noeModelRead(engine, noeModelName(model, collection), &r)
+    if s != 0 as isize { return s }
+    let t: *NoeTableData = &engine.db.tables[r.tableIndex]
+    let row: isize = noeModelFind(t, key)
+    if row < 0 as isize { return -323 as isize }
+    out[0] = t.cells[row as usize * 16 as usize + 2 as usize].textVal
+    if !noeModelJson(out[0], model == "doc") { return -324 as isize }
+    return 0 as isize
+}
+export function noeModelRemove(engine: *NoeWalEngine, model: string, collection: string, key: string): isize {
+    if model != "doc" && model != "kv" && model != "vec" && model != "ts" { return -321 as isize }
+    let name: string = noeModelName(model, collection)
+    if name == "" { return -321 as isize }
+    let session: NoeModelSession
+    let s: isize = noeModelBegin(engine, &session)
+    if s != 0 as isize { return s }
+    s = noeModelDelete(engine, &session, name, key)
+    return noeModelFinish(engine, &session, s)
+}
+// Match a scalar field at a nested object path (exact JSON scalar equality).
+export function noeDocumentMatch(json: string, path: []string, scalar: string): bool {
+    let j: NoeMcpJson
+    let expected: NoeMcpJson
+    let at: usize = noeMcpParse(json, &j)
+    let e: usize = noeMcpParse(scalar, &expected)
+    if at == 0 as usize || e == 0 as usize || expected.nodes[e].kind < 7 { return false }
+    let i: usize = 0 as usize
+    while i < len(path) {
+        at = noeMcpMember(&j, at, path[i])
+        if at == 0 as usize { return false }
+        i = i + 1 as usize
+    }
+    return j.nodes[at].kind == expected.nodes[e].kind && j.nodes[at].value == expected.nodes[e].value
+}
+export function noeDocumentFind(engine: *NoeWalEngine, collection: string, path: []string, scalar: string, out: *string): isize {
+    if len(path) == 0 as usize || len(path) > 8 as usize { return -321 as isize }
+    let expected: NoeMcpJson
+    let e: usize = noeMcpParse(scalar, &expected)
+    if e == 0 as usize || expected.nodes[e].kind < 7 { return -321 as isize }
+    let r: NoeDualResult
+    let s: isize = noeModelRead(engine, noeModelName("doc", collection), &r)
+    if s != 0 as isize { return s }
+    let t: *NoeTableData = &engine.db.tables[r.tableIndex]
+    let result: string = "["
+    let i: usize = 0 as usize
+    let count: usize = 0 as usize
+    while i < t.rowCount {
+        let base: usize = i * 16 as usize
+        let json: string = t.cells[base + 2 as usize].textVal
+        if !noeModelJson(json, true) { return -324 as isize }
+        if noeDocumentMatch(json, path, scalar) {
+            if count > 0 as usize { result = result + "," }
+            result = result + "{\"key\":" + noeMcpQuote(t.cells[base + 1 as usize].textVal) + ",\"document\":" + json + "}"
+            count = count + 1 as usize
+            if textLength(result) > 6000 as usize { return -325 as isize }
+        }
+        i = i + 1 as usize
+    }
+    out[0] = result + "]"
+    return 0 as isize
+}
