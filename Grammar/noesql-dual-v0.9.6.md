@@ -59,7 +59,7 @@ The shared projection, aggregate, assignments, names and literal productions are
 - IN accepts one uncorrelated single-column table scan, without nested filters or recursive subqueries. NULL comparisons do not match.
 - UPDATE may assign multiple distinct non-key, non-auto fields; all constraints are preflighted before mutation. A WHERE predicate is mandatory.
 - Additive ALTER accepts scalar literal defaults and preflights backfill constraints; no destructive column migrations. DROP TABLE is RESTRICT only. One integer primary key per table. Native inferred foreign-key column names cannot translate to SQL without catalog context; explicit ref table(column) is translatable.
-- The canonical serializer provides formatting and translation of supported plans; no LSP service, PostgreSQL wire protocol, materialized views or stored procedures are implemented. Restricted CTEs and ranking windows are described below.
+- The canonical serializer provides formatting and translation of supported plans; no LSP service or materialized views are implemented. The bounded procedure and experimental PostgreSQL adapter milestone is documented in Doc/NOESQL_PG_PROCEDURES_ORM.md. Restricted CTEs and ranking windows are described below.
 - Transaction control is session-only; one-shot CLI commands do not retain sessions. The compatibility fence and native regression tests must pass before production use.
 
 ## Additional bounded read grammar
@@ -83,3 +83,7 @@ noe_drop_view = name, "drop", "view";
 ```
 
 One base table, named columns and one optional non-subquery predicate; parameters in definitions are forbidden. A view is read-only, and shares the table namespace. A dependent view prevents dropping its base table. Up to 16 persisted views, each definition no more than 512 bytes. Native qualification pending.
+
+## Procedure and ORM extensions
+
+The routine catalog adds bounded typed CREATE PROCEDURE, CALL and DROP PROCEDURE, including native `procedure name(type, ...) as "mutation", ...`, `call name(value, ...)`, and `name drop procedure`. SQL procedures accept bounded mutation bodies, including unlabelled dollar-quoted LANGUAGE SQL bodies. Calls use the durable session API and expand to ordinary WAL mutations. Supported ORM SQL extends the base grammar with qualified columns, restricted quoted identifiers, projection aliases, single-column table constraints, scalar casts, bound LIMIT and INSERT RETURNING. See the milestone document for precise limits and test gates.
