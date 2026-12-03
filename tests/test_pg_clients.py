@@ -203,7 +203,7 @@ class DriverTests(unittest.TestCase):
     def test_sqlalchemy_orm(self):
         try:
             import psycopg
-            from sqlalchemy import Boolean, Integer, Text, URL, create_engine, select
+            from sqlalchemy import Boolean, Integer, Text, URL, create_engine, select, inspect
             from sqlalchemy.orm import DeclarativeBase, Session, mapped_column
             from sqlalchemy.pool import NullPool
         except ImportError:
@@ -223,7 +223,12 @@ class DriverTests(unittest.TestCase):
             use_native_hstore=False, use_insertmanyvalues=False, poolclass=NullPool,
         )
         try:
-            Base.metadata.create_all(engine, checkfirst=False)
+            self.assertFalse(inspect(engine).has_table("orm_users"))
+            Base.metadata.create_all(engine)
+            self.assertTrue(inspect(engine).has_table("orm_users"))
+            self.assertTrue(inspect(engine).has_table("orm_users", schema="public"))
+            self.assertFalse(inspect(engine).has_table("orm_users", schema="other"))
+            Base.metadata.create_all(engine)  # idempotent checkfirst
             with Session(engine, expire_on_commit=False) as session:
                 user = User(name="ORM user", active=True)
                 session.add(user)
@@ -237,6 +242,8 @@ class DriverTests(unittest.TestCase):
                 session.delete(user)
                 session.commit()
                 self.assertIsNone(session.get(User, 1))
+            Base.metadata.drop_all(engine)
+            self.assertFalse(inspect(engine).has_table("orm_users"))
         finally:
             engine.dispose()
 
