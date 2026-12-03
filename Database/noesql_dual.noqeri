@@ -1515,6 +1515,47 @@ export function noeDualBaseColumn(db: *NoeDatabaseState, ti: usize, name: string
     if bytesToString(&buf[0], i) != db.tables[ti].name { return -1 as isize }
     return noeFindField(db, ti, bytesToString(&buf[i + 1 as usize], n - i - 1 as usize))
 }
+// Validate a procedure's catalog references and typed parameters without
+// executing its body. Only the existing supported DML is allowed.
+function noeDualRoutineArgValid(lit: *NoeDualLiteral, kind: int, proc: *NoeStoredProcedure): bool {
+    if lit.parameter != 0 as usize {
+        if lit.parameter > proc.argCount { return false }
+        return proc.argKinds[lit.parameter - 1 as usize] == kind && (lit.kind == 0 || lit.kind == kind)
+    }
+    return lit.cell.isNull || lit.kind == kind
+}
+function noeDualRoutineCatalogValid(db: *NoeDatabaseState, proc: *NoeStoredProcedure, source: string): bool {
+    let step: NoeDualPlan
+    if !noeDualRoutineStepValid(source, proc.dialect, proc.argCount) || noeDualCompile(source, proc.dialect, &step) != 0 as isize { return false }
+    let ti: isize = noeFindTable(db, step.table)
+    if ti < 0 as isize { return false }
+    let t: *NoeTableData = &db.tables[ti as usize]
+    let i: usize = 0 as usize
+    if step.operation == 2 || step.operation == 4 {
+        while i < step.count {
+            let col: isize = noeDualBaseColumn(db, ti as usize, step.names[i])
+            if col < 0 as isize { return false }
+            let f: *NoeFieldDef = &t.fields[col as usize]
+            if f.auto || (step.operation == 4 && f.isKey) { return false }
+            if !noeDualRoutineArgValid(&step.values[i], f.kind, proc) { return false }
+            if step.values[i].parameter == 0 as usize && step.values[i].cell.isNull && f.required { return false }
+            i = i + 1 as usize
+        }
+    }
+    if step.hasWhere {
+        let col: isize = noeDualBaseColumn(db, ti as usize, step.whereName)
+        if col < 0 as isize { return false }
+        let kind: int = t.fields[col as usize].kind
+        if step.predicate < 7 && !noeDualRoutineArgValid(&step.whereValue, kind, proc) { return false }
+        if step.predicate == 9 {
+            let sub: isize = noeFindTable(db, step.subTable)
+            if sub < 0 as isize { return false }
+            let sc: isize = noeDualBaseColumn(db, sub as usize, step.subColumn)
+            if sc < 0 as isize || db.tables[sub as usize].fields[sc as usize].kind != kind { return false }
+        }
+    }
+    return true
+}
 export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResult): isize {
     if db == null || p == null || out == null { return -300 as isize }
     out.affected = 0 as usize
@@ -1537,7 +1578,7 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
         if noeFindProcedure(db, p.table) >= 0 as isize { return -302 as isize }
         let i: usize = 0 as usize
         while i < p.routine.stepCount {
-            if !noeDualRoutineStepValid(p.routine.steps[i], p.routine.dialect, p.routine.argCount) { return -301 as isize }
+            if !noeDualRoutineCatalogValid(db, &p.routine, p.routine.steps[i]) { return -301 as isize }
             i = i + 1 as usize
         }
         db.procedures[db.procedureCount] = p.routine
@@ -1641,6 +1682,19 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
         return 0 as isize
     }
     if p.operation == 7 {
+        // RESTRICT includes dependencies from stored routine DML and IN subqueries.
+        let pi: usize = 0 as usize
+        while pi < db.procedureCount {
+            let proc: *NoeStoredProcedure = &db.procedures[pi]
+            let si: usize = 0 as usize
+            while si < proc.stepCount {
+                let body: NoeDualPlan
+                if noeDualCompile(proc.steps[si], proc.dialect, &body) != 0 as isize { return -301 as isize }
+                if body.table == p.table || (body.predicate == 9 && body.subTable == p.table) { return -208 as isize }
+                si = si + 1 as usize
+            }
+            pi = pi + 1 as usize
+        }
         // RESTRICT: reject dependent schemas even when they have no rows.
         let v: usize = 0 as usize
         while v < db.viewCount {
