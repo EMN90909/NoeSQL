@@ -559,6 +559,7 @@ function noePgInfer(db: *NoeDatabaseState, p: *NoeDualPlan, st: *NoePgStatement)
         let c: isize = noeDualBaseColumn(db, ti as usize, p.cteWhereName)
         if c < 0 as isize || !noePgSetParameter(st, &p.cteValue, t.fields[c as usize].kind) { return false }
     }
+    if !noePgSetParameter(st, &p.limitParameter, noeTypeInt()) { return false }
     if p.havingIndex >= 0 as isize && p.havingValue.parameter != 0 as usize {
         let ai: usize = p.havingIndex as usize
         let kind: int = noeTypeInt()
