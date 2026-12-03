@@ -1,37 +1,36 @@
-# Model storage hardening — development branch
+# Model storage hardening — experimental development branch
 
-All changes are unqualified until native Noqeri execution and crash/recovery tests pass.
+No native compilation or execution has been verified for this branch. Do not use it for production or irreplaceable data.
 
-| Area | Source implementation | Limits |
+| Area | Source implementation | Remaining limits |
 |---|---|---|
-| Vector | WAL-backed hierarchical adjacency, explicit index build, incremental append and invalidation on replace/delete, lazy neighbor reads, max-heap candidates, deterministic ties, base-layer connectivity | 511 indexed rows, 64 dimensions, fixed eight links/five levels, exhaustive build, no incremental replacement/deletion or recall benchmark |
-| Document | Persisted scalar-path projection maintained by stable source ID | One path per collection, scan of projected values; no B-tree/GIN |
-| Graph | Persisted edge-key adjacency projection, mutation-time maintenance, projection scan in traversal and pattern | Shortest-path uses existing snapshot adjacency; no ordered secondary tree |
-| Series | NQDB0008 compressed numeric block in immutable snapshots, original insertion order restored, raw fallback when compression not profitable | No page-level storage, WAL/tag compression, background compaction |
-| Retention | WAL-backed policies, read filtering, append pruning, explicit sweep and supervised script | External worker must be configured; no embedded scheduler |
-| Storage | NPG1 variable-length slotted-page primitive with stable slots and compaction | Not yet integrated with file pager, WAL, catalog or query executor |
+| Vector | WAL-backed hierarchical adjacency, incremental append and neighborhood repair on public replacement/delete, lazy neighbor reads and heap expansion | 511 indexed rows, 64 dimensions, eight links/five levels, exhaustive construction, ordinal remapping on delete, no measured recall |
+| Document | Stable-ID scalar projection, mutation-time maintenance | One path, projection scan, no scalable secondary tree |
+| Graph | Stable-edge-key adjacency projection, mutation-time maintenance | Projection scan, no scalable secondary tree |
+| Series | NQDB0008 numeric-block snapshot compression | No persistent compressed page-level executor; tags and WAL remain raw |
+| Retention | WAL-backed policy, filtering, append pruning, explicit sweep, supervised worker | Worker must be configured externally |
+| Legacy storage | Fixed arrays and WAL, NPG1 slotted page primitive | Slotted pages are not wired into the executor |
+| Disk profile | Disk catalog, copy-on-write page store, bounded cache, record and overflow chains, vacuum, basic document/KV execution | No SQL, schema validation/patch/find, graph/vector/series, TTL/CAS, multi-statement sessions, scalable indexes, migration or concurrent readers |
 
-Vector indexes use source row ordinals and are maintained on append or invalidated on replacement/deletion atomically; document and graph projections use stable keys. A separate reserved table consumes one catalog slot; source table capacity remains 512 rows. Initial index creation and rebuilding invalidated indexes are explicit. A missing readiness marker triggers exact cosine or scan fallback. Existing trusted raw APIs are not a public safe mutation boundary.
+## Legacy vector index
+Public float-vector replacement removes incident links, reselects affected neighborhoods, repairs connectivity and publishes changed rows and readiness metadata in the same WAL transaction. Deletion shifts legacy row ordinals and rewrites affected references without rebuilding all graph topology. Work can still be linear in the collection and may rewrite many rows. Raw internal model APIs are not safe public mutation boundaries. If no ready index exists, exact cosine remains the fallback. NQDB0008 is a new snapshot revision; older readers cannot open it. Back up experimental databases before changing formats.
 
-NQDB0008 is an incompatible new snapshot revision for older readers. It retains NQDB0003–7 read support, and uses a per-table mode byte. Compressed time-series columns are losslessly decoded before restoring remaining cells; checksums cover the whole snapshot. Back up development databases before trying it.
+## Experimental disk format
+A new directory created by disk-init contains ROOT, PAGES and PAGER.lock. Immutable frames hold 4096 payload bytes plus a 32-byte digest. NPGM0002 ROOT stores a generation, page high-water mark, catalog root and page-file epoch; NPGM0001 remains readable. The 16-frame FIFO cache stores 64 KiB of payload bytes. The source handle holds an exclusive lock. Commit syncs the page file before atomically renaming the synced root manifest and syncing its directory. Recovery truncates unpublished tails. Disk catalog and record histories are backward-linked immutable revisions, not B-trees.
 
-## Native qualification commands
+NREC1 inline records support values that fit a page; larger values use NOV1 chunks (4072 bytes each) with strictly backward references, per-frame digests, validated lengths and a 16 MiB value cap. File import/export uses bounded buffers. Input must be stable; output must be a new trusted local path outside database storage.
+
+Vacuum is exclusive and offline. It copies only the newest live records and overflow chains into a fresh staging store, publishes a new page-file epoch via ROOT, and removes the old page file only after successful directory sync. It is quadratic in long revision histories, requires temporary disk space, and does not provide online free-list reuse. If publication is uncertain, both page files are preserved; a leftover .vacuum directory or orphan page file may need operator inspection. Never remove a page file selected by ROOT. Use a verified backup before maintenance.
+
+The disk profile deliberately accepts only basic doc/kv put/get/delete and binary file operations. Unsupported queries fail rather than opening legacy storage in the same directory. The legacy engine rejects disk markers. There is no automatic migration, cross-format backup/restore, PostgreSQL/MCP integration or native single-binary release claim.
+
+## Qualification
 ```sh
-make test-models-local NOQERI=/path/to/noqeri
-noqeri run tests/test_series_codec.noqeri
-noqeri run tests/test_series_snapshot.noqeri
-noqeri run tests/test_slotted_page.noqeri
+make test-storage-local NOQERI=/path/to/noqeri
+make qualify-storage-scale NOQERI=/path/to/noqeri NOESQL_SCALE_ROWS=100000
 make test NOQERI=/path/to/noqeri
 ```
-No native SDK is available in the editing environment. These tests are source additions, not executed evidence.
 
-## Remaining production work
-Replace fixed in-memory table arrays with a dynamic catalog and disk-backed pager. Integrate stable page/slot IDs, a page cache, overflow records, free-page reclamation, independent index roots, page-level WAL/checkpoint recovery and migration. Wire all models to the shared store, finish incremental HNSW replacement/deletion and scalable document/graph secondary trees, validate index coverage after crashes, and qualify millions of rows under memory bounds with fault injection, recall and latency benchmarks. Do not advertise production scale before those gates pass.
+Native component and CLI test sources cover index readiness after mutation, 1,024 catalog entries, 2,048 record revisions, overflow and 1 MiB binary file round-trips, reopen, rollback, orphan-tail recovery, and vacuum. The scale harness accepts 1,000–1,000,000 record writes in 1,000-record commit batches, checks sampled reads after reopen, reports elapsed times and optionally peak RSS. One million rows need about 8.26 GB of page frames before filesystem overhead; no measured result is available.
 
-## Incremental maintenance and experimental disk storage
-
-Document projections now use stable source SERIAL IDs and update, insert and delete one projection plus metadata atomically. Graph projections use stable edge keys and maintain mutations in the same WAL transaction; the revised lookup scans projection entries rather than relying on sorted ordinals. Legacy projection markers are ignored or invalidated and require rebuild. HNSW appends preserve ordinals and update only changed adjacency rows plus the new node and readiness marker. Vector replacements and deletions still invalidate and fall back to exact search; neighbor selection scans existing vectors. All existing executor limits remain.
-
-The separate disk-storage prototype implements immutable 4 KiB pages, 32-byte page digests, a 16-frame cache, append staging, exclusive locking, sync-before-atomic-root-publication and removal of unpublished tails on reopen. The disk catalog uses linked revisions, allowing more than 16 entries without a fixed catalog array. A record store adds variable-length binary key/value revisions and tombstones; catalog and record roots publish together. Lookups are linear, one record or catalog revision per page, no free-page reclamation or overflow values. The component uses a private directory separate from existing .noeql databases and is NOT wired into SQL/NoeQL execution or migration. Page count limit is 2^31-1, not a tested capacity claim. No full production release claim.
-
-Run `make test-storage-local NOQERI=/absolute/path/to/noqeri` with sibling Noqeri SDK source. Tests exercise 1,024 catalog entries, 2,048 record revisions, cache eviction, reopen, rollback, orphan-tail recovery and deletion. Native execution remains unverified; crash injection, corruption coverage, compaction, multi-process concurrency, query integration and million-row performance remain gates.
+Local shell syntax checks passed for the exact two qualification scripts (verified Git blob hashes); both SDK preflights exited 2 because noqeri is unavailable. Direct GitHub access from the local runtime failed DNS resolution. Native test execution, crash injection across vacuum/manifest boundaries, corrupted-page tests, cross-process stress, scalable secondary trees, overflow-aware migration, full executor integration and scale performance are still release gates.

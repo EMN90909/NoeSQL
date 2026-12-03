@@ -178,12 +178,28 @@ model ts metrics retention {"retentionMs":2592000000}
 model ts metrics sweep {}
 ```
 
-Indexes are transactionally published in reserved tables. Document and graph projections are maintained incrementally; HNSW appends update graph links, while vector replacements/deletions invalidate the index and use exact fallback until explicit rebuild. The vector index uses lazy visited-node reads, heap expansion, and bounded links. These are bounded experimental implementations, not production-grade indexes. Idle-series retention can be scheduled with `bash scripts/retention-worker.sh --once demo.noeql metrics` or run under a supervisor without `--once`. NQDB0008 compresses timestamp/value columns when profitable; metadata and WAL remain uncompressed. A new slotted-page primitive is not yet integrated into the executor. See [qualification and limits](Doc/NOESQL_MODEL_STORAGE_HARDENING.md).
+Indexes are transactionally published in reserved tables. Document and graph projections are maintained incrementally; HNSW appends update graph links, and replacements/deletions repair affected neighborhoods and remap ordinals transactionally. Exact fallback remains available if no ready index exists. The vector index uses lazy visited-node reads, heap expansion, and bounded links. These are bounded experimental implementations, not production-grade indexes. Idle-series retention can be scheduled with `bash scripts/retention-worker.sh --once demo.noeql metrics` or run under a supervisor without `--once`. NQDB0008 compresses timestamp/value columns when profitable; metadata and WAL remain uncompressed. A new slotted-page primitive is not yet integrated into the executor. See [qualification and limits](Doc/NOESQL_MODEL_STORAGE_HARDENING.md).
 
-### Disk-storage development
+### Experimental disk-storage profile
 
-The development branch adds transactional document/graph projection maintenance and incremental HNSW append maintenance (vector updates/deletes still invalidate). A separate append-only disk pager, 16-frame page cache, dynamic linked catalog and binary record store are available as experimental Noqeri modules. They are not connected to the SQL/NoeQL executor; existing database limits still apply. No storage migration is performed automatically.
+Create a **new** database directory with a separate disk format. Existing databases are not migrated or opened as disk databases automatically.
+
+```bash
+./bin/noesql disk-init large.noeql
+./bin/noesql noeql large.noeql 'model kv cache put {"key":"session","value":42}'
+./bin/noesql noeql large.noeql 'model kv cache get {"key":"session"}'
+./bin/noesql noeql large.noeql 'model doc people put {"key":"alice","value":{"name":"Alice"}}'
+./bin/noesql disk-put-file large.noeql assets report ./report.pdf
+./bin/noesql disk-get-file large.noeql assets report ./copy.pdf
+./bin/noesql disk-delete-file large.noeql assets report
+./bin/noesql disk-vacuum large.noeql
+```
+
+Only basic document and key-value put/get/delete and explicit binary file commands are supported by this disk profile. Other model operations and SQL fail closed. Vector/graph/time-series/relational execution and legacy database migration remain outstanding. The existing engine still has 512-row/16-table limits. The disk profile uses an append-only copy-on-write store, bounded page cache, overflow pages (16 MiB per value), and exclusive offline vacuum. File import/export is intended for trusted local paths; import from a stable input file and export to a new file outside the database directory.
 
 ```bash
 make test-storage-local NOQERI=/absolute/path/to/noqeri
+make qualify-storage-scale NOQERI=/absolute/path/to/noqeri NOESQL_SCALE_ROWS=100000
 ```
+
+The scale harness accepts 1,000–1,000,000 rows and reports write/reopen/sample-read times plus peak RSS when GNU time is installed. It is unexecuted here; neither native qualification nor production-scale performance is established. See [format details and release gates](Doc/NOESQL_MODEL_STORAGE_HARDENING.md).
