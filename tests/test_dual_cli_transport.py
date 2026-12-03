@@ -80,6 +80,16 @@ status.write_text(os.environ.get('MOCK_STATUS','0'))
             with self.subTest(args=args):
                 self.assertNotEqual(self.invoke(*args).returncode, 0)
 
+    def test_noeql(self):
+        result = self.invoke("noeql", "demo.noedb", "users get *")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "noeql\ndemo.noedb\nusers get *\n")
+
+    def test_translate_noeql(self):
+        result = self.invoke("translate", "sql", "noeql", "SELECT * FROM users")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "translate\nsql\nnoeql\nSELECT * FROM users\n")
+
     def test_help(self):
         result = self.invoke("help")
         self.assertEqual(result.returncode, 0)
