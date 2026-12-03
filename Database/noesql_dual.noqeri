@@ -45,6 +45,7 @@ record NoeDualPlan {
     cteValue: NoeDualLiteral
     count: usize
     names: [string; 16]
+    projectionAliases: [string; 16]
     fields: [NoeDualField; 16]
     values: [NoeDualLiteral; 16]
     wildcard: bool
@@ -316,7 +317,7 @@ function noeDualReadField(c: *NoeDualCursor, f: *NoeDualField): bool {
     } else if noeDualTake(c, "int") { f.kind = noeTypeInt() }
     else if c.dialect == 1 && (noeDualTake(c, "integer") || noeDualTake(c, "bigint")) { f.kind = noeTypeInt() }
     else if c.dialect == 1 && noeDualTake(c, "serial") { f.kind = noeTypeInt(); f.auto = true; f.required = true }
-    else if noeDualTake(c, "text") { f.kind = noeTypeText() }
+    else if noeDualTake(c, "text") || (c.dialect == 1 && noeDualTake(c, "varchar")) { f.kind = noeTypeText() }
     else if noeDualTake(c, "bool") || (c.dialect == 1 && noeDualTake(c, "boolean")) { f.kind = noeTypeBool() }
     else { return false }
     while true {
@@ -347,7 +348,7 @@ function noeDualReadField(c: *NoeDualCursor, f: *NoeDualField): bool {
     }
     // Existing persistent engine supports only single integer primary keys.
     if f.primary && f.kind != noeTypeInt() { return false }
-    if f.auto && (!f.primary || f.hasDefault) { return false }
+    if f.auto && (f.hasDefault || (c.dialect == 2 && !f.primary)) { return false }
     if f.refTable != "" && f.kind != noeTypeInt() { return false }
     return true
 }
@@ -452,7 +453,13 @@ function noeDualReadProjection(c: *NoeDualCursor, p: *NoeDualPlan): bool {
             continue
         }
         if p.aggregateCount > 0 as usize { return false }
+        let i: usize = p.count
         if !noeDualAddName(p, name) { return false }
+        p.projectionAliases[i] = ""
+        if (c.dialect == 1 && noeDualTake(c, "as")) || (c.dialect == 2 && noeDualTake(c, "label")) {
+            p.projectionAliases[i] = noeDualName(c)
+            if p.projectionAliases[i] == "" { return false }
+        }
         if !noeDualTake(c, ",") { return true }
     }
     return false
@@ -511,6 +518,36 @@ function noeDualReadCall(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     }
     noeDualTake(c, ";")
     return c.kind == 0
+}
+// SQLAlchemy emits table-level single-column constraints after column definitions.
+function noeDualTableConstraint(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    if noeDualTake(c, "constraint") {
+        if noeDualName(c) == "" { return false }
+    }
+    let kind: int = 0
+    if noeDualTake(c, "primary") { if !noeDualTake(c, "key") { return false } kind = 1 }
+    else if noeDualTake(c, "unique") { kind = 2 }
+    else if noeDualTake(c, "foreign") { if !noeDualTake(c, "key") { return false } kind = 3 }
+    else { return false }
+    if !noeDualTake(c, "(") { return false }
+    let name: string = noeDualName(c)
+    if name == "" || !noeDualTake(c, ")") { return false }
+    let i: usize = 0 as usize
+    while i < p.count && p.fields[i].name != name { i = i + 1 as usize }
+    if i == p.count { return false }
+    let f: *NoeDualField = &p.fields[i]
+    if kind == 1 {
+        if f.primary || f.kind != noeTypeInt() { return false }
+        f.primary = true; f.required = true
+    } else if kind == 2 { f.unique = true }
+    else {
+        if f.refTable != "" || f.kind != noeTypeInt() || !noeDualTake(c, "references") { return false }
+        f.refTable = noeDualName(c)
+        if f.refTable == "" || !noeDualTake(c, "(") { return false }
+        f.refColumn = noeDualName(c)
+        if f.refColumn == "" || !noeDualTake(c, ")") { return false }
+    }
+    return true
 }
 function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     if noeDualTake(c, "call") { p.operation = 15; return noeDualReadCall(c, p) }
@@ -597,16 +634,25 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
             if !noeDualTake(c, "{") { return false }
             close = "}"
         }
-        let keys: usize = 0 as usize
         while true {
-            if p.count >= 16 as usize { return false }
-            let i: usize = p.count
-            if !noeDualReadField(c, &p.fields[i]) { return false }
-            if !noeDualAddName(p, p.fields[i].name) { return false }
-            if p.fields[i].primary { keys = keys + 1 as usize }
+            if c.dialect == 1 && (noeDualIs(c, "primary") || noeDualIs(c, "unique") || noeDualIs(c, "foreign") || noeDualIs(c, "constraint")) {
+                if !noeDualTableConstraint(c, p) { return false }
+            } else {
+                if p.count >= 16 as usize { return false }
+                let i: usize = p.count
+                if !noeDualReadField(c, &p.fields[i]) { return false }
+                if !noeDualAddName(p, p.fields[i].name) { return false }
+            }
             if !noeDualTake(c, ",") { break }
         }
-        if keys > 1 as usize || !noeDualTake(c, close) { return false }
+        let keys: usize = 0 as usize
+        let i: usize = 0 as usize
+        while i < p.count {
+            if p.fields[i].primary { keys = keys + 1 as usize }
+            if p.fields[i].auto && !p.fields[i].primary { return false }
+            i = i + 1 as usize
+        }
+        if p.count == 0 as usize || keys > 1 as usize || !noeDualTake(c, close) { return false }
     } else if p.operation == 2 {
         if c.dialect == 1 {
             if !noeDualTake(c, "(") || !noeDualReadNames(c, p) || !noeDualTake(c, ")") ||
@@ -2109,6 +2155,12 @@ export function noeDualRender(p: *NoeDualPlan, dialect: int): string {
         if name == "" { return "" }
         if i > 0 as usize { names = names + ", "; vals = vals + ", "; pairs = pairs + ", " }
         names = names + name
+        if p.operation == 3 && p.projectionAliases[i] != "" {
+            let alias: string = noeDualRenderName(p.projectionAliases[i], dialect)
+            if alias == "" { return "" }
+            if dialect == 1 { names = names + " as " + alias }
+            else { names = names + " label " + alias }
+        }
         if p.operation == 2 || p.operation == 4 {
             let v: string = noeDualRenderLiteral(&p.values[i], dialect)
             if v == "" { return "" }
