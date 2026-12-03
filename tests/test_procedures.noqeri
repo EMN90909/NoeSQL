@@ -31,6 +31,13 @@ function main(): void {
     args[1].kind = noeTypeBool(); args[1].parameter = 0 as usize; args[1].cell.isNull = false; args[1].cell.boolVal = true
     require(noeDualSessionExecuteBound(&engine, &session, "CALL add_event($1, $2)", 1, slice(args), &result) == 0 as isize, "bound routine values")
     require(noeDualSessionExecute(&engine, &session, "INSERT INTO events (name) VALUES ('generated') RETURNING events.id, events.name", 1, &result) == 0 as isize && result.returningCount == 2 as usize && result.returningValues[0].intVal > 0 as i64 && result.returningValues[1].textVal == "generated", "returning generated values")
+    require(noeDualSessionExecute(&engine, &session, "CREATE PROCEDURE standard_add(text) LANGUAGE SQL AS $$ INSERT INTO events (name, active) VALUES ($1, false); UPDATE events SET active = true WHERE name = $1; $$", 1, &result) == 0 as isize, "SQL standard procedure body")
+    require(noeDualSessionExecute(&engine, &session, "CALL standard_add('standard; body')", 1, &result) == 0 as isize && result.affected == 2 as usize, "standard procedure executes")
+    require(noeDualSessionExecute(&engine, &session, "CREATE PROCEDURE quoted_body() AS $$ INSERT INTO events (name) VALUES ('a;b'); $$ LANGUAGE SQL", 1, &result) == 0 as isize, "quoted semicolon preserved")
+    require(noeDualSessionExecute(&engine, &session, "CALL quoted_body()", 1, &result) == 0 as isize, "zero argument standard procedure")
+    require(noeDualSessionExecute(&engine, &session, "CREATE PROCEDURE rejected() LANGUAGE SQL AS $$ DROP TABLE events; $$", 1, &result) < 0 as isize, "DDL in routine rejected")
+    require(noeDualSessionExecute(&engine, &session, "DROP PROCEDURE quoted_body", 1, &result) == 0 as isize, "drop standard procedure")
+    require(noeDualSessionExecute(&engine, &session, "DROP PROCEDURE standard_add", 1, &result) == 0 as isize, "drop standard procedure")
     require(noeWalEngineCheckpoint(&engine) == 0 as isize && engine.db.snapshotFormat == 7, "procedure checkpoint")
     require(noeWalEngineClose(&engine) == 0 as isize, "close")
     require(noeWalEngineOpen(&engine, path) == 0 as isize && engine.db.procedureCount == 2 as usize, "routine catalog cold reopen")
