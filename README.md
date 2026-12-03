@@ -186,6 +186,10 @@ Create a **new** database directory with a separate disk format. Existing databa
 
 ```bash
 ./bin/noesql disk-init large.noeql
+./bin/noesql sql large.noeql 'CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL)'
+./bin/noesql noeql large.noeql 'users add {name: "Alice"}'
+./bin/noesql sql large.noeql 'SELECT COUNT(*) FROM users'
+./bin/noesql sql large.noeql 'SELECT * FROM users LIMIT 100000'
 ./bin/noesql noeql large.noeql 'model kv cache put {"key":"session","value":42}'
 ./bin/noesql noeql large.noeql 'model kv cache get {"key":"session"}'
 ./bin/noesql noeql large.noeql 'model doc people put {"key":"alice","value":{"name":"Alice"}}'
@@ -195,11 +199,13 @@ Create a **new** database directory with a separate disk format. Existing databa
 ./bin/noesql disk-vacuum large.noeql
 ```
 
-Only basic document and key-value put/get/delete and explicit binary file commands are supported by this disk profile. Other model operations and SQL fail closed. Vector/graph/time-series/relational execution and legacy database migration remain outstanding. The existing engine still has 512-row/16-table limits. The disk profile uses an append-only copy-on-write store, bounded page cache, overflow pages (16 MiB per value), and exclusive offline vacuum. File import/export is intended for trusted local paths; import from a stable input file and export to a new file outside the database directory.
+The disk profile supports basic relational SQL and NoeQL (CREATE/DROP TABLE, INSERT, SELECT, COUNT, UPDATE and DELETE), document and key-value put/get/delete, and explicit binary file commands. Relational table and row counts have no fixed in-memory array quota; capacity follows disk space, filesystem and file-offset/sequence bounds. The legacy engine retains its 512-row/16-table limits. Advanced SQL (joins, sorts, foreign keys, views, procedures, and grouped aggregates), graph/vector/time-series execution, and automatic legacy migration remain outstanding. The disk profile uses an append-only copy-on-write store, bounded page cache, overflow pages (16 MiB per value), and exclusive offline vacuum. File import/export is intended for trusted local paths; import from a stable input file and export to a new file outside the database directory.
 
 ```bash
 make test-storage-local NOQERI=/absolute/path/to/noqeri
 make qualify-storage-scale NOQERI=/absolute/path/to/noqeri NOESQL_SCALE_ROWS=100000
 ```
 
-The scale harness accepts 1,000–1,000,000 rows and reports write/reopen/sample-read times plus peak RSS when GNU time is installed. It is unexecuted here; neither native qualification nor production-scale performance is established. See [format details and release gates](Doc/NOESQL_MODEL_STORAGE_HARDENING.md).
+The relational regression source creates 64 tables and inserts 2,048 rows into one table, then verifies streaming SELECT above the old cap, reopen, update, delete, uniqueness and drop/recreate. The separate record-store scale harness accepts 1,000–1,000,000 rows and reports write/reopen/sample-read times plus peak RSS when GNU time is installed. It is unexecuted here; neither native qualification nor production-scale performance is established. See [format details and release gates](Doc/NOESQL_MODEL_STORAGE_HARDENING.md).
+
+The current disk relational profile retains the 16-column schema limit, 512-byte text-field limit and 1,024-byte statement parser limit; it rejects foreign keys and updates to primary/unique fields rather than silently bypassing constraints. INSERT with generated SERIAL avoids full uniqueness scans on that generated key. Other uniqueness checks and dirty-history queries can be expensive because row/catalog chains are linear; offline vacuum resets compacted table histories. Streaming SELECT emits row lines followed by the ROWS count. These are capacity changes, not a verified throughput or production readiness claim.

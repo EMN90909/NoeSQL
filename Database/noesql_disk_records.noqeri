@@ -3,8 +3,8 @@ import "noesql_disk_catalog.noqeri"
 
 // NREC1 immutable record revisions. Each page stores a key and a value,
 // or a deletion tombstone. Collection root is a linked chain of revisions;
-// lookups stream using bounded cache memory. No integrated SQL executor,
-// secondary index or concurrent readers yet.
+// lookups stream using bounded cache memory. Basic relational execution
+// is implemented separately; no secondary index or concurrent readers yet.
 extern function stringToBytes(s: string,dst: *u8,maxLen: usize): usize
 extern function bytesToString(src: *u8,len: usize): string
 extern function intToString(val: i64): string
@@ -222,6 +222,34 @@ export function noeDiskCompact(src: *NoeDiskPager,dst: *NoeDiskPager,out: *u64):
             if s==1 as isize {
                 let newRoot: u64=0 as u64
                 let revision: u64=current
+                // Relational compaction removes old row versions and keeps
+                // @meta at the head, so later scans need no revision dedup.
+                if kind==3 as u8 {
+                    let meta: [u8;1048]
+                    let n: usize=0 as usize
+                    if noeDiskRecordGet(src,current,"@meta",slice(meta),&n)!=0 as isize || n<=24 as usize || meta[0]!=78 as u8 || meta[1]!=82 as u8 || meta[2]!=84 as u8 || meta[3]!=49 as u8 || (meta[4]!=1 as u8 && meta[4]!=2 as u8) || meta[5]>1 as u8 || meta[6]!=0 as u8 || meta[7]!=0 as u8 { return -3 as isize }
+                    let live: u64=noeRecGet64(&meta[0],16 as usize)
+                    let seq: u64=noeRecGet64(&meta[0],8 as usize)
+                    if live>seq || seq>9223372036854775807 as u64 { return -3 as isize }
+                    let seen: u64=0 as u64
+                    let id: u64=0 as u64
+                    let rowKey: string=""
+                    while true {
+                        s=noeDiskTableNext(src,current,&revision,meta[5]==0 as u8,&rowKey,&id)
+                        if s==1 as isize { break }
+                        if s!=0 as isize || seen>=live { return -3 as isize }
+                        let newId: u64=0 as u64
+                        s=noeRecCopy(src,dst,id,newRoot,&newId)
+                        if s!=0 as isize { return s }
+                        newRoot=newId;seen=seen+1 as u64
+                    }
+                    if seen!=live { return -3 as isize }
+                    meta[5]=0 as u8
+                    let newId: u64=0 as u64
+                    s=noeDiskRecordSet(dst,newRoot,"@meta",slice(&meta[0],n),false,&newId)
+                    if s!=0 as isize { return s }
+                    newRoot=newId
+                }
                 while revision!=0 as u64 {
                     if !noeRecHeader(src,revision,slice(r)) { return -3 as isize }
                     let prev: u64=noeRecGet64(&r[0],8 as usize)
