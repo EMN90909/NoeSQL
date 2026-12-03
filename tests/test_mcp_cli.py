@@ -13,7 +13,7 @@ class McpCliTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = pathlib.Path(self.temp.name)
-        self.db = self.root / "test database"
+        self.db = self.root / "test database.noeql"
         self.db.mkdir()
         (self.db / "HEAD").touch()
         self.mock = self.root / "mock"
