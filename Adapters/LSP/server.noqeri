@@ -5,18 +5,7 @@ import "../../../Noqeri/Lib/std/file.noqeri"
 
 // Bounded LSP server, full-text sync and UTF-16 positions. No database
 // access, filesystem reads, command execution or editor-side dependencies.
-record NoeLspDocument {
-    used: bool
-    uri: string
-    text: string
-    version: i64
-}
-record NoeLspState {
-    started: bool
-    shutdown: bool
-    exiting: bool
-    documents: [NoeLspDocument; 8]
-}
+import "intelligence.noqeri"
 function noeLspSend(body: string): bool {
     let bytes: [u8; 65536]
     let framed: string = "Content-Length: " + noeIntToString(textLength(body) as i64) + "\r\n\r\n" + body
@@ -164,16 +153,19 @@ function noeLspDispatch(s: *NoeLspState, source: string): bool {
     if j.nodes[idNode].kind != 7 && j.nodes[idNode].kind != 8 { return noeLspError("null", -32600 as i64, "Invalid request id") }
     if method == "initialize" && !s.started {
         s.started = true
-        return noeLspResult(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"completionProvider\":{},\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"NoeQL Language Server\",\"version\":\"0.9.6\"}}")
+        return noeLspResult(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"hoverProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"keyword\",\"type\",\"class\",\"property\",\"string\",\"number\",\"operator\",\"parameter\",\"comment\"],\"tokenModifiers\":[]},\"full\":true},\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"NoeQL Language Server\",\"version\":\"0.9.6\"}}")
     }
     if !s.started { return noeLspError(id, -32002 as i64, "Server not initialized") }
     if s.shutdown { return noeLspError(id, -32600 as i64, "Server shut down") }
     if method == "shutdown" { s.shutdown = true; return noeLspResult(id, "null") }
     let td: usize = noeMcpMember(&j, p, "textDocument")
     let idx: isize = noeLspFind(s, noeJsonString(&j, td, "uri"))
-    if method == "textDocument/completion" {
+    if method == "textDocument/completion" || method == "textDocument/definition" || method == "textDocument/hover" || method == "textDocument/semanticTokens/full" {
         if idx < 0 as isize { return noeLspError(id, -32602 as i64, "Document not open") }
-        return noeLspResult(id, "[{\"label\":\"table\",\"kind\":14},{\"label\":\"get\",\"kind\":14},{\"label\":\"add\",\"kind\":14},{\"label\":\"set\",\"kind\":14},{\"label\":\"where\",\"kind\":14},{\"label\":\"join\",\"kind\":14},{\"label\":\"take\",\"kind\":14},{\"label\":\"sort\",\"kind\":14},{\"label\":\"drop\",\"kind\":14},{\"label\":\"view\",\"kind\":14},{\"label\":\"procedure\",\"kind\":14},{\"label\":\"call\",\"kind\":14}]")
+        let doc: *NoeLspDocument = &s.documents[idx as usize]
+        if method == "textDocument/completion" { return noeLspResult(id, noeLspCompletion(s, doc)) }
+        if method == "textDocument/semanticTokens/full" { return noeLspResult(id, noeLspSemantic(doc)) }
+        return noeLspResult(id, noeLspResolve(s, doc, &j, p, method == "textDocument/hover"))
     }
     if method == "textDocument/formatting" {
         if idx < 0 as isize { return noeLspError(id, -32602 as i64, "Document not open") }
