@@ -1,0 +1,74 @@
+module noqeri.database.noesql.model_api
+import "noesql_analytics_models.noqeri"
+
+function noeModelArgInt(j: *NoeMcpJson, root: usize, key: string, out: *i64): bool {
+    let n: usize = noeMcpMember(j, root, key)
+    return n != 0 as usize && j.nodes[n].kind == 8 && noeDualParseInteger(j.nodes[n].value, out)
+}
+export function noeModelIsMutation(op: string): bool {
+    return op == "put" || op == "delete" || op == "vertex" || op == "edge" || op == "delete_vertex" || op == "delete_edge" || op == "append"
+}
+export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *string): isize {
+    let j: NoeMcpJson
+    let root: usize = noeMcpParse(source, &j)
+    if root == 0 as usize || j.nodes[root].kind != 1 { return -321 as isize }
+    let model: string = noeJsonString(&j, root, "model")
+    let collection: string = noeJsonString(&j, root, "collection")
+    let op: string = noeJsonString(&j, root, "op")
+    let key: string = noeJsonString(&j, root, "key")
+    if noeModelName(model, collection) == "" { return -321 as isize }
+    let value: string = noeJsonRender(&j, noeMcpMember(&j, root, "value"))
+    out[0] = "{\"ok\":true}"
+    if op == "get" { return noeModelGet(engine, model, collection, key, out) }
+    if op == "delete" { return noeModelRemove(engine, model, collection, key) }
+    if op == "put" {
+        if model == "doc" { return noeDocumentPut(engine, collection, key, value) }
+        if model == "kv" { return noeKvPut(engine, collection, key, value) }
+        if model == "vec" { return noeVectorPut(engine, collection, key, value) }
+    }
+    if model == "doc" && op == "find" {
+        let path: [string; 8]
+        let n: usize = noeMcpMember(&j, root, "path")
+        if n == 0 as usize || j.nodes[n].kind != 3 { return -321 as isize }
+        let at: usize = j.nodes[n].first
+        let count: usize = 0 as usize
+        while at != 0 as usize {
+            if count >= 8 as usize || j.nodes[at].kind != 7 { return -321 as isize }
+            path[count] = j.nodes[at].value
+            count = count + 1 as usize
+            at = j.nodes[at].next
+        }
+        return noeDocumentFind(engine, collection, slice(&path[0], count), value, out)
+    }
+    let id: i64 = 0 as i64
+    let a: i64 = 0 as i64
+    let b: i64 = 0 as i64
+    if model == "graph" {
+        if !noeModelArgInt(&j, root, "id", &id) { return -321 as isize }
+        if op == "vertex" { return noeGraphVertex(engine, collection, id, value) }
+        if op == "edge" {
+            if !noeModelArgInt(&j, root, "from", &a) || !noeModelArgInt(&j, root, "to", &b) { return -321 as isize }
+            return noeGraphEdge(engine, collection, id, a, b, value)
+        }
+        if op == "delete_vertex" || op == "delete_edge" { return noeGraphRemove(engine, collection, id, op == "delete_vertex") }
+        if op == "traverse" {
+            if !noeModelArgInt(&j, root, "depth", &a) || a < 0 as i64 || a > 32 as i64 { return -321 as isize }
+            return noeGraphTraverse(engine, collection, id, a as usize, out)
+        }
+    }
+    if model == "vec" && op == "search" {
+        if !noeModelArgInt(&j, root, "k", &a) || a < 1 as i64 || a > 32 as i64 { return -321 as isize }
+        return noeVectorSearch(engine, collection, value, a as usize, out)
+    }
+    if model == "ts" {
+        if op == "append" {
+            if !noeModelArgInt(&j, root, "timestamp", &a) || !noeModelArgInt(&j, root, "sample", &b) { return -321 as isize }
+            return noeSeriesAppend(engine, collection, a, b, value)
+        }
+        if op == "range" || op == "aggregate" {
+            if !noeModelArgInt(&j, root, "first", &a) || !noeModelArgInt(&j, root, "last", &b) { return -321 as isize }
+            return noeSeriesRange(engine, collection, a, b, op == "aggregate", out)
+        }
+    }
+    return -321 as isize
+}
