@@ -1291,7 +1291,7 @@ export function noeWalEngineOpenExisting(engine: *NoeWalEngine, path: string): i
     return noeWalEngineOpenMode(engine, path, false)
 }
 function noeWalEngineOpenMode(engine: *NoeWalEngine, path: string, allowCreate: bool): isize {
-    if engine == null || path == "" { return -1 as isize }
+    if engine == null || path == "" || fs_exists(path+"/ROOT") || fs_exists(path+"/PAGER.lock") { return -1 as isize }
     noeWalEngineInit(engine)
     engine.dbPath = path
 

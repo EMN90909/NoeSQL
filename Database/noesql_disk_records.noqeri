@@ -7,6 +7,7 @@ import "noesql_disk_catalog.noqeri"
 // secondary index or concurrent readers yet.
 extern function stringToBytes(s: string,dst: *u8,maxLen: usize): usize
 extern function bytesToString(src: *u8,len: usize): string
+extern function intToString(val: i64): string
 function noeRecPut64(b: *u8,at: usize,x: u64): void {
     let i: usize=0 as usize
     while i<8 as usize { b[at+i]=(x%256 as u64) as u8;x=x/256 as u64;i=i+1 as usize }
@@ -241,4 +242,22 @@ export function noeDiskCompact(src: *NoeDiskPager,dst: *NoeDiskPager,out: *u64):
     }
     out[0]=catalog
     return 0 as isize
+}
+
+// Vacuum holds the source's exclusive lock through live-copy and root
+// publication. A leftover staging directory is never reused automatically.
+export function noeDiskVacuum(p: *NoeDiskPager,reclaimed: *u64): isize {
+    reclaimed[0]=0 as u64
+    if !p.opened || p.poisoned || p.staged!=p.count || p.generation>=9223372036854775807 as u64 { return -1 as isize }
+    let stage: string=p.dir+"/.vacuum-"+intToString((p.generation+1 as u64) as i64)
+    if fs_exists(stage) || fs_create_directory(stage)<0 as isize { return -2 as isize }
+    let q: NoeDiskPager
+    let s: isize=noeDiskOpen(&q,stage,true)
+    if s!=0 as isize { return s }
+    let root: u64=0 as u64
+    s=noeDiskCompact(p,&q,&root)
+    if s==0 as isize { s=noeDiskCommit(&q,root) }
+    if s==0 as isize { s=noeDiskInstallCompact(p,&q,reclaimed) }
+    noeDiskClose(&q)
+    return s
 }
