@@ -106,7 +106,7 @@ function noeDualAlpha(c: u8): bool {
 }
 function noeDualDigit(c: u8): bool { return c >= 48 as u8 && c <= 57 as u8 }
 // Accumulate negatively so INT64_MIN is representable, without signed overflow.
-function noeDualParseInteger(source: string, out: *i64): bool {
+export function noeDualParseInteger(source: string, out: *i64): bool {
     let buf: [u8; 20]
     let n: usize = textLength(source)
     if out == null || n == 0 as usize || n > 20 as usize { return false }
@@ -793,7 +793,7 @@ function noeDualCteAllows(p: *NoeDualPlan, name: string): bool {
     }
     return false
 }
-function noeDualCteCheck(p: *NoeDualPlan): bool {
+export function noeDualCteCheck(p: *NoeDualPlan): bool {
     if p.operation != 3 || p.table != p.cteName || p.joinTable != "" || p.predicate == 9 { return false }
     if p.hasWhere && !noeDualCteAllows(p, p.whereName) { return false }
     if !noeDualCteAllows(p, p.sortName) || !noeDualCteAllows(p, p.windowPartition) || !noeDualCteAllows(p, p.windowOrder) { return false }
@@ -1187,7 +1187,7 @@ function noeDualAggregate(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPl
 
 // Resolve one qualified identifier against the two catalog entries.
 // Unqualified names are allowed only when unique across both tables.
-function noeDualJoinColumn(db: *NoeDatabaseState, left: usize, right: usize, p: *NoeDualPlan, name: string, side: *int): isize {
+export function noeDualJoinColumn(db: *NoeDatabaseState, left: usize, right: usize, p: *NoeDualPlan, name: string, side: *int): isize {
     let buf: [u8; 127]
     let n: usize = textLength(name)
     if n == 0 as usize || n > 127 as usize || stringToBytes(name, &buf[0], 127 as usize) != n { return -302 as isize }
