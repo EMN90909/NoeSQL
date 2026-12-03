@@ -1,0 +1,38 @@
+import "../Database/noesql_disk_records.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+function require(ok: bool): void { if !ok { let trap: *u8=0 as *u8;print(trap[0]) } }
+function main(): void {
+    let dir: string="tmp_disk_vacuum"
+    fs_remove_tree(dir)
+    require(fs_create_directory(dir)>=0 as isize)
+    let p: NoeDiskPager
+    require(noeDiskOpen(&p,dir,true)==0 as isize)
+    let a: [u8;1]=[1 as u8]
+    let b: [u8;1]=[2 as u8]
+    let empty: [u8;0]
+    let out: [u8;1]
+    let used: usize=0 as usize
+    let root: u64=0 as u64
+    require(noeDiskCollectionSet(&p,p.root,"kv",1 as u8,"a",slice(a),false,&root)==0 as isize)
+    require(noeDiskCollectionSet(&p,root,"kv",1 as u8,"a",slice(b),false,&root)==0 as isize)
+    require(noeDiskCollectionSet(&p,root,"kv",1 as u8,"b",slice(a),false,&root)==0 as isize)
+    require(noeDiskCollectionSet(&p,root,"kv",1 as u8,"b",slice(empty),true,&root)==0 as isize)
+    require(noeDiskCommit(&p,root)==0 as isize)
+    let before: u64=p.count
+    let freed: u64=0 as u64
+    require(noeDiskVacuum(&p,&freed)==0 as isize && freed>0 as u64 && p.count+freed==before)
+    require(!fs_exists(dir+"/PAGES") && p.epoch>0 as u64)
+    noeDiskClose(&p)
+    require(noeDiskOpen(&p,dir,false)==0 as isize)
+    require(noeDiskCollectionGet(&p,p.root,"kv",1 as u8,"a",slice(out),&used)==0 as isize && out[0]==2 as u8)
+    require(noeDiskCollectionGet(&p,p.root,"kv",1 as u8,"b",slice(out),&used)==1 as isize)
+    require(noeDiskCollectionSet(&p,p.root,"kv",1 as u8,"c",slice(a),false,&root)==0 as isize)
+    require(noeDiskCommit(&p,root)==0 as isize)
+    require(noeDiskVacuum(&p,&freed)==0 as isize)
+    noeDiskClose(&p)
+    require(noeDiskOpen(&p,dir,false)==0 as isize)
+    require(noeDiskCollectionGet(&p,p.root,"kv",1 as u8,"c",slice(out),&used)==0 as isize && out[0]==1 as u8)
+    noeDiskClose(&p);fs_remove_tree(dir)
+    print("disk vacuum qualification passed")
+}
+main()

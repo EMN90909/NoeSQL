@@ -1,0 +1,99 @@
+module noqeri.database.noesql.slotted_page
+// NPG1, 4096-byte heap page. Header: magic, slot count (u16), free
+// payload start (u16), eight reserved zero bytes. Slot entries are
+// offset/length pairs (u16). Slots are stable until page reclamation;
+// deleted slots are tombstones and deliberately not reused.
+function noePageGet16(p: []u8,at: usize): usize {
+    return p[at] as usize+(p[at+1 as usize] as usize)*256 as usize
+}
+function noePagePut16(p: []u8,at: usize,n: usize): void {
+    p[at]=(n%256 as usize) as u8;p[at+1 as usize]=(n/256 as usize) as u8
+}
+export function noePageInit(p: []u8): bool {
+    if len(p)!=4096 as usize { return false }
+    let i: usize=0 as usize
+    while i<len(p) { p[i]=0 as u8;i=i+1 as usize }
+    p[0]=78 as u8;p[1]=80 as u8;p[2]=71 as u8;p[3]=49 as u8
+    noePagePut16(p,6 as usize,4096 as usize)
+    return true
+}
+export function noePageValid(p: []u8): bool {
+    if len(p)!=4096 as usize || p[0]!=78 as u8 || p[1]!=80 as u8 || p[2]!=71 as u8 || p[3]!=49 as u8 { return false }
+    let n: usize=noePageGet16(p,4 as usize)
+    let free: usize=noePageGet16(p,6 as usize)
+    if n>1020 as usize || free>4096 as usize || free<16 as usize+n*4 as usize { return false }
+    let i: usize=8 as usize
+    while i<16 as usize { if p[i]!=0 as u8 { return false };i=i+1 as usize }
+    let occupied: [bool;4096]
+    i=0 as usize
+    while i<4096 as usize { occupied[i]=false;i=i+1 as usize }
+    i=0 as usize
+    let total: usize=0 as usize
+    while i<n {
+        let at: usize=16 as usize+i*4 as usize
+        let off: usize=noePageGet16(p,at)
+        let size: usize=noePageGet16(p,at+2 as usize)
+        if size==0 as usize { if off!=0 as usize { return false } }
+        else {
+            if off<free || off>4096 as usize || size>4096 as usize-off { return false }
+            let j: usize=off
+            while j<off+size {
+                if occupied[j] { return false }
+                occupied[j]=true;j=j+1 as usize
+            }
+            total=total+size
+        }
+        i=i+1 as usize
+    }
+    return total==4096 as usize-free
+}
+// Caller must pass non-aliasing input/output slices. Returns slot ordinal.
+export function noePageInsert(p: []u8,data: []u8): isize {
+    if !noePageValid(p) || len(data)==0 as usize { return -1 as isize }
+    let n: usize=noePageGet16(p,4 as usize)
+    let free: usize=noePageGet16(p,6 as usize)
+    let directory: usize=16 as usize+(n+1 as usize)*4 as usize
+    if directory>free || len(data)>free-directory { return -2 as isize }
+    let off: usize=free-len(data)
+    let i: usize=0 as usize
+    while i<len(data) { p[off+i]=data[i];i=i+1 as usize }
+    noePagePut16(p,16 as usize+n*4 as usize,off)
+    noePagePut16(p,18 as usize+n*4 as usize,len(data))
+    noePagePut16(p,4 as usize,n+1 as usize)
+    noePagePut16(p,6 as usize,off)
+    return n as isize
+}
+export function noePageRead(p: []u8,slot: usize,out: []u8): isize {
+    if !noePageValid(p) || slot>=noePageGet16(p,4 as usize) { return -1 as isize }
+    let at: usize=16 as usize+slot*4 as usize
+    let off: usize=noePageGet16(p,at)
+    let size: usize=noePageGet16(p,at+2 as usize)
+    if size==0 as usize || size>len(out) { return -2 as isize }
+    let i: usize=0 as usize
+    while i<size { out[i]=p[off+i];i=i+1 as usize }
+    return size as isize
+}
+export function noePageDelete(p: []u8,slot: usize): bool {
+    if !noePageValid(p) || slot>=noePageGet16(p,4 as usize) { return false }
+    let at: usize=16 as usize+slot*4 as usize
+    let off: usize=noePageGet16(p,at)
+    let size: usize=noePageGet16(p,at+2 as usize)
+    if size==0 as usize { return false }
+    let free: usize=noePageGet16(p,6 as usize)
+    // Move lower-address records upward; backward copy tolerates overlap.
+    let i: usize=off
+    while i>free { i=i-1 as usize;p[i+size]=p[i] }
+    i=free
+    while i<free+size { p[i]=0 as u8;i=i+1 as usize }
+    let n: usize=noePageGet16(p,4 as usize)
+    i=0 as usize
+    while i<n {
+        let a: usize=16 as usize+i*4 as usize
+        let other: usize=noePageGet16(p,a)
+        if i!=slot && noePageGet16(p,a+2 as usize)>0 as usize && other<off { noePagePut16(p,a,other+size) }
+        i=i+1 as usize
+    }
+    noePagePut16(p,at,0 as usize);noePagePut16(p,at+2 as usize,0 as usize)
+    noePagePut16(p,6 as usize,free+size)
+    return true
+}

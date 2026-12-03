@@ -6,7 +6,7 @@ function noeModelArgInt(j: *NoeMcpJson, root: usize, key: string, out: *i64): bo
     return n != 0 as usize && j.nodes[n].kind == 8 && noeDualParseInteger(j.nodes[n].value, out)
 }
 export function noeModelIsMutation(op: string): bool {
-    return op == "put" || op == "delete" || op == "vertex" || op == "edge" || op == "delete_vertex" || op == "delete_edge" || op == "append" || op == "patch" || op == "schema" || op == "put_ttl" || op == "cas" || op == "increment" || op == "prune"
+    return op == "put" || op == "delete" || op == "vertex" || op == "edge" || op == "delete_vertex" || op == "delete_edge" || op == "append" || op == "patch" || op == "schema" || op == "put_ttl" || op == "cas" || op == "increment" || op == "prune" || op == "retention" || op == "index" || op == "sweep"
 }
 export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *string): isize {
     let j: NoeMcpJson
@@ -20,7 +20,10 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
     let value: string = noeJsonRender(&j, noeMcpMember(&j, root, "value"))
     out[0] = "{\"ok\":true}"
     if op == "get" { return noeModelGet(engine, model, collection, key, out) }
-    if op == "delete" { return noeModelRemove(engine, model, collection, key) }
+    if op == "delete" {
+        if model=="vecf" { return noeFloatVectorRemove(engine,collection,key) }
+        return noeModelRemove(engine, model, collection, key)
+    }
     if op == "put" {
         if model == "doc" { return noeDocumentPut(engine, collection, key, value) }
         if model == "kv" { return noeKvPut(engine, collection, key, value) }
@@ -43,7 +46,7 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
         if !noeModelArgInt(&j,root,"delta",&delta) { return -321 as isize }
         return noeKvAtomic(engine,collection,key,"","",delta,true,out)
     }
-    if model == "doc" && op == "find" {
+    if model == "doc" && (op == "find" || op=="index") {
         let path: [string; 8]
         let n: usize = noeMcpMember(&j, root, "path")
         if n == 0 as usize || j.nodes[n].kind != 3 { return -321 as isize }
@@ -55,12 +58,14 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
             count = count + 1 as usize
             at = j.nodes[at].next
         }
+        if op=="index" { return noeDocumentIndex(engine,collection,slice(&path[0],count)) }
         return noeDocumentFind(engine, collection, slice(&path[0], count), value, out)
     }
     let id: i64 = 0 as i64
     let a: i64 = 0 as i64
     let b: i64 = 0 as i64
     if model == "graph" {
+        if op=="index" { return noeGraphIndex(engine,collection) }
         if !noeModelArgInt(&j, root, "id", &id) { return -321 as isize }
         if op == "vertex" { return noeGraphVertex(engine, collection, id, value) }
         if op == "edge" {
@@ -87,11 +92,25 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
         if !noeModelArgInt(&j, root, "k", &a) || a < 1 as i64 || a > 32 as i64 { return -321 as isize }
         return noeVectorSearch(engine, collection, value, a as usize, out)
     }
+    if model == "vecf" && op == "index" { return noeFloatHnswReindex(engine,collection) }
+    if model == "vecf" && op == "hnsw" {
+        let ef: i64=64 as i64
+        if !noeModelArgInt(&j,root,"k",&a) || a<1 as i64 || a>32 as i64 { return -321 as isize }
+        if noeMcpMember(&j,root,"efSearch")!=0 as usize && !noeModelArgInt(&j,root,"efSearch",&ef) { return -321 as isize }
+        if ef<a || ef>512 as i64 { return -321 as isize }
+        return noeFloatHnsw(engine,collection,value,a as usize,ef as usize,out)
+    }
     if model == "vecf" && op == "cosine" {
         if !noeModelArgInt(&j,root,"k",&a) || a < 1 as i64 || a > 32 as i64 { return -321 as isize }
         return noeFloatCosine(engine,collection,value,a as usize,out)
     }
     if model == "ts" {
+        if op=="sweep" { return noeSeriesSweep(engine,collection,out) }
+        if op == "retention" {
+            let ttl: i64 = 0 as i64
+            if !noeModelArgInt(&j,root,"retentionMs",&ttl) { return -321 as isize }
+            return noeSeriesRetention(engine,collection,ttl)
+        }
         if op == "prune" {
             let retention: i64 = 0 as i64
             let now: i64 = clockMillis()
@@ -120,7 +139,78 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
 // NoeQL model grammar: model <kind> <collection> <operation> {JSON members}
 // The body uses strict JSON values, with identity fields forbidden. A single
 // canonical model request is produced and used by both interfaces.
+// Short vector grammar: vector <collection> near [components] [top N] [ef N]
+// Index creation: vector <collection> index. Exact reference: vector ... exact.
+function noeVectorShort(source: string): string {
+    let bytes: [u8;1024]
+    let n: usize=textLength(source)
+    if n==0 as usize || n>1024 as usize || stringToBytes(source,&bytes[0],1024 as usize)!=n { return "" }
+    let pos: usize=0 as usize
+    let parts: [string;3]
+    let i: usize=0 as usize
+    while i<3 as usize {
+        while pos<n && bytes[pos]<=32 as u8 { pos=pos+1 as usize }
+        let begin: usize=pos
+        while pos<n && ((bytes[pos]>=97 as u8 && bytes[pos]<=122 as u8) || bytes[pos]==95 as u8 || (bytes[pos]>=48 as u8 && bytes[pos]<=57 as u8)) { pos=pos+1 as usize }
+        if begin==pos { return "" }
+        parts[i]=bytesToString(&bytes[begin],pos-begin)
+        if i<2 as usize && (pos==n || bytes[pos]>32 as u8) { return "" }
+        i=i+1 as usize
+    }
+    if parts[0]!="vector" || noeModelName("vecf",parts[1])=="" { return "" }
+    while pos<n && bytes[pos]<=32 as u8 { pos=pos+1 as usize }
+    let end: usize=n
+    while end>pos && bytes[end-1 as usize]<=32 as u8 { end=end-1 as usize }
+    if end>pos && bytes[end-1 as usize]==59 as u8 { end=end-1 as usize }
+    while end>pos && bytes[end-1 as usize]<=32 as u8 { end=end-1 as usize }
+    let prefix: string="{\"model\":\"vecf\",\"collection\":"+noeMcpQuote(parts[1])
+    if parts[2]=="index" {
+        if pos!=end { return "" }
+        return prefix+",\"op\":\"index\"}"
+    }
+    if parts[2]!="near" && parts[2]!="exact" { return "" }
+    if pos>=end || bytes[pos]!=91 as u8 { return "" }
+    let first: usize=pos
+    while pos<end && bytes[pos]!=93 as u8 { pos=pos+1 as usize }
+    if pos>=end { return "" }
+    pos=pos+1 as usize
+    let vector: string=bytesToString(&bytes[first],pos-first)
+    let j: NoeMcpJson
+    let root: usize=noeMcpParse(vector,&j)
+    if root==0 as usize || j.nodes[root].kind!=3 { return "" }
+    let node: usize=j.nodes[root].first
+    if node==0 as usize { return "" }
+    while node!=0 as usize { if j.nodes[node].kind!=8 { return "" };node=j.nodes[node].next }
+    let k: i64=10 as i64
+    let ef: i64=64 as i64
+    let hasTop: bool=false
+    let hasEf: bool=false
+    while pos<end {
+        if bytes[pos]>32 as u8 { return "" }
+        while pos<end && bytes[pos]<=32 as u8 { pos=pos+1 as usize }
+        if pos==end { break }
+        let begin: usize=pos
+        while pos<end && bytes[pos]>=97 as u8 && bytes[pos]<=122 as u8 { pos=pos+1 as usize }
+        if begin==pos || pos>=end || bytes[pos]>32 as u8 { return "" }
+        let option: string=bytesToString(&bytes[begin],pos-begin)
+        while pos<end && bytes[pos]<=32 as u8 { pos=pos+1 as usize }
+        let number: usize=pos
+        while pos<end && bytes[pos]>=48 as u8 && bytes[pos]<=57 as u8 { pos=pos+1 as usize }
+        let value: i64=0 as i64
+        if number==pos || !noeDualParseInteger(bytesToString(&bytes[number],pos-number),&value) { return "" }
+        if option=="top" && !hasTop { k=value;hasTop=true }
+        else if option=="ef" && !hasEf && parts[2]=="near" { ef=value;hasEf=true }
+        else { return "" }
+    }
+    if k<1 as i64 || k>32 as i64 || ef<k || ef>512 as i64 { return "" }
+    let op: string="hnsw"
+    if parts[2]=="exact" { op="cosine" }
+    return prefix+",\"op\":"+noeMcpQuote(op)+",\"value\":"+vector+",\"k\":"+noeIntToString(k)+",\"efSearch\":"+noeIntToString(ef)+"}"
+}
+
 export function noeModelCompile(source: string): string {
+    let short: string=noeVectorShort(source)
+    if short!="" { return short }
     let bytes: [u8;1024]
     let n: usize=textLength(source)
     if n==0 as usize || n>1024 as usize || stringToBytes(source,&bytes[0],1024 as usize)!=n { return "" }
@@ -159,12 +249,12 @@ export function noeModelCompile(source: string): string {
     return result+"}"
 }
 export function noeModelOperationValid(model: string,op: string): bool {
-    if model=="doc" { return op=="put" || op=="get" || op=="delete" || op=="find" || op=="patch" || op=="schema" }
+    if model=="doc" { return op=="put" || op=="get" || op=="delete" || op=="find" || op=="patch" || op=="schema" || op=="index" }
     if model=="kv" { return op=="put" || op=="get" || op=="delete" || op=="put_ttl" || op=="cas" || op=="increment" }
-    if model=="graph" { return op=="vertex" || op=="edge" || op=="delete_vertex" || op=="delete_edge" || op=="traverse" || op=="shortest" || op=="pattern" }
+    if model=="graph" { return op=="vertex" || op=="edge" || op=="delete_vertex" || op=="delete_edge" || op=="traverse" || op=="shortest" || op=="pattern" || op=="index" }
     if model=="vec" { return op=="put" || op=="get" || op=="delete" || op=="search" }
-    if model=="vecf" { return op=="put" || op=="get" || op=="delete" || op=="cosine" }
-    if model=="ts" { return op=="append" || op=="range" || op=="aggregate" || op=="delete" || op=="prune" || op=="downsample" }
+    if model=="vecf" { return op=="put" || op=="get" || op=="delete" || op=="cosine" || op=="hnsw" || op=="index" }
+    if model=="ts" { return op=="append" || op=="range" || op=="aggregate" || op=="delete" || op=="prune" || op=="downsample" || op=="retention" || op=="sweep" }
     return false
 }
 export function noeModelDispatchNoeQL(engine: *NoeWalEngine,source: string,out: *string): isize {

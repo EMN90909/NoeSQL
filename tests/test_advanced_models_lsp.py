@@ -52,11 +52,25 @@ class AdvancedModels(unittest.TestCase):
         time.sleep(.05)
         self.model("kv","cache","get",key="expired",ok=False)
 
+    def test_document_index(self):
+        self.model("doc","people","put",key="a",value={"name":"Alice"})
+        self.model("doc","people","put",key="b",value={"name":"Bob"})
+        self.model("doc","people","index",path=["name"])
+        r=self.model("doc","people","find",path=["name"],value="Alice")
+        self.assertEqual([x["key"] for x in r],["a"])
+        self.model("doc","people","patch",key="a",value={"name":"Bob"})
+        self.assertEqual(self.model("doc","people","find",path=["name"],value="Alice"),[])
+        self.assertEqual(len(self.model("doc","people","find",path=["name"],value="Bob")),2)
+        self.model("doc","people","delete",key="b")
+        self.model("doc","people","put",key="c",value={"name":"Bob"})
+        self.assertEqual([x["key"] for x in self.model("doc","people","find",path=["name"],value="Bob")],["a","c"])
+
     def test_weighted_graph(self):
         for i in (1,2,3):
             self.model("graph","network","vertex",id=i,value={})
         for i,a,b,w in ((1,1,2,2),(2,2,3,1),(3,1,3,10)):
             self.model("graph","network","edge",id=i,value={"weight":w},**{"from":a,"to":b})
+        self.model("graph","network","index")
         self.assertEqual(self.model("graph","network","shortest",id=1,target=3),{"cost":3,"path":[1,2,3]})
         self.assertEqual(len(self.model("graph","network","pattern",id=1,field="weight",value=10)),1)
 
@@ -70,6 +84,53 @@ class AdvancedModels(unittest.TestCase):
         self.assertEqual(r[1]["cosinePpm"],0)
         self.assertLessEqual(r[2]["cosinePpm"],-999999)
         self.model("vecf","embedding","cosine",value=[0,0],k=1,ok=False)
+
+    def test_bounded_hierarchical_vector_search(self):
+        for key,value in (("east",[1,0]),("north",[0,1]),("west",[-1,0]),("south",[0,-1])):
+            self.model("vecf","embedding","put",key=key,value=value)
+        self.invoke("noeql","vector embedding index")
+        short=json.loads(self.invoke("noeql","vector embedding near [1,0] top 1 ef 4").strip().splitlines()[-1])
+        self.assertEqual(short[0]["key"],"east")
+        self.model("vecf","embedding","put",key="northeast",value=[1,1])
+        added=json.loads(self.invoke("noeql","vector embedding near [1,1] top 1 ef 8").strip().splitlines()[-1])
+        self.assertEqual(added[0]["key"],"northeast")
+        self.model("vecf","embedding","put",key="northeast",value=[-1,-1])
+        replaced=json.loads(self.invoke("noeql","vector embedding near [-1,-1] top 1 ef 16").strip().splitlines()[-1])
+        self.assertEqual(replaced[0]["key"],"northeast")
+        self.assertIn("ROWS:1",self.invoke("sql","SELECT k FROM nm_hnsw_embedding WHERE k = '@ready'"))
+        self.model("vecf","embedding","put",key="northeast",value=[1,1])
+        self.invoke("noeql","vector embedding near [1,0] top 0",False)
+        self.invoke("noeql","vector embedding near [1,0] top 2 top 3",False)
+        exact=self.model("vecf","embedding","cosine",value=[1,0],k=1)
+        self.assertEqual(self.model("vecf","embedding","hnsw",value=[1,0],k=1,efSearch=4),exact)
+        self.model("vecf","embedding","delete",key="east")
+        result=self.model("vecf","embedding","hnsw",value=[1,0],k=3,efSearch=8)
+        self.assertNotIn("east",[x["key"] for x in result])
+        self.assertIn("ROWS:1",self.invoke("sql","SELECT k FROM nm_hnsw_embedding WHERE k = '@ready'"))
+        self.model("vecf","embedding","index")
+        result=self.model("vecf","embedding","hnsw",value=[1,0],k=3,efSearch=8)
+        self.assertNotIn("east",[x["key"] for x in result])
+        self.model("vecf","embedding","hnsw",value=[1,0],k=3,efSearch=1,ok=False)
+
+    def test_persistent_retention(self):
+        now=int(time.time()*1000)
+        self.model("ts","metrics","append",timestamp=1,sample=5,value={})
+        self.model("ts","metrics","append",timestamp=now,sample=7,value={})
+        self.model("ts","metrics","retention",retentionMs=60000)
+        self.assertEqual(self.model("ts","metrics","aggregate",first=0,last=9223372036854775807)["count"],1)
+        self.model("ts","metrics","append",timestamp=1,sample=8,value={},ok=False)
+        self.model("ts","metrics","delete",key="@retention",ok=False)
+        self.model("ts","metrics","retention",retentionMs=0)
+        self.model("ts","metrics","append",timestamp=1,sample=8,value={})
+        self.assertEqual(self.model("ts","metrics","aggregate",first=0,last=9223372036854775807)["count"],2)
+
+    def test_idle_sweep(self):
+        now=int(time.time()*1000)
+        self.model("ts","metrics","append",timestamp=now,sample=7,value={})
+        self.model("ts","metrics","retention",retentionMs=1000)
+        time.sleep(1.1)
+        self.assertEqual(self.model("ts","metrics","sweep")["deleted"],1)
+        self.assertEqual(self.model("ts","metrics","sweep")["deleted"],0)
 
     def test_downsample_and_prune(self):
         for t,v in ((10,1),(15,3),(20,7)):

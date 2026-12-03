@@ -1,0 +1,399 @@
+module noqeri.database.noesql.disk_records
+import "noesql_disk_catalog.noqeri"
+
+// NREC1 immutable record revisions. Each page stores a key and a value,
+// or a deletion tombstone. Collection root is a linked chain of revisions;
+// lookups stream using bounded cache memory. Basic relational execution
+// is implemented separately; no secondary index or concurrent readers yet.
+extern function stringToBytes(s: string,dst: *u8,maxLen: usize): usize
+extern function bytesToString(src: *u8,len: usize): string
+extern function intToString(val: i64): string
+function noeRecPut64(b: *u8,at: usize,x: u64): void {
+    let i: usize=0 as usize
+    while i<8 as usize { b[at+i]=(x%256 as u64) as u8;x=x/256 as u64;i=i+1 as usize }
+}
+function noeRecGet64(b: *u8,at: usize): u64 {
+    let n: u64=0 as u64
+    let i: usize=8 as usize
+    while i>0 as usize { i=i-1 as usize;n=n*256 as u64+b[at+i] as u64 }
+    return n
+}
+// Overflow records use immutable NOV1 pages with backward references.
+// Values are bounded to 16 MiB; individual payload chunks are 4072 bytes.
+// The record revision is appended last, so no committed forward pointers.
+function noeOverflowReadPage(p: *NoeDiskPager,id: u64,remaining: u64,b: []u8,next: *u64,n: *usize): isize {
+    if id==0 as u64 || remaining==0 as u64 || noeDiskRead(p,id,b)!=0 as isize { return -5 as isize }
+    if b[0]!=78 as u8 || b[1]!=79 as u8 || b[2]!=86 as u8 || b[3]!=49 as u8 { return -5 as isize }
+    let i: usize=4 as usize
+    while i<8 as usize { if b[i]!=0 as u8 { return -5 as isize };i=i+1 as usize }
+    next[0]=noeRecGet64(&b[0],8 as usize)
+    let size: u64=noeRecGet64(&b[0],16 as usize)
+    let expected: u64=remaining
+    if expected>4072 as u64 { expected=4072 as u64 }
+    if size!=expected || next[0]>=id || (remaining==size && next[0]!=0 as u64) || (remaining>size && next[0]==0 as u64) { return -5 as isize }
+    n[0]=size as usize
+    return 0 as isize
+}
+function noeOverflowAppend(p: *NoeDiskPager,value: []u8,root: *u64): isize {
+    root[0]=0 as u64
+    let end: usize=len(value)
+    let b: [u8;4096]
+    while end>0 as usize {
+        let start: usize=((end-1 as usize)/4072 as usize)*4072 as usize
+        let n: usize=end-start
+        let i: usize=0 as usize
+        while i<4096 as usize { b[i]=0 as u8;i=i+1 as usize }
+        b[0]=78 as u8;b[1]=79 as u8;b[2]=86 as u8;b[3]=49 as u8
+        noeRecPut64(&b[0],8 as usize,root[0]);noeRecPut64(&b[0],16 as usize,n as u64)
+        i=0 as usize
+        while i<n { b[24 as usize+i]=value[start+i];i=i+1 as usize }
+        let id: u64=0 as u64
+        let s: isize=noeDiskAppend(p,slice(b),&id)
+        if s!=0 as isize { return s }
+        root[0]=id;end=start
+    }
+    return 0 as isize
+}
+// Validate a record header, including version and overflow references.
+function noeRecHeader(p: *NoeDiskPager,id: u64,b: []u8): bool {
+    if noeDiskRead(p,id,b)!=0 as isize || b[0]!=78 as u8 || b[1]!=82 as u8 || b[2]!=69 as u8 || b[3]!=67 as u8 || b[4]!=1 as u8 || b[5]>2 as u8 || b[6]==0 as u8 || b[6]>128 as u8 || b[7]!=0 as u8 { return false }
+    let prev: u64=noeRecGet64(&b[0],8 as usize)
+    let n: u64=noeRecGet64(&b[0],16 as usize)
+    let k: usize=b[6] as usize
+    if prev>=id || n>16777216 as u64 { return false }
+    if b[5]==1 as u8 { return n==0 as u64 }
+    if b[5]==0 as u8 { return n<=4096 as u64-24 as u64-k as u64 }
+    let head: u64=noeRecGet64(&b[0],24 as usize+k)
+    return n>4096 as u64-24 as u64-k as u64 && head>0 as u64 && head<id
+}
+// Locate the newest revision, including tombstones. 1 means no revision.
+function noeRecLocate(p: *NoeDiskPager,root: u64,key: string,id: *u64,b: []u8): isize {
+    if textLength(key)==0 as usize || textLength(key)>128 as usize || root>p.staged { return -1 as isize }
+    let at: u64=root
+    while at!=0 as u64 {
+        if !noeRecHeader(p,at,b) { return -2 as isize }
+        if bytesToString(&b[24],b[6] as usize)==key { id[0]=at;return 0 as isize }
+        at=noeRecGet64(&b[0],8 as usize)
+    }
+    return 1 as isize
+}
+// Return 0 found, 1 missing, negative error. Caller owns byte buffer.
+// A short output buffer returns -4 and reports the required byte count.
+export function noeDiskRecordGet(p: *NoeDiskPager,root: u64,key: string,out: []u8,used: *usize): isize {
+    used[0]=0 as usize
+    let id: u64=0 as u64
+    let b: [u8;4096]
+    let s: isize=noeRecLocate(p,root,key,&id,slice(b))
+    if s!=0 as isize { return s }
+    return noeDiskRecordReadAt(p,id,out,used)
+}
+// Read a known revision without rescanning its key chain.
+export function noeDiskRecordReadAt(p: *NoeDiskPager,id: u64,out: []u8,used: *usize): isize {
+    used[0]=0 as usize
+    let b: [u8;4096]
+    if !noeRecHeader(p,id,slice(b)) { return -2 as isize }
+    if b[5]==1 as u8 { return 1 as isize }
+    let n: u64=noeRecGet64(&b[0],16 as usize)
+    if n>len(out) as u64 { used[0]=n as usize;return -4 as isize }
+    let k: usize=b[6] as usize
+    if b[5]==0 as u8 {
+        let i: usize=0 as usize
+        while i<n as usize { out[i]=b[24 as usize+k+i];i=i+1 as usize }
+    } else {
+        let next: u64=noeRecGet64(&b[0],24 as usize+k)
+        let remain: u64=n
+        let at: usize=0 as usize
+        while remain>0 as u64 {
+            let current: u64=next
+            let size: usize=0 as usize
+            if noeOverflowReadPage(p,current,remain,slice(b),&next,&size)!=0 as isize { return -5 as isize }
+            let i: usize=0 as usize
+            while i<size { out[at+i]=b[24 as usize+i];i=i+1 as usize }
+            at=at+size;remain=remain-size as u64
+        }
+    }
+    used[0]=n as usize
+    return 0 as isize
+}
+export function noeDiskRecordSet(p: *NoeDiskPager,root: u64,key: string,value: []u8,deleted: bool,out: *u64): isize {
+    let k: usize=textLength(key)
+    if k==0 as usize || k>128 as usize || len(value)>16777216 as usize || root>p.staged || (deleted && len(value)!=0 as usize) { return -1 as isize }
+    let b: [u8;4096]
+    let i: usize=0 as usize
+    while i<4096 as usize { b[i]=0 as u8;i=i+1 as usize }
+    b[0]=78 as u8;b[1]=82 as u8;b[2]=69 as u8;b[3]=67 as u8;b[4]=1 as u8;b[6]=k as u8
+    if deleted { b[5]=1 as u8 }
+    if stringToBytes(key,&b[24],128 as usize)!=k { return -2 as isize }
+    noeRecPut64(&b[0],8 as usize,root);noeRecPut64(&b[0],16 as usize,len(value) as u64)
+    if len(value)>4096 as usize-24 as usize-k {
+        let head: u64=0 as u64
+        let s: isize=noeOverflowAppend(p,value,&head)
+        if s!=0 as isize { return s }
+        b[5]=2 as u8;noeRecPut64(&b[0],24 as usize+k,head)
+    } else {
+        i=0 as usize
+        while i<len(value) { b[24 as usize+k+i]=value[i];i=i+1 as usize }
+    }
+    return noeDiskAppend(p,slice(b),out)
+}
+// Copy a live record, including overflow pages, into another pager without
+// allocating its full value. Bounded list of chunk IDs supports reverse copy.
+function noeRecCopy(src: *NoeDiskPager,dst: *NoeDiskPager,id: u64,root: u64,out: *u64): isize {
+    let b: [u8;4096]
+    if !noeRecHeader(src,id,slice(b)) || b[5]==1 as u8 { return -1 as isize }
+    if b[5]==2 as u8 {
+        let chunks: [u64;4121]
+        let remaining: u64=noeRecGet64(&b[0],16 as usize)
+        let pos: usize=24 as usize+b[6] as usize
+        let next: u64=noeRecGet64(&b[0],pos)
+        let scratch: [u8;4096]
+        let count: usize=0 as usize
+        while remaining>0 as u64 {
+            if count>=4121 as usize { return -2 as isize }
+            chunks[count]=next
+            let size: usize=0 as usize
+            let current: u64=next
+            if noeOverflowReadPage(src,current,remaining,slice(scratch),&next,&size)!=0 as isize { return -2 as isize }
+            remaining=remaining-size as u64;count=count+1 as usize
+        }
+        let head: u64=0 as u64
+        while count>0 as usize {
+            count=count-1 as usize
+            if noeDiskRead(src,chunks[count],slice(scratch))!=0 as isize { return -2 as isize }
+            noeRecPut64(&scratch[0],8 as usize,head)
+            let s: isize=noeDiskAppend(dst,slice(scratch),&head)
+            if s!=0 as isize { return s }
+        }
+        noeRecPut64(&b[0],pos,head)
+    }
+    noeRecPut64(&b[0],8 as usize,root)
+    return noeDiskAppend(dst,slice(b),out)
+}
+// Transaction staging: changes to record and catalog roots are published
+// together by the caller with noeDiskCommit. No separate metadata writes.
+export function noeDiskCollectionSet(p: *NoeDiskPager,catalog: u64,name: string,kind: u8,key: string,value: []u8,deleted: bool,out: *u64): isize {
+    if kind==0 as u8 || kind>6 as u8 { return -1 as isize }
+    let oldKind: u8=0 as u8
+    let root: u64=0 as u64
+    let s: isize=noeCatalogFind(p,catalog,name,&oldKind,&root)
+    if s<0 as isize { return s }
+    if s==0 as isize && oldKind!=kind { return -2 as isize }
+    if s==1 as isize && deleted { return 1 as isize }
+    let next: u64=0 as u64
+    s=noeDiskRecordSet(p,root,key,value,deleted,&next)
+    if s!=0 as isize { return s }
+    return noeCatalogSet(p,catalog,name,kind,next,out)
+}
+export function noeDiskCollectionGet(p: *NoeDiskPager,catalog: u64,name: string,kind: u8,key: string,out: []u8,used: *usize): isize {
+    used[0]=0 as usize
+    let oldKind: u8=0 as u8
+    let root: u64=0 as u64
+    let s: isize=noeCatalogFind(p,catalog,name,&oldKind,&root)
+    if s!=0 as isize { return s }
+    if oldKind!=kind { return -2 as isize }
+    return noeDiskRecordGet(p,root,key,out,used)
+}
+
+// Offline live-record copy. Source remains unchanged. Latest revisions
+// are identified by their page ID; superseded records and tombstones
+// are excluded. Complexity is quadratic with long revision histories.
+export function noeDiskCompact(src: *NoeDiskPager,dst: *NoeDiskPager,out: *u64): isize {
+    if !src.opened || !dst.opened || src.poisoned || dst.poisoned || src.staged!=src.count || dst.staged!=0 as u64 || dst.count!=0 as u64 || dst.root!=0 as u64 || src.dir==dst.dir { return -1 as isize }
+    let at: u64=src.root
+    let catalog: u64=0 as u64
+    let b: [u8;4096]
+    let r: [u8;4096]
+    let found: [u8;4096]
+    while at!=0 as u64 {
+        if noeDiskRead(src,at,slice(b))!=0 as isize || b[0]!=78 as u8 || b[1]!=67 as u8 || b[2]!=65 as u8 || b[3]!=84 as u8 || b[4]!=1 as u8 || b[5]>6 as u8 || b[6]==0 as u8 || b[6]>128 as u8 || b[7]!=0 as u8 { return -2 as isize }
+        let previous: u64=noeRecGet64(&b[0],8 as usize)
+        let data: u64=noeRecGet64(&b[0],16 as usize)
+        if previous>=at || data>=at || (b[5]==0 as u8 && data!=0 as u64) { return -2 as isize }
+        let name: string=bytesToString(&b[24],b[6] as usize)
+        let kind: u8=0 as u8
+        let current: u64=0 as u64
+        let s: isize=noeCatalogFind(src,src.root,name,&kind,&current)
+        if s<0 as isize { return s }
+        if s==0 as isize && kind==b[5] && current==data {
+            let existingKind: u8=0 as u8
+            let existing: u64=0 as u64
+            s=noeCatalogFind(dst,catalog,name,&existingKind,&existing)
+            if s<0 as isize { return s }
+            if s==1 as isize {
+                let newRoot: u64=0 as u64
+                let revision: u64=current
+                // Relational compaction removes old row versions and keeps
+                // @meta at the head, so later scans need no revision dedup.
+                if kind==3 as u8 {
+                    let meta: [u8;1048]
+                    let n: usize=0 as usize
+                    if noeDiskRecordGet(src,current,"@meta",slice(meta),&n)!=0 as isize || n<=24 as usize || meta[0]!=78 as u8 || meta[1]!=82 as u8 || meta[2]!=84 as u8 || meta[3]!=49 as u8 || (meta[4]!=1 as u8 && meta[4]!=2 as u8) || meta[5]>1 as u8 || meta[6]!=0 as u8 || meta[7]!=0 as u8 { return -3 as isize }
+                    let live: u64=noeRecGet64(&meta[0],16 as usize)
+                    let seq: u64=noeRecGet64(&meta[0],8 as usize)
+                    if live>seq || seq>9223372036854775807 as u64 { return -3 as isize }
+                    let seen: u64=0 as u64
+                    let id: u64=0 as u64
+                    let rowKey: string=""
+                    while true {
+                        s=noeDiskTableNext(src,current,&revision,meta[5]==0 as u8,&rowKey,&id)
+                        if s==1 as isize { break }
+                        if s!=0 as isize || seen>=live { return -3 as isize }
+                        let newId: u64=0 as u64
+                        s=noeRecCopy(src,dst,id,newRoot,&newId)
+                        if s!=0 as isize { return s }
+                        newRoot=newId;seen=seen+1 as u64
+                    }
+                    if seen!=live { return -3 as isize }
+                    meta[5]=0 as u8
+                    let newId: u64=0 as u64
+                    s=noeDiskRecordSet(dst,newRoot,"@meta",slice(&meta[0],n),false,&newId)
+                    if s!=0 as isize { return s }
+                    newRoot=newId
+                }
+                while revision!=0 as u64 {
+                    if !noeRecHeader(src,revision,slice(r)) { return -3 as isize }
+                    let prev: u64=noeRecGet64(&r[0],8 as usize)
+                    let key: string=bytesToString(&r[24],r[6] as usize)
+                    if r[5]!=1 as u8 {
+                        let latest: u64=0 as u64
+                        s=noeRecLocate(src,current,key,&latest,slice(found))
+                        if s!=0 as isize { return -3 as isize }
+                        if latest==revision {
+                            let next: u64=0 as u64
+                            s=noeRecCopy(src,dst,revision,newRoot,&next)
+                            if s!=0 as isize { return s }
+                            newRoot=next
+                        }
+                    }
+                    revision=prev
+                }
+                let next: u64=0 as u64
+                s=noeCatalogSet(dst,catalog,name,kind,newRoot,&next)
+                if s!=0 as isize { return s }
+                catalog=next
+            }
+        }
+        at=previous
+    }
+    out[0]=catalog
+    return 0 as isize
+}
+
+// Vacuum holds the source's exclusive lock through live-copy and root
+// publication. A leftover staging directory is never reused automatically.
+export function noeDiskVacuum(p: *NoeDiskPager,reclaimed: *u64): isize {
+    reclaimed[0]=0 as u64
+    if !p.opened || p.poisoned || p.staged!=p.count || p.generation>=9223372036854775807 as u64 { return -1 as isize }
+    let stage: string=p.dir+"/.vacuum-"+intToString((p.generation+1 as u64) as i64)
+    if fs_exists(stage) || fs_create_directory(stage)<0 as isize { return -2 as isize }
+    let q: NoeDiskPager
+    let s: isize=noeDiskOpen(&q,stage,true)
+    if s!=0 as isize { return s }
+    let root: u64=0 as u64
+    s=noeDiskCompact(p,&q,&root)
+    if s==0 as isize { s=noeDiskCommit(&q,root) }
+    if s==0 as isize { s=noeDiskInstallCompact(p,&q,reclaimed) }
+    noeDiskClose(&q)
+    return s
+}
+
+// Stream a file into an immutable record without allocating the full value.
+export function noeDiskImport(p: *NoeDiskPager,catalog: u64,name: string,key: string,source: string,out: *u64): isize {
+    let k: usize=textLength(key)
+    if k==0 as usize || k>128 as usize { return -1 as isize }
+    let kind: u8=0 as u8
+    let root: u64=0 as u64
+    let s: isize=noeCatalogFind(p,catalog,name,&kind,&root)
+    if s<0 as isize || (s==0 as isize && kind!=6 as u8) { return -1 as isize }
+    let h: isize=file_open_read(source)
+    if h<0 as isize { return h }
+    let n: isize=file_size(h as usize)
+    if n<0 as isize || n>16777216 as isize { file_close(h as usize);return -2 as isize }
+    let b: [u8;4096]
+    let i: usize=0 as usize
+    while i<4096 as usize { b[i]=0 as u8;i=i+1 as usize }
+    b[0]=78 as u8;b[1]=82 as u8;b[2]=69 as u8;b[3]=67 as u8;b[4]=1 as u8;b[6]=k as u8
+    if stringToBytes(key,&b[24],128 as usize)!=k { file_close(h as usize);return -2 as isize }
+    noeRecPut64(&b[0],8 as usize,root);noeRecPut64(&b[0],16 as usize,n as u64)
+    if n as usize<=4096 as usize-24 as usize-k {
+        if file_read_exact(h as usize,slice(&b[24 as usize+k],n as usize))!=n { file_close(h as usize);return -3 as isize }
+    } else {
+        b[5]=2 as u8
+        let head: u64=0 as u64
+        let end: usize=n as usize
+        let chunk: [u8;4096]
+        while end>0 as usize {
+            let start: usize=((end-1 as usize)/4072 as usize)*4072 as usize
+            let size: usize=end-start
+            i=0 as usize
+            while i<4096 as usize { chunk[i]=0 as u8;i=i+1 as usize }
+            chunk[0]=78 as u8;chunk[1]=79 as u8;chunk[2]=86 as u8;chunk[3]=49 as u8
+            noeRecPut64(&chunk[0],8 as usize,head);noeRecPut64(&chunk[0],16 as usize,size as u64)
+            if file_seek(h as usize,start as i64,file_seek_start())<0 as isize || file_read_exact(h as usize,slice(&chunk[24],size))!=size as isize { file_close(h as usize);return -3 as isize }
+            s=noeDiskAppend(p,slice(chunk),&head)
+            if s!=0 as isize { file_close(h as usize);return s }
+            end=start
+        }
+        noeRecPut64(&b[0],24 as usize+k,head)
+    }
+    if file_size(h as usize)!=n { file_close(h as usize);return -3 as isize }
+    if file_close(h as usize)<0 as isize { return -3 as isize }
+    let next: u64=0 as u64
+    s=noeDiskAppend(p,slice(b),&next)
+    if s!=0 as isize { return s }
+    return noeCatalogSet(p,catalog,name,6 as u8,next,out)
+}
+// Output is caller-owned; caller handles atomic publication of the file.
+export function noeDiskExport(p: *NoeDiskPager,catalog: u64,name: string,key: string,handle: usize): isize {
+    let kind: u8=0 as u8
+    let root: u64=0 as u64
+    let s: isize=noeCatalogFind(p,catalog,name,&kind,&root)
+    if s!=0 as isize { return s }
+    if kind!=6 as u8 { return -2 as isize }
+    let id: u64=0 as u64
+    let b: [u8;4096]
+    s=noeRecLocate(p,root,key,&id,slice(b))
+    if s!=0 as isize { return s }
+    if b[5]==1 as u8 { return 1 as isize }
+    let remaining: u64=noeRecGet64(&b[0],16 as usize)
+    let k: usize=b[6] as usize
+    if b[5]==0 as u8 {
+        if file_write_all(handle,slice(&b[24 as usize+k],remaining as usize))!=remaining as isize { return -3 as isize }
+        return 0 as isize
+    }
+    let next: u64=noeRecGet64(&b[0],24 as usize+k)
+    while remaining>0 as u64 {
+        let current: u64=next
+        let size: usize=0 as usize
+        s=noeOverflowReadPage(p,current,remaining,slice(b),&next,&size)
+        if s!=0 as isize { return s }
+        if file_write_all(handle,slice(&b[24],size))!=size as isize { return -3 as isize }
+        remaining=remaining-size as u64
+    }
+    return 0 as isize
+}
+
+// Bounded-memory row cursor. All table keys are internal r:<sequence>
+// or @meta; each iteration consumes exactly one live record. A pristine
+// append-only table needs no duplicate lookups. Once updated/deleted,
+// check the latest revision against the original immutable scan root.
+export function noeDiskTableNext(p: *NoeDiskPager,root: u64,cursor: *u64,pristine: bool,key: *string,id: *u64): isize {
+    let b: [u8;4096]
+    let latestPage: [u8;4096]
+    while cursor[0]!=0 as u64 {
+        let at: u64=cursor[0]
+        if at>root || !noeRecHeader(p,at,slice(b)) { return -2 as isize }
+        cursor[0]=noeRecGet64(&b[0],8 as usize)
+        let k: string=bytesToString(&b[24],b[6] as usize)
+        if k!="@meta" && b[5]!=1 as u8 {
+            if b[6]<3 as u8 || b[24]!=114 as u8 || b[25]!=58 as u8 { return -2 as isize }
+            if !pristine {
+                let latest: u64=0 as u64
+                let s: isize=noeRecLocate(p,root,k,&latest,slice(latestPage))
+                if s!=0 as isize { return -2 as isize }
+                if latest==at { key[0]=k;id[0]=at;return 0 as isize }
+            } else { key[0]=k;id[0]=at;return 0 as isize }
+        }
+    }
+    return 1 as isize
+}

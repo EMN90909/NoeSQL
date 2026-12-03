@@ -1,0 +1,43 @@
+import "../Database/noesql_disk_relational.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+function require(ok: bool): void { if !ok { let trap: *u8=0 as *u8;print(trap[0]) } }
+function main(): void {
+    let dir: string="tmp_relational_disk_bound.noeql"
+    fs_remove_tree(dir)
+    require(fs_create_directory(dir)>=0 as isize)
+    let p: NoeDiskPager
+    require(noeDiskOpen(&p,dir,true)==0 as isize)
+    let n: u64=0 as u64
+    let i: usize=0 as usize
+    while i<64 as usize {
+        require(noeDiskRelationalExecute(&p,"CREATE TABLE table_"+noeIntToString(i as i64)+" (id SERIAL PRIMARY KEY, value INTEGER NOT NULL)",1,false,&n)==0 as isize)
+        i=i+1 as usize
+    }
+    i=0 as usize
+    while i<2048 as usize {
+        require(noeDiskRelationalExecute(&p,"INSERT INTO table_63 (value) VALUES ("+noeIntToString(i as i64)+")",1,false,&n)==0 as isize && n==1 as u64)
+        i=i+1 as usize
+    }
+    noeDiskClose(&p)
+    require(noeDiskOpen(&p,dir,false)==0 as isize)
+    require(noeDiskRelationalExecute(&p,"SELECT COUNT(*) FROM table_63",1,false,&n)==0 as isize && n==2048 as u64)
+    require(noeDiskRelationalExecute(&p,"SELECT * FROM table_63",1,false,&n)==0 as isize && n==2048 as u64)
+    require(noeDiskRelationalExecute(&p,"SELECT * FROM table_63 LIMIT 1500",1,false,&n)==0 as isize && n==1500 as u64)
+    require(noeDiskRelationalExecute(&p,"SELECT COUNT(*) FROM table_0",1,false,&n)==0 as isize && n==0 as u64)
+    require(noeDiskRelationalExecute(&p,"table_0 add {value: 9}",2,false,&n)==0 as isize && n==1 as u64)
+    require(noeDiskRelationalExecute(&p,"UPDATE table_63 SET value = 9000 WHERE id = 1",1,false,&n)==0 as isize && n==1 as u64)
+    require(noeDiskRelationalExecute(&p,"DELETE FROM table_63 WHERE id = 2",1,false,&n)==0 as isize && n==1 as u64)
+    require(noeDiskRelationalExecute(&p,"SELECT COUNT(*) FROM table_63",1,false,&n)==0 as isize && n==2047 as u64)
+    require(noeDiskRelationalExecute(&p,"SELECT * FROM table_63 WHERE value = 9000",1,false,&n)==0 as isize && n==1 as u64)
+    require(noeDiskRelationalExecute(&p,"CREATE TABLE unique_test (id INTEGER PRIMARY KEY, name TEXT UNIQUE)",1,false,&n)==0 as isize)
+    require(noeDiskRelationalExecute(&p,"INSERT INTO unique_test (id,name) VALUES (1,'x')",1,false,&n)==0 as isize)
+    require(noeDiskRelationalExecute(&p,"INSERT INTO unique_test (id,name) VALUES (1,'y')",1,false,&n)<0 as isize)
+    require(noeDiskRelationalExecute(&p,"INSERT INTO unique_test (id,name) VALUES (2,'x')",1,false,&n)<0 as isize)
+    require(noeDiskRelationalExecute(&p,"DROP TABLE table_1",1,false,&n)==0 as isize)
+    require(noeDiskRelationalExecute(&p,"SELECT * FROM table_1",1,false,&n)<0 as isize)
+    require(noeDiskRelationalExecute(&p,"CREATE TABLE table_1 (id INTEGER)",1,false,&n)==0 as isize)
+    require(noeDiskRelationalExecute(&p,"SELECT COUNT(*) FROM table_1",1,false,&n)==0 as isize && n==0 as u64)
+    noeDiskClose(&p);fs_remove_tree(dir)
+    print("disk-bound relational table tests passed")
+}
+main()

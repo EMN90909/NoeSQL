@@ -10,6 +10,7 @@ record NoeDualCursor {
     count: usize
     offset: usize
     dialect: int
+    diskProfile: bool
     kind: int
     value: string
 }
@@ -492,7 +493,7 @@ function noeDualReadLimit(c: *NoeDualCursor, p: *NoeDualPlan): bool {
         return true
     }
     let n: i64 = p.limitParameter.cell.intVal
-    if p.limitParameter.kind != noeTypeInt() || n < 0 as i64 || n > 512 as i64 { return false }
+    if p.limitParameter.kind != noeTypeInt() || n < 0 as i64 || (!c.diskProfile && n > 512 as i64) { return false }
     p.limit = n as usize
     return true
 }
@@ -950,10 +951,11 @@ export function noeDualCteCheck(p: *NoeDualPlan): bool {
     }
     return true
 }
-export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan): isize {
+function noeDualCompileProfile(source: string, dialect: int, plan: *NoeDualPlan, disk: bool): isize {
     if plan == null || (dialect != 1 && dialect != 2) { return -300 as isize }
     let c: NoeDualCursor
     c.dialect = dialect
+    c.diskProfile = disk
     c.offset = 0 as usize
     c.kind = 0
     c.count = textLength(source)
@@ -992,6 +994,7 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     plan.sortName = ""
     plan.descending = false
     plan.limit = 512 as usize
+    if disk { plan.limit = 9223372036854775807 as usize }
     plan.limitParameter.parameter = 0 as usize
     noeDualNext(&c)
     if noeDualTake(&c, "with") {
@@ -1000,6 +1003,12 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     if !noeDualParse(&c, plan) { plan.operation = 0; return -301 as isize }
     if plan.cteName != "" && plan.operation != 11 && !noeDualCteCheck(plan) { plan.operation = 0; return -301 as isize }
     return 0 as isize
+}
+export function noeDualCompile(source: string,dialect: int,plan: *NoeDualPlan): isize {
+    return noeDualCompileProfile(source,dialect,plan,false)
+}
+export function noeDualCompileDisk(source: string,dialect: int,plan: *NoeDualPlan): isize {
+    return noeDualCompileProfile(source,dialect,plan,true)
 }
 // Resolve positional parameters without text interpolation. Unbound placeholders
 // remain kind=0 and are rejected by the executor. Bound plans are memory-only;
@@ -1049,7 +1058,7 @@ export function noeDualExecuteBound(db: *NoeDatabaseState, source: string, diale
     if status < 0 as isize { return status }
     return noeDualApply(db, &plan, out)
 }
-function noeDualEqual(kind: int, left: *NoeRowCell, right: *NoeRowCell): bool {
+export function noeDualEqual(kind: int, left: *NoeRowCell, right: *NoeRowCell): bool {
     if left.isNull || right.isNull { return false }
     if kind == noeTypeInt() { return left.intVal == right.intVal }
     if kind == noeTypeText() { return left.textVal == right.textVal }
@@ -1080,7 +1089,7 @@ function noeDualCompare(kind: int, left: *NoeRowCell, right: *NoeRowCell): int {
     }
     return 0
 }
-function noeDualMatches(p: *NoeDualPlan, kind: int, cell: *NoeRowCell): bool {
+export function noeDualMatches(p: *NoeDualPlan, kind: int, cell: *NoeRowCell): bool {
     if p.predicate == 7 { return cell.isNull }
     if p.predicate == 8 { return !cell.isNull }
     if cell.isNull || p.whereValue.cell.isNull { return false }

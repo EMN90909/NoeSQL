@@ -1,0 +1,50 @@
+module noqeri.database.noesql.disk_executor
+import "noesql_disk_records.noqeri"
+import "noesql_model_api.noqeri"
+
+// Opt-in disk execution profile. Do not pretend unsupported operations
+// have succeeded or route them to the legacy fixed-array storage format.
+export function noeDiskModelExecute(p: *NoeDiskPager,request: string,out: *string): isize {
+    let j: NoeMcpJson
+    let root: usize=noeMcpParse(request,&j)
+    if root==0 as usize || j.nodes[root].kind!=1 { return -321 as isize }
+    let model: string=noeJsonString(&j,root,"model")
+    let collection: string=noeJsonString(&j,root,"collection")
+    let key: string=noeJsonString(&j,root,"key")
+    let op: string=noeJsonString(&j,root,"op")
+    let name: string=noeModelName(model,collection)
+    if name=="" || key=="" || textLength(key)>128 as usize || (model=="doc" && key=="@schema") { return -321 as isize }
+    let kind: u8=0 as u8
+    if model=="kv" { kind=1 as u8 }
+    else if model=="doc" { kind=2 as u8 }
+    else { return -340 as isize }
+    if op=="get" {
+        let buf: [u8;8192]
+        let used: usize=0 as usize
+        let s: isize=noeDiskCollectionGet(p,p.root,name,kind,key,slice(buf),&used)
+        if s==1 as isize { return -323 as isize }
+        if s!=0 as isize { return -324 as isize }
+        out[0]=bytesToString(&buf[0],used)
+        if !noeModelJson(out[0],model=="doc") { return -324 as isize }
+        return 0 as isize
+    }
+    if op!="put" && op!="delete" { return -340 as isize }
+    let node: usize=noeMcpMember(&j,root,"value")
+    let bytes: [u8;8192]
+    let n: usize=0 as usize
+    if op=="put" {
+        if node==0 as usize || (model=="doc" && j.nodes[node].kind!=1) { return -321 as isize }
+        let value: string=noeJsonRender(&j,node)
+        n=textLength(value)
+        if n==0 as usize || n>8192 as usize || stringToBytes(value,&bytes[0],8192 as usize)!=n { return -321 as isize }
+    }
+    let next: u64=0 as u64
+    let s: isize=noeDiskCollectionSet(p,p.root,name,kind,key,slice(&bytes[0],n),op=="delete",&next)
+    if s!=0 as isize {
+        if !p.poisoned { noeDiskRollback(p) }
+        return s
+    }
+    s=noeDiskCommit(p,next)
+    if s==0 as isize { out[0]="{\"ok\":true}" }
+    return s
+}

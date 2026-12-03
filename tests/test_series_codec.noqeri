@@ -1,0 +1,33 @@
+import "../Database/noesql_series_codec.noqeri"
+function require(ok: bool): void {
+    if !ok { let trap: *u8=0 as *u8;print(trap[0]) }
+}
+function main(): void {
+    let t: [i64;64]
+    let v: [i64;64]
+    let outT: [i64;64]
+    let outV: [i64;64]
+    let buf: [u8;2048]
+    let i: usize=0 as usize
+    while i<64 as usize {
+        t[i]=1700000000000 as i64+(i as i64)*1000 as i64
+        v[i]=10000000 as i64+i as i64
+        i=i+1 as usize
+    }
+    let n: isize=noeTsEncode(slice(t),slice(v),slice(buf))
+    require(n>0 as isize && n<1024 as isize)
+    require(noeTsDecode(slice(&buf[0],n as usize),slice(outT),slice(outV))==64 as isize)
+    i=0 as usize
+    while i<64 as usize { require(t[i]==outT[i] && v[i]==outV[i]);i=i+1 as usize }
+    require(noeTsDecode(slice(&buf[0],(n-1 as isize) as usize),slice(outT),slice(outV))<0 as isize)
+    v[0]=-9223372036854775807 as i64-1 as i64
+    v[1]=9223372036854775807 as i64
+    n=noeTsEncode(slice(t),slice(v),slice(buf))
+    require(n>0 as isize)
+    require(noeTsDecode(slice(&buf[0],n as usize),slice(outT),slice(outV))==64 as isize)
+    require(outV[0]==v[0] && outV[1]==v[1])
+    t[1]=t[0]
+    require(noeTsEncode(slice(t),slice(v),slice(buf))<0 as isize)
+    print("series codec tests passed")
+}
+main()

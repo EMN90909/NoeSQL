@@ -33,6 +33,14 @@ test: no-js no-c-family no-rust-zig
 	          tests/test_fuzz_storage_parser.noqeri \
 	          tests/test_security_auth.noqeri \
 	          tests/test_backup_restore.noqeri \
+	          tests/test_series_codec.noqeri \
+	          tests/test_series_snapshot.noqeri \
+	          tests/test_slotted_page.noqeri \
+	          tests/test_disk_catalog.noqeri \
+	          tests/test_disk_records.noqeri \
+	          tests/test_disk_overflow.noqeri \
+	          tests/test_disk_vacuum.noqeri \
+	          tests/test_disk_relational.noqeri \
 	          Programs/noesql.noqeri; do \
 		echo "Running $$f ..."; \
 		$(NOQERI) run "$$f" || exit 1; \
@@ -45,6 +53,7 @@ test: no-js no-c-family no-rust-zig
 	@python3 tests/test_database_paths.py || exit 1
 	@python3 tests/test_models_lsp.py || exit 1
 	@python3 tests/test_advanced_models_lsp.py || exit 1
+	@python3 tests/test_disk_executor.py || exit 1
 	@python3 tests/test_acid_isolation.py || exit 1
 	@echo "=== All Pure Noqeri Tests Passed ==="
 
@@ -98,3 +107,11 @@ package-vscode:
 test-vscode-local:
 	node --check Tooling/VSCode/extension.js
 	node --test Tooling/VSCode/extension.test.js
+
+.PHONY: test-storage-local
+test-storage-local:
+	@NOQERI="$(NOQERI)" bash scripts/test-storage-local.sh
+
+.PHONY: qualify-storage-scale
+qualify-storage-scale:
+	@NOQERI="$(NOQERI)" bash scripts/qualify-storage-scale.sh

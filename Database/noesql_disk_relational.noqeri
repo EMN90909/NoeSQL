@@ -1,0 +1,343 @@
+module noqeri.database.noesql.disk_relational
+import "noesql_disk_records.noqeri"
+import "noesql_dual.noqeri"
+import "noesql_row.noqeri"
+
+// Relational tables share the disk catalog (kind 3). A table is a chain
+// of typed record revisions plus an @meta revision with schema and counters.
+// Only one row and one schema are resident during scans. Row/table capacity
+// is governed by available pages, disk, and checked sequence arithmetic.
+record NoeDiskTable {
+    root: u64
+    sequence: u64
+    live: u64
+    dirty: bool
+    dialect: int
+    definition: string
+    schema: NoeDualPlan
+    columns: [NoeColumn;16]
+}
+function noeRelPut64(b: *u8,at: usize,x: u64): void {
+    let i: usize=0 as usize
+    while i<8 as usize { b[at+i]=(x%256 as u64) as u8;x=x/256 as u64;i=i+1 as usize }
+}
+function noeRelGet64(b: *u8,at: usize): u64 {
+    let n: u64=0 as u64
+    let i: usize=8 as usize
+    while i>0 as usize { i=i-1 as usize;n=n*256 as u64+b[at+i] as u64 }
+    return n
+}
+function noeRelSchema(t: *NoeDiskTable,name: string): bool {
+    if noeDualCompileDisk(t.definition,t.dialect,&t.schema)!=0 as isize || t.schema.operation!=1 || t.schema.table!=name || t.schema.cteName!="" || t.schema.count==0 as usize || t.schema.count>16 as usize { return false }
+    let i: usize=0 as usize
+    while i<t.schema.count {
+        let f: *NoeDualField=&t.schema.fields[i]
+        if !noeValueTypeValid(f.kind) || f.refTable!="" || f.refColumn!="" || (f.auto && (!f.primary || f.kind!=noeTypeInt())) { return false }
+        t.columns[i].kind=f.kind;t.columns[i].required=f.required
+        t.columns[i].unique=f.unique;t.columns[i].primary=f.primary
+        i=i+1 as usize
+    }
+    return true
+}
+function noeRelMeta(p: *NoeDiskPager,t: *NoeDiskTable,name: string,root: u64): isize {
+    let b: [u8;1048]
+    let n: usize=textLength(t.definition)
+    if n==0 as usize || n>1024 as usize || t.live>t.sequence || t.sequence>9223372036854775807 as u64 { return -350 as isize }
+    b[0]=78 as u8;b[1]=82 as u8;b[2]=84 as u8;b[3]=49 as u8
+    b[4]=t.dialect as u8;b[5]=0 as u8
+    if t.dirty { b[5]=1 as u8 }
+    b[6]=0 as u8;b[7]=0 as u8
+    noeRelPut64(&b[0],8 as usize,t.sequence);noeRelPut64(&b[0],16 as usize,t.live)
+    if stringToBytes(t.definition,&b[24],1024 as usize)!=n { return -350 as isize }
+    let table: u64=0 as u64
+    let s: isize=noeDiskRecordSet(p,root,"@meta",slice(&b[0],24 as usize+n),false,&table)
+    if s!=0 as isize { return s }
+    let catalog: u64=0 as u64
+    s=noeCatalogSet(p,p.root,"rel_"+name,3 as u8,table,&catalog)
+    if s!=0 as isize { return s }
+    return noeDiskCommit(p,catalog)
+}
+function noeRelOpen(p: *NoeDiskPager,name: string,t: *NoeDiskTable): isize {
+    let kind: u8=0 as u8
+    let s: isize=noeCatalogFind(p,p.root,"rel_"+name,&kind,&t.root)
+    if s==1 as isize { return -302 as isize }
+    if s!=0 as isize || kind!=3 as u8 || t.root==0 as u64 { return -351 as isize }
+    let b: [u8;1048]
+    let n: usize=0 as usize
+    if noeDiskRecordGet(p,t.root,"@meta",slice(b),&n)!=0 as isize || n<=24 as usize || n>1048 as usize || b[0]!=78 as u8 || b[1]!=82 as u8 || b[2]!=84 as u8 || b[3]!=49 as u8 || (b[4]!=1 as u8 && b[4]!=2 as u8) || b[5]>1 as u8 || b[6]!=0 as u8 || b[7]!=0 as u8 { return -351 as isize }
+    t.dialect=b[4] as int;t.dirty=b[5]==1 as u8
+    t.sequence=noeRelGet64(&b[0],8 as usize);t.live=noeRelGet64(&b[0],16 as usize)
+    if t.live>t.sequence || t.sequence>9223372036854775807 as u64 { return -351 as isize }
+    t.definition=bytesToString(&b[24],n-24 as usize)
+    if !noeRelSchema(t,name) { return -351 as isize }
+    return 0 as isize
+}
+function noeRelField(t: *NoeDiskTable,name: string): isize {
+    let i: usize=0 as usize
+    while i<t.schema.count { if t.schema.fields[i].name==name { return i as isize };i=i+1 as usize }
+    return -1 as isize
+}
+function noeRelEncode(t: *NoeDiskTable,cells: *NoeRowCell,out: []u8): isize {
+    let values: [NoeValue;16]
+    let pool: [u8;8192]
+    let used: usize=0 as usize
+    let i: usize=0 as usize
+    while i<t.schema.count {
+        let c: *NoeRowCell=&cells[i]
+        let v: *NoeValue=&values[i]
+        v.kind=t.columns[i].kind;v.isNull=c.isNull;v.number=0 as i64
+        v.textStart=used;v.textLength=0 as usize
+        if !c.isNull {
+            if v.kind==noeTypeInt() { v.number=c.intVal }
+            else if v.kind==noeTypeBool() { if c.boolVal { v.number=1 as i64 } }
+            else {
+                let n: usize=textLength(c.textVal)
+                if n>512 as usize || n>8192 as usize-used { return -350 as isize }
+                if n>0 as usize && stringToBytes(c.textVal,&pool[used],n)!=n { return -350 as isize }
+                v.textLength=n;used=used+n
+            }
+        }
+        i=i+1 as usize
+    }
+    return noeRowEncode(slice(&t.columns[0],t.schema.count),slice(&values[0],t.schema.count),slice(&pool[0],used),1 as u32,out)
+}
+function noeRelRead(p: *NoeDiskPager,t: *NoeDiskTable,id: u64,cells: *NoeRowCell): isize {
+    let input: [u8;8448]
+    let pool: [u8;8192]
+    let values: [NoeValue;16]
+    let n: usize=0 as usize
+    if noeDiskRecordReadAt(p,id,slice(input),&n)!=0 as isize { return -351 as isize }
+    let used: usize=0 as usize
+    if noeRowDecode(slice(&input[0],n),slice(&t.columns[0],t.schema.count),1 as u32,slice(&values[0],t.schema.count),slice(pool),&used)!=0 as isize || used!=n { return -351 as isize }
+    let i: usize=0 as usize
+    while i<t.schema.count {
+        let v: *NoeValue=&values[i]
+        let c: *NoeRowCell=&cells[i]
+        c.isNull=v.isNull;c.intVal=0 as i64;c.boolVal=false;c.textVal=""
+        if !v.isNull {
+            if v.kind==noeTypeInt() { c.intVal=v.number }
+            else if v.kind==noeTypeBool() { c.boolVal=v.number==1 as i64 }
+            else if v.textLength>0 as usize {
+                if v.textLength>512 as usize { return -351 as isize }
+                c.textVal=bytesToString(&pool[v.textStart],v.textLength)
+            }
+        }
+        i=i+1 as usize
+    }
+    return 0 as isize
+}
+function noeRelCell(f: *NoeDualField,v: *NoeDualLiteral): bool {
+    if v.parameter!=0 as usize { return false }
+    if v.cell.isNull { return !f.required && !f.primary }
+    return v.kind==f.kind
+}
+function noeRelInsert(p: *NoeDiskPager,t: *NoeDiskTable,q: *NoeDualPlan): isize {
+    if t.sequence>=9223372036854775807 as u64 { return -350 as isize }
+    let cells: [NoeRowCell;16]
+    let supplied: [bool;16]
+    let checkUnique: bool=false
+    let i: usize=0 as usize
+    while i<t.schema.count {
+        let f: *NoeDualField=&t.schema.fields[i]
+        supplied[i]=false
+        cells[i].isNull=true;cells[i].intVal=0 as i64;cells[i].boolVal=false;cells[i].textVal=""
+        if f.auto { cells[i].isNull=false;cells[i].intVal=(t.sequence+1 as u64) as i64 }
+        else if f.hasDefault { cells[i]=f.defaultValue.cell }
+        i=i+1 as usize
+    }
+    i=0 as usize
+    while i<q.count {
+        let col: isize=noeRelField(t,q.names[i])
+        if col<0 as isize { return -302 as isize }
+        let c: usize=col as usize
+        if supplied[c] || t.schema.fields[c].auto || !noeRelCell(&t.schema.fields[c],&q.values[i]) { return -303 as isize }
+        supplied[c]=true;cells[c]=q.values[i].cell
+        i=i+1 as usize
+    }
+    i=0 as usize
+    while i<t.schema.count {
+        let f: *NoeDualField=&t.schema.fields[i]
+        if cells[i].isNull && (f.required || f.primary) { return -303 as isize }
+        if !cells[i].isNull && !f.auto && (f.unique || f.primary) { checkUnique=true }
+        i=i+1 as usize
+    }
+    if checkUnique {
+        let cursor: u64=t.root
+        let key: string=""
+        let id: u64=0 as u64
+        let old: [NoeRowCell;16]
+        while true {
+            let s: isize=noeDiskTableNext(p,t.root,&cursor,!t.dirty,&key,&id)
+            if s==1 as isize { break }
+            if s!=0 as isize || noeRelRead(p,t,id,&old[0])!=0 as isize { return -351 as isize }
+            i=0 as usize
+            while i<t.schema.count {
+                let f: *NoeDualField=&t.schema.fields[i]
+                if !f.auto && (f.primary || f.unique) && noeDualEqual(f.kind,&cells[i],&old[i]) { return -303 as isize }
+                i=i+1 as usize
+            }
+        }
+    }
+    let encoded: [u8;8448]
+    let n: isize=noeRelEncode(t,&cells[0],slice(encoded))
+    if n<=0 as isize { return -303 as isize }
+    let root: u64=0 as u64
+    let s: isize=noeDiskRecordSet(p,t.root,"r:"+noeIntToString((t.sequence+1 as u64) as i64),slice(&encoded[0],n as usize),false,&root)
+    if s!=0 as isize { return s }
+    t.sequence=t.sequence+1 as u64;t.live=t.live+1 as u64
+    return noeRelMeta(p,t,q.table,root)
+}
+function noeRelDisplay(kind: int,c: *NoeRowCell): string {
+    if c.isNull { return "NULL" }
+    if kind==noeTypeInt() { return noeIntToString(c.intVal) }
+    if kind==noeTypeBool() { if c.boolVal { return "true" };return "false" }
+    return c.textVal
+}
+// Streaming scans use a fixed-size cursor, not NoeDualResult.rows[512].
+// Mutation scans stay on the original committed table root, appending
+// replacements/tombstones separately until one final atomic commit.
+function noeRelScan(p: *NoeDiskPager,t: *NoeDiskTable,q: *NoeDualPlan,emit: bool,affected: *u64): isize {
+    let whereCol: isize=-1 as isize
+    if q.hasWhere {
+        whereCol=noeRelField(t,q.whereName)
+        if whereCol<0 as isize || q.predicate<1 || q.predicate>8 { return -302 as isize }
+        if q.predicate<7 && (q.whereValue.parameter!=0 as usize || (!q.whereValue.cell.isNull && q.whereValue.kind!=t.columns[whereCol as usize].kind)) { return -303 as isize }
+    }
+    let cols: [usize;16]
+    let ncols: usize=0 as usize
+    let countCol: isize=-1 as isize
+    let i: usize=0 as usize
+    if q.operation==3 {
+        if q.aggregateCount>0 as usize {
+            if q.aggregateCount!=1 as usize || q.aggregate!=1 || q.count!=0 as usize { return -340 as isize }
+            if q.aggregateName!="*" {
+                countCol=noeRelField(t,q.aggregateName)
+                if countCol<0 as isize { return -302 as isize }
+            }
+        } else if q.wildcard {
+            ncols=t.schema.count
+            while i<ncols { cols[i]=i;i=i+1 as usize }
+        } else {
+            ncols=q.count
+            if ncols==0 as usize { return -302 as isize }
+            while i<ncols {
+                let col: isize=noeRelField(t,q.names[i])
+                if col<0 as isize { return -302 as isize }
+                cols[i]=col as usize;i=i+1 as usize
+            }
+        }
+        if q.limit==0 as usize { if emit { print("ROWS:0") };return 0 as isize }
+        if q.aggregate==1 && !q.hasWhere && countCol<0 as isize {
+            affected[0]=t.live
+            if emit { print("ROWS:1");print("ROW:0");print("count: "+noeIntToString(t.live as i64)) }
+            return 0 as isize
+        }
+    } else {
+        if !q.hasWhere { return -340 as isize }
+        if q.operation==4 {
+            ncols=q.count
+            while i<ncols {
+                let col: isize=noeRelField(t,q.names[i])
+                if col<0 as isize { return -302 as isize }
+                let f: *NoeDualField=&t.schema.fields[col as usize]
+                // Explicitly reject key-changing updates in this profile.
+                if f.primary || f.unique || f.auto || !noeRelCell(f,&q.values[i]) { return -340 as isize }
+                cols[i]=col as usize;i=i+1 as usize
+            }
+        }
+    }
+    let cursor: u64=t.root
+    let root: u64=t.root
+    let key: string=""
+    let id: u64=0 as u64
+    let count: u64=0 as u64
+    let seen: u64=0 as u64
+    let cells: [NoeRowCell;16]
+    let encoded: [u8;8448]
+    let empty: [u8;0]
+    while true {
+        if q.operation==3 && q.aggregate==0 && count>=q.limit as u64 { break }
+        let s: isize=noeDiskTableNext(p,t.root,&cursor,!t.dirty,&key,&id)
+        if s==1 as isize { if seen!=t.live { return -351 as isize };break }
+        if s!=0 as isize || noeRelRead(p,t,id,&cells[0])!=0 as isize { return -351 as isize }
+        seen=seen+1 as u64
+        if seen>t.live { return -351 as isize }
+        if whereCol>=0 as isize && !noeDualMatches(q,t.columns[whereCol as usize].kind,&cells[whereCol as usize]) { continue }
+        if q.operation==3 {
+            if q.aggregate==1 {
+                if countCol>=0 as isize && cells[countCol as usize].isNull { continue }
+            } else if emit {
+                print("ROW:"+noeIntToString(count as i64))
+                i=0 as usize
+                while i<ncols {
+                    let col: usize=cols[i]
+                    let label: string=t.schema.fields[col].name
+                    if !q.wildcard && q.projectionAliases[i]!="" { label=q.projectionAliases[i] }
+                    print(label+": "+noeRelDisplay(t.columns[col].kind,&cells[col]))
+                    i=i+1 as usize
+                }
+            }
+        } else if q.operation==4 {
+            i=0 as usize
+            while i<ncols { cells[cols[i]]=q.values[i].cell;i=i+1 as usize }
+            let n: isize=noeRelEncode(t,&cells[0],slice(encoded))
+            if n<=0 as isize { return -303 as isize }
+            let next: u64=0 as u64
+            s=noeDiskRecordSet(p,root,key,slice(&encoded[0],n as usize),false,&next)
+            if s!=0 as isize { return s }
+            root=next
+        } else {
+            let next: u64=0 as u64
+            s=noeDiskRecordSet(p,root,key,slice(empty),true,&next)
+            if s!=0 as isize { return s }
+            root=next
+        }
+        count=count+1 as u64
+    }
+    if q.operation==3 {
+        affected[0]=count
+        if emit {
+            if q.aggregate==1 { print("ROWS:1");print("ROW:0");print("count: "+noeIntToString(count as i64)) }
+            else { print("ROWS:"+noeIntToString(count as i64)) }
+        }
+        return 0 as isize
+    }
+    if count==0 as u64 { return 0 as isize }
+    if q.operation==5 { t.live=t.live-count }
+    t.dirty=true
+    let s: isize=noeRelMeta(p,t,q.table,root)
+    if s==0 as isize { affected[0]=count }
+    return s
+}
+export function noeDiskRelationalExecute(p: *NoeDiskPager,source: string,dialect: int,emit: bool,affected: *u64): isize {
+    affected[0]=0 as u64
+    if !p.opened || p.poisoned || p.staged!=p.count { return -340 as isize }
+    let q: NoeDualPlan
+    let s: isize=noeDualCompileDisk(source,dialect,&q)
+    if s!=0 as isize { return s }
+    if q.table=="" || q.cteName!="" || q.joinTable!="" || q.groupCount!=0 as usize || q.havingIndex>=0 as isize || q.windowOp!=0 || q.sortName!="" || q.returningCount!=0 as usize || q.limitParameter.parameter!=0 as usize || (q.operation!=1 && q.operation!=2 && q.operation!=3 && q.operation!=4 && q.operation!=5 && q.operation!=7) { return -340 as isize }
+    let t: NoeDiskTable
+    if q.operation==1 {
+        let kind: u8=0 as u8
+        let root: u64=0 as u64
+        s=noeCatalogFind(p,p.root,"rel_"+q.table,&kind,&root)
+        if s!=1 as isize { return -302 as isize }
+        t.definition=source;t.dialect=dialect;t.sequence=0 as u64;t.live=0 as u64;t.dirty=false
+        if !noeRelSchema(&t,q.table) { return -340 as isize }
+        s=noeRelMeta(p,&t,q.table,0 as u64)
+    } else {
+        s=noeRelOpen(p,q.table,&t)
+        if s!=0 as isize { return s }
+        if q.operation==7 {
+            let next: u64=0 as u64
+            s=noeCatalogSet(p,p.root,"rel_"+q.table,0 as u8,0 as u64,&next)
+            if s==0 as isize { s=noeDiskCommit(p,next) }
+        } else if q.operation==2 {
+            s=noeRelInsert(p,&t,&q)
+            if s==0 as isize { affected[0]=1 as u64 }
+        } else { s=noeRelScan(p,&t,&q,emit,affected) }
+    }
+    if s!=0 as isize && !p.poisoned && p.staged!=p.count { noeDiskRollback(p) }
+    if s==0 as isize && emit && q.operation!=3 { print("AFFECTED:"+noeIntToString(affected[0] as i64)) }
+    return s
+}

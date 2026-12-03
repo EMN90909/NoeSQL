@@ -41,7 +41,7 @@ demo.noeql/
   tx_outcomes.log
 ```
 
-The extension is a naming convention, not a binary format revision. Snapshots use NQDB0007 for the current dual writer and the WAL uses NWAL0001. The public CLI requires the exact .noeql suffix. Diagnostics default to production.noeql. Other extensions are no longer accepted by the public interface. No existing directories are automatically renamed or deleted. Historical incompatible storage images must not be converted by renaming them.
+The extension is a naming convention, not a binary format revision. Snapshots use NQDB0007 for ordinary dual databases and NQDB0008 for dual databases containing time-series tables (optional numeric-block compression). The WAL uses NWAL0001. Older readers cannot open NQDB0008; back up before using this experimental format. The public CLI requires the exact .noeql suffix. Diagnostics default to production.noeql. Other extensions are no longer accepted by the public interface. No existing directories are automatically renamed or deleted. Historical incompatible storage images must not be converted by renaming them.
 
 ## Architecture
 
@@ -114,7 +114,7 @@ make test-vscode-local
 make package-vscode
 ```
 
-The editor-only JavaScript bridge is not a database runtime dependency. Native validation is pending; HNSW, persistent JSON/graph indexes, time-series compression, automatic retention and production-scale storage are not complete. See [advanced model and editor milestone](Doc/NOESQL_ADVANCED_MODELS_EDITOR.md).
+The editor-only JavaScript bridge is not a database runtime dependency. Native validation is pending. See the model-storage branch details below; the fixed-size engine is still not production-scale. See [advanced model and editor milestone](Doc/NOESQL_ADVANCED_MODELS_EDITOR.md).
 
 ## Optional MCP adapter
 
@@ -164,3 +164,48 @@ The full test suite requires a compatible Noqeri SDK and sibling standard librar
 Historical benchmark harnesses and release evidence are preserved under `Benchmarks/` and `Doc/`. Prior numbers are not v0.9.6 measurements or performance guarantees.
 
 See [PR #30](https://github.com/EMN90909/NoeSQL/pull/30) for development and qualification status.
+
+## Experimental model storage hardening
+
+```noeql
+vector embeddings index
+vector embeddings near [0.1, 0.2, 0.3] top 5
+vector embeddings near [0.1, 0.2, 0.3] top 5 ef 128
+vector embeddings exact [0.1, 0.2, 0.3] top 5
+model doc people index {"path":["name"]}
+model graph network index {}
+model ts metrics retention {"retentionMs":2592000000}
+model ts metrics sweep {}
+```
+
+Indexes are transactionally published in reserved tables. Document and graph projections are maintained incrementally; HNSW appends update graph links, and replacements/deletions repair affected neighborhoods and remap ordinals transactionally. Exact fallback remains available if no ready index exists. The vector index uses lazy visited-node reads, heap expansion, and bounded links. These are bounded experimental implementations, not production-grade indexes. Idle-series retention can be scheduled with `bash scripts/retention-worker.sh --once demo.noeql metrics` or run under a supervisor without `--once`. NQDB0008 compresses timestamp/value columns when profitable; metadata and WAL remain uncompressed. A new slotted-page primitive is not yet integrated into the executor. See [qualification and limits](Doc/NOESQL_MODEL_STORAGE_HARDENING.md).
+
+### Experimental disk-storage profile
+
+Create a **new** database directory with a separate disk format. Existing databases are not migrated or opened as disk databases automatically.
+
+```bash
+./bin/noesql disk-init large.noeql
+./bin/noesql sql large.noeql 'CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL)'
+./bin/noesql noeql large.noeql 'users add {name: "Alice"}'
+./bin/noesql sql large.noeql 'SELECT COUNT(*) FROM users'
+./bin/noesql sql large.noeql 'SELECT * FROM users LIMIT 100000'
+./bin/noesql noeql large.noeql 'model kv cache put {"key":"session","value":42}'
+./bin/noesql noeql large.noeql 'model kv cache get {"key":"session"}'
+./bin/noesql noeql large.noeql 'model doc people put {"key":"alice","value":{"name":"Alice"}}'
+./bin/noesql disk-put-file large.noeql assets report ./report.pdf
+./bin/noesql disk-get-file large.noeql assets report ./copy.pdf
+./bin/noesql disk-delete-file large.noeql assets report
+./bin/noesql disk-vacuum large.noeql
+```
+
+The disk profile supports basic relational SQL and NoeQL (CREATE/DROP TABLE, INSERT, SELECT, COUNT, UPDATE and DELETE), document and key-value put/get/delete, and explicit binary file commands. Relational table and row counts have no fixed in-memory array quota; capacity follows disk space, filesystem and file-offset/sequence bounds. The legacy engine retains its 512-row/16-table limits. Advanced SQL (joins, sorts, foreign keys, views, procedures, and grouped aggregates), graph/vector/time-series execution, and automatic legacy migration remain outstanding. The disk profile uses an append-only copy-on-write store, bounded page cache, overflow pages (16 MiB per value), and exclusive offline vacuum. File import/export is intended for trusted local paths; import from a stable input file and export to a new file outside the database directory.
+
+```bash
+make test-storage-local NOQERI=/absolute/path/to/noqeri
+make qualify-storage-scale NOQERI=/absolute/path/to/noqeri NOESQL_SCALE_ROWS=100000
+```
+
+The relational regression source creates 64 tables and inserts 2,048 rows into one table, then verifies streaming SELECT above the old cap, reopen, update, delete, uniqueness and drop/recreate. The separate record-store scale harness accepts 1,000–1,000,000 rows and reports write/reopen/sample-read times plus peak RSS when GNU time is installed. It is unexecuted here; neither native qualification nor production-scale performance is established. See [format details and release gates](Doc/NOESQL_MODEL_STORAGE_HARDENING.md).
+
+The current disk relational profile retains the 16-column schema limit, 512-byte text-field limit and 1,024-byte statement parser limit; it rejects foreign keys and updates to primary/unique fields rather than silently bypassing constraints. INSERT with generated SERIAL avoids full uniqueness scans on that generated key. Other uniqueness checks and dirty-history queries can be expensive because row/catalog chains are linear; offline vacuum resets compacted table histories. Streaming SELECT emits row lines followed by the ROWS count. These are capacity changes, not a verified throughput or production readiness claim.

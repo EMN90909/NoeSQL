@@ -32,7 +32,7 @@ require_database_path() {
     fi
 }
 case "$CMD" in
-    sql|noe|noeql|query|explain|serve-pg|model)
+    sql|noe|noeql|query|explain|serve-pg|model|disk-init|disk-vacuum|disk-put-file|disk-get-file|disk-delete-file)
         if [ "$#" -gt 0 ]; then require_database_path "$1"; fi ;;
     doctor|check)
         if [ "$#" -gt 0 ]; then require_database_path "$1"; fi ;;
@@ -106,7 +106,17 @@ case "$CMD" in
         fi
         exec "$NOQERI_BIN" run "$SCRIPT_DIR/Programs/noesql_pg.noqeri"
         ;;
-    doctor|check|backup|restore|explain|query|sql|noe|noeql|format|translate|model)
+    doctor|check|backup|restore|explain|query|sql|noe|noeql|format|translate|model|disk-init|disk-vacuum|disk-put-file|disk-get-file|disk-delete-file)
+        if [[ "$CMD" == disk-* ]]; then
+            export LC_ALL=C
+            case "$CMD" in
+                disk-init|disk-vacuum) [[ $# -eq 1 ]] || { echo "Expected database path" >&2; exit 1; };;
+                disk-delete-file) [[ $# -eq 3 ]] || { echo "Expected database, collection and key" >&2; exit 1; };;
+                disk-put-file|disk-get-file) [[ $# -eq 4 ]] || { echo "Expected database, collection, key and file" >&2; exit 1; };;
+            esac
+            for arg in "$@"; do [[ -n "$arg" && "${#arg}" -le 2048 ]] || exit 1; done
+            if [[ "$CMD" == disk-put-file || "$CMD" == disk-get-file || "$CMD" == disk-delete-file ]]; then [[ "${#2}" -le 40 && "${#3}" -le 128 ]] || exit 1; fi
+        fi
         if [ "$CMD" = sql ] || [ "$CMD" = noe ] || [ "$CMD" = noeql ] || [ "$CMD" = model ]; then
             if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
                 echo "Usage: noesql $CMD <db_path> '<one statement>'" >&2
@@ -200,6 +210,11 @@ EOF
         echo "  noesql serve-pg <db_path> [port]        Local PostgreSQL v3 development listener"
         echo "  noesql mcp <stdio|http> <db> [port]     Optional read-only MCP adapter"
         echo "  noesql model <db.noeql> <JSON>         Multi-model operations"
+        echo "  noesql disk-init <db.noeql>           Create experimental disk database"
+        echo "  noesql disk-vacuum <db.noeql>         Reclaim obsolete page generations"
+        echo "  noesql disk-put-file <db> <collection> <key> <file>"
+        echo "  noesql disk-get-file <db> <collection> <key> <new-file>"
+        echo "  noesql disk-delete-file <db> <collection> <key>"
         echo "  noesql lsp                              NoeQL language server (stdio)"
         echo "  noesql help                            Show this help message"
         exit 0
