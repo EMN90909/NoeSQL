@@ -92,3 +92,7 @@ test-models-local:
 
 package-vscode:
 	python3 Tooling/VSCode/package_vsix.py
+
+test-vscode-local:
+	node --check Tooling/VSCode/extension.js
+	node --test Tooling/VSCode/extension.test.js
