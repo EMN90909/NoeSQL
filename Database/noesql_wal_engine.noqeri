@@ -24,6 +24,10 @@ record NoeWalTx {
 
 record NoeWalEngine {
     lastAffected: usize
+    lastReturningCount: usize
+    lastReturningNames: [string; 16]
+    lastReturningKinds: [int; 16]
+    lastReturningValues: [NoeRowCell; 16]
     db: NoeDatabaseState
     dbPath: string
     walFd: usize
@@ -48,6 +52,8 @@ function noeWalEncodeString(s: string, out: []u8): usize {
 
 export function noeWalEngineInit(engine: *NoeWalEngine): void {
     if engine == null { return }
+    engine.lastAffected = 0 as usize
+    engine.lastReturningCount = 0 as usize
     engine.walFd = 0 as usize
     engine.lockFd = 0 as usize
     engine.ledgerFd = 0 as usize
@@ -110,7 +116,17 @@ function noeWalApplyStatement(engine: *NoeWalEngine, statement: string): isize {
     if plan.operation == 15 { return -305 as isize }
     let result: NoeDualResult
     let applied: isize = noeDualApply(&engine.db, &plan, &result)
-    if applied == 0 as isize { engine.lastAffected = result.affected }
+    if applied == 0 as isize {
+        engine.lastAffected = result.affected
+        engine.lastReturningCount = result.returningCount
+        let i: usize = 0 as usize
+        while i < result.returningCount {
+            engine.lastReturningNames[i] = result.returningNames[i]
+            engine.lastReturningKinds[i] = result.returningKinds[i]
+            engine.lastReturningValues[i] = result.returningValues[i]
+            i = i + 1 as usize
+        }
+    }
     return applied
 }
 // A locked, refreshed read returns a result referencing the engine's local
@@ -1502,6 +1518,7 @@ export function noeWalEngineExecute(engine: *NoeWalEngine, tx: *NoeWalTx, statem
     if engine == null || !engine.walOpen || tx == null || !tx.inProgress { return -1 as isize }
 
     engine.lastAffected = 0 as usize
+    engine.lastReturningCount = 0 as usize
     // 1. Validate statement size against durable WAL frame capacity BEFORE memory execution
     let stmtLen: usize = textLength(statement)
     if stmtLen == 0 as usize { return 0 as isize }
@@ -2083,6 +2100,7 @@ export function noeDualSessionExecute(engine: *NoeWalEngine, session: *NoeDualSe
     out.rowCount = 0 as usize
     out.columnCount = 0 as usize
     out.affected = 0 as usize
+    out.returningCount = 0 as usize
     out.aggregate = 0
     out.aggregateCount = 0 as usize
     out.aggregateKind = 0
@@ -2123,6 +2141,14 @@ export function noeDualSessionExecute(engine: *NoeWalEngine, session: *NoeDualSe
         return executed
     }
     out.affected = engine.lastAffected
+    out.returningCount = engine.lastReturningCount
+    let ri: usize = 0 as usize
+    while ri < out.returningCount {
+        out.returningNames[ri] = engine.lastReturningNames[ri]
+        out.returningKinds[ri] = engine.lastReturningKinds[ri]
+        out.returningValues[ri] = engine.lastReturningValues[ri]
+        ri = ri + 1 as usize
+    }
     if implicit {
         session.active = false
         return noeWalEngineCommit(engine, &session.tx)
