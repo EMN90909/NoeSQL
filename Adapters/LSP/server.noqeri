@@ -6,6 +6,7 @@ import "../../../Noqeri/Lib/std/file.noqeri"
 // Bounded LSP server, full-text sync and UTF-16 positions. No database
 // access, filesystem reads, command execution or editor-side dependencies.
 import "intelligence.noqeri"
+import "../../Database/noesql_model_api.noqeri"
 function noeLspSend(body: string): bool {
     let bytes: [u8; 65536]
     let framed: string = "Content-Length: " + noeIntToString(textLength(body) as i64) + "\r\n\r\n" + body
@@ -86,7 +87,7 @@ function noeLspDiagnostics(doc: *NoeLspDocument, clear: bool): bool {
     let diagnostics: string = "[]"
     if !clear && doc.text != "" {
         let plan: NoeDualPlan
-        if noeDualCompile(doc.text, 2, &plan) != 0 as isize {
+        if noeDualCompile(doc.text, 2, &plan) != 0 as isize && noeModelCompile(doc.text) == "" {
             diagnostics = "[{\"range\":" + noeLspRange(doc.text) + ",\"severity\":1,\"source\":\"NoeQL\",\"message\":\"Invalid or unsupported NoeQL statement (one statement per document).\"}]"
         }
     }
