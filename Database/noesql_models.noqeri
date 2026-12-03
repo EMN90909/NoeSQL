@@ -1,6 +1,7 @@
 module noqeri.database.noesql.models
 import "noesql_wal_engine.noqeri"
 import "noesql_json.noqeri"
+import "noesql_document_rules.noqeri"
 
 // Bounded model collections use the same typed row store, WAL and transactions.
 // Collection names are validated before composing SQL identifiers. Values are
@@ -124,6 +125,12 @@ export function noeDocumentPut(engine: *NoeWalEngine, collection: string, key: s
     let session: NoeModelSession
     let s: isize = noeModelBegin(engine, &session)
     if s != 0 as isize { return s }
+    if key == "@schema" { return noeModelFinish(engine,&session,-321 as isize) }
+    let ti: isize = noeModelEnsure(engine,&session,name)
+    if ti < 0 as isize { return noeModelFinish(engine,&session,ti) }
+    let t: *NoeTableData = &engine.db.tables[ti as usize]
+    let schema: isize = noeModelFind(t,"@schema")
+    if schema >= 0 as isize && !noeDocumentConforms(t.cells[schema as usize*16 as usize+2 as usize].textVal,json) { return noeModelFinish(engine,&session,-331 as isize) }
     s = noeModelPut(engine, &session, name, key, json, 0 as i64, 0 as i64, true)
     return noeModelFinish(engine, &session, s)
 }
@@ -138,6 +145,7 @@ export function noeKvPut(engine: *NoeWalEngine, collection: string, key: string,
 }
 export function noeModelGet(engine: *NoeWalEngine, model: string, collection: string, key: string, out: *string): isize {
     if model != "doc" && model != "kv" && model != "vec" { return -321 as isize }
+    if model == "doc" && key == "@schema" { return -321 as isize }
     let r: NoeDualResult
     let s: isize = noeModelRead(engine, noeModelName(model, collection), &r)
     if s != 0 as isize { return s }
@@ -150,6 +158,7 @@ export function noeModelGet(engine: *NoeWalEngine, model: string, collection: st
 }
 export function noeModelRemove(engine: *NoeWalEngine, model: string, collection: string, key: string): isize {
     if model != "doc" && model != "kv" && model != "vec" && model != "ts" { return -321 as isize }
+    if model == "doc" && key == "@schema" { return -321 as isize }
     let name: string = noeModelName(model, collection)
     if name == "" { return -321 as isize }
     let session: NoeModelSession
@@ -189,7 +198,7 @@ export function noeDocumentFind(engine: *NoeWalEngine, collection: string, path:
         let base: usize = i * 16 as usize
         let json: string = t.cells[base + 2 as usize].textVal
         if !noeModelJson(json, true) { return -324 as isize }
-        if noeDocumentMatch(json, path, scalar) {
+        if t.cells[base + 1 as usize].textVal != "@schema" && noeDocumentMatch(json, path, scalar) {
             if count > 0 as usize { result = result + "," }
             result = result + "{\"key\":" + noeMcpQuote(t.cells[base + 1 as usize].textVal) + ",\"document\":" + json + "}"
             count = count + 1 as usize
@@ -199,4 +208,41 @@ export function noeDocumentFind(engine: *NoeWalEngine, collection: string, path:
     }
     out[0] = result + "]"
     return 0 as isize
+}
+
+export function noeDocumentSetSchema(engine: *NoeWalEngine, collection: string, schema: string): isize {
+    let name: string = noeModelName("doc",collection)
+    if name == "" || !noeDocumentSchemaValid(schema) { return -331 as isize }
+    let session: NoeModelSession
+    let s: isize = noeModelBegin(engine,&session)
+    if s != 0 as isize { return s }
+    let ti: isize = noeModelEnsure(engine,&session,name)
+    if ti < 0 as isize { return noeModelFinish(engine,&session,ti) }
+    let t: *NoeTableData = &engine.db.tables[ti as usize]
+    let i: usize = 0 as usize
+    while i < t.rowCount {
+        let b: usize = i*16 as usize
+        if t.cells[b+1 as usize].textVal != "@schema" && !noeDocumentConforms(schema,t.cells[b+2 as usize].textVal) { return noeModelFinish(engine,&session,-331 as isize) }
+        i = i+1 as usize
+    }
+    s = noeModelPut(engine,&session,name,"@schema",schema,0 as i64,0 as i64,true)
+    return noeModelFinish(engine,&session,s)
+}
+export function noeDocumentPatch(engine: *NoeWalEngine, collection: string, key: string, patch: string): isize {
+    let name: string = noeModelName("doc",collection)
+    if name == "" || key == "@schema" || !noeModelJson(patch,true) { return -321 as isize }
+    let session: NoeModelSession
+    let s: isize = noeModelBegin(engine,&session)
+    if s != 0 as isize { return s }
+    let ti: isize = noeModelSchema(&engine.db,name)
+    if ti < 0 as isize { return noeModelFinish(engine,&session,ti) }
+    let t: *NoeTableData = &engine.db.tables[ti as usize]
+    let row: isize = noeModelFind(t,key)
+    if row < 0 as isize { return noeModelFinish(engine,&session,-323 as isize) }
+    let value: string = noeDocumentMerge(t.cells[row as usize*16 as usize+2 as usize].textVal,patch)
+    if value == "" { return noeModelFinish(engine,&session,-321 as isize) }
+    let schema: isize = noeModelFind(t,"@schema")
+    if schema >= 0 as isize && !noeDocumentConforms(t.cells[schema as usize*16 as usize+2 as usize].textVal,value) { return noeModelFinish(engine,&session,-331 as isize) }
+    s = noeModelPut(engine,&session,name,key,value,0 as i64,0 as i64,true)
+    return noeModelFinish(engine,&session,s)
 }
