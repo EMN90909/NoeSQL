@@ -190,3 +190,7 @@ The new dual snapshot writer publishes NQDB0006. NQDB0005 introduced field defau
 ### Local validation for this follow-up
 
 Bash syntax passed. The 11 SDK-independent CLI tests were run in the local container in 3.774 seconds; the runner and test blobs matched `6815ed9726b960392decd5efbc8e5c5e05ede72b` and `089f6ac67f487f2c5fe0d330c4641c6850e8f640`. `command -v noqeri` returned no path and `git ls-remote https://github.com/EMN90909/Noqeri.git HEAD` failed with DNS resolution error. No GitHub Actions tests were invoked. Native view/format migration/default persistence regression source has been added, but native execution has not occurred. Do not merge under the requested native-local-test gate or publish as production-ready until qualification succeeds.
+
+## PostgreSQL protocol and procedure follow-up
+
+The subsequent development milestone adds NQDB0007 stored procedures, the experimental PostgreSQL v3 loopback adapter and SQLAlchemy/psycopg integration source. The current support and verification status supersedes the earlier outstanding-feature notes; see [stored procedures, PostgreSQL transport and ORM milestone](NOESQL_PG_PROCEDURES_ORM.md). Native qualification is still pending.
