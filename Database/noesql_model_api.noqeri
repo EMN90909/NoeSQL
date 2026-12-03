@@ -16,7 +16,7 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
     let collection: string = noeJsonString(&j, root, "collection")
     let op: string = noeJsonString(&j, root, "op")
     let key: string = noeJsonString(&j, root, "key")
-    if noeModelName(model, collection) == "" { return -321 as isize }
+    if noeModelName(model, collection) == "" || !noeModelOperationValid(model,op) { return -321 as isize }
     let value: string = noeJsonRender(&j, noeMcpMember(&j, root, "value"))
     out[0] = "{\"ok\":true}"
     if op == "get" { return noeModelGet(engine, model, collection, key, out) }
@@ -115,4 +115,60 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
         }
     }
     return -321 as isize
+}
+
+// NoeQL model grammar: model <kind> <collection> <operation> {JSON members}
+// The body uses strict JSON values, with identity fields forbidden. A single
+// canonical model request is produced and used by both interfaces.
+export function noeModelCompile(source: string): string {
+    let bytes: [u8;1024]
+    let n: usize=textLength(source)
+    if n==0 as usize || n>1024 as usize || stringToBytes(source,&bytes[0],1024 as usize)!=n { return "" }
+    let pos: usize=0 as usize
+    let parts: [string;4]
+    let i: usize=0 as usize
+    while i<4 as usize {
+        while pos<n && bytes[pos]<=32 as u8 { pos=pos+1 as usize }
+        let first: usize=pos
+        while pos<n && ((bytes[pos]>=97 as u8 && bytes[pos]<=122 as u8) || bytes[pos]==95 as u8 || (bytes[pos]>=48 as u8 && bytes[pos]<=57 as u8)) { pos=pos+1 as usize }
+        if first==pos || (i<3 as usize && (pos==n || bytes[pos]>32 as u8)) { return "" }
+        parts[i]=bytesToString(&bytes[first],pos-first)
+        i=i+1 as usize
+    }
+    if parts[0]!="model" || noeModelName(parts[1],parts[2])=="" { return "" }
+    if !noeModelOperationValid(parts[1],parts[3]) { return "" }
+    while pos<n && bytes[pos]<=32 as u8 { pos=pos+1 as usize }
+    if pos>=n || bytes[pos]!=123 as u8 { return "" }
+    let end: usize=n
+    while end>pos && bytes[end-1 as usize]<=32 as u8 { end=end-1 as usize }
+    if end>pos && bytes[end-1 as usize]==59 as u8 { end=end-1 as usize }
+    let body: string=bytesToString(&bytes[pos],end-pos)
+    let j: NoeMcpJson
+    let root: usize=noeMcpParse(body,&j)
+    if root==0 as usize || j.nodes[root].kind!=1 { return "" }
+    let result: string="{\"model\":"+noeMcpQuote(parts[1])+",\"collection\":"+noeMcpQuote(parts[2])+",\"op\":"+noeMcpQuote(parts[3])
+    let at: usize=j.nodes[root].first
+    while at!=0 as usize {
+        let key: string=j.nodes[at].key
+        if key=="model" || key=="collection" || key=="op" { return "" }
+        let value: string=noeJsonRender(&j,at)
+        if value=="" { return "" }
+        result=result+","+noeMcpQuote(key)+":"+value
+        at=j.nodes[at].next
+    }
+    return result+"}"
+}
+export function noeModelOperationValid(model: string,op: string): bool {
+    if model=="doc" { return op=="put" || op=="get" || op=="delete" || op=="find" || op=="patch" || op=="schema" }
+    if model=="kv" { return op=="put" || op=="get" || op=="delete" || op=="put_ttl" || op=="cas" || op=="increment" }
+    if model=="graph" { return op=="vertex" || op=="edge" || op=="delete_vertex" || op=="delete_edge" || op=="traverse" || op=="shortest" || op=="pattern" }
+    if model=="vec" { return op=="put" || op=="get" || op=="delete" || op=="search" }
+    if model=="vecf" { return op=="put" || op=="get" || op=="delete" || op=="cosine" }
+    if model=="ts" { return op=="append" || op=="range" || op=="aggregate" || op=="delete" || op=="prune" || op=="downsample" }
+    return false
+}
+export function noeModelDispatchNoeQL(engine: *NoeWalEngine,source: string,out: *string): isize {
+    let request: string=noeModelCompile(source)
+    if request=="" { return -321 as isize }
+    return noeModelDispatch(engine,request,out)
 }
