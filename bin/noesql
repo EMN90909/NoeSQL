@@ -32,7 +32,7 @@ require_database_path() {
     fi
 }
 case "$CMD" in
-    sql|noe|noeql|query|explain|serve-pg)
+    sql|noe|noeql|query|explain|serve-pg|model)
         if [ "$#" -gt 0 ]; then require_database_path "$1"; fi ;;
     doctor|check)
         if [ "$#" -gt 0 ]; then require_database_path "$1"; fi ;;
@@ -44,6 +44,10 @@ case "$CMD" in
 esac
 
 case "$CMD" in
+    lsp)
+        if [ "$#" -ne 0 ]; then echo 'Usage: noesql lsp' >&2; exit 1; fi
+        exec "$NOQERI_BIN" run "$SCRIPT_DIR/Programs/noesql_lsp.noqeri"
+        ;;
     mcp)
         if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
             echo 'Usage: noesql mcp <stdio|http> <existing_db_path> [port]' >&2
@@ -102,8 +106,8 @@ case "$CMD" in
         fi
         exec "$NOQERI_BIN" run "$SCRIPT_DIR/Programs/noesql_pg.noqeri"
         ;;
-    doctor|check|backup|restore|explain|query|sql|noe|noeql|format|translate)
-        if [ "$CMD" = sql ] || [ "$CMD" = noe ] || [ "$CMD" = noeql ]; then
+    doctor|check|backup|restore|explain|query|sql|noe|noeql|format|translate|model)
+        if [ "$CMD" = sql ] || [ "$CMD" = noe ] || [ "$CMD" = noeql ] || [ "$CMD" = model ]; then
             if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
                 echo "Usage: noesql $CMD <db_path> '<one statement>'" >&2
                 exit 1
@@ -195,6 +199,8 @@ EOF
         echo "  noesql translate <from> <to> <statement> Translate supported query syntax"
         echo "  noesql serve-pg <db_path> [port]        Local PostgreSQL v3 development listener"
         echo "  noesql mcp <stdio|http> <db> [port]     Optional read-only MCP adapter"
+        echo "  noesql model <db.noeql> <JSON>         Multi-model operations"
+        echo "  noesql lsp                              NoeQL language server (stdio)"
         echo "  noesql help                            Show this help message"
         exit 0
         ;;
