@@ -1,4 +1,6 @@
 module noqeri.database.noesql.pg.codec
+extern function stringToBytes(s: string, dst: *u8, maxLen: usize): usize
+extern function bytesToString(src: *u8, len: usize): string
 
 // PostgreSQL v3 message primitives. All lengths are checked before access.
 // Keep network allocation independent of attacker-provided lengths.
