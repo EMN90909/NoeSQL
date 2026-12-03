@@ -43,6 +43,7 @@ test: no-js no-c-family no-rust-zig
 	@python3 tests/test_wal_checkpoint_isolation.py || exit 1
 	@python3 tests/test_cli_tooling.py || exit 1
 	@python3 tests/test_database_paths.py || exit 1
+	@python3 tests/test_models_lsp.py || exit 1
 	@python3 tests/test_acid_isolation.py || exit 1
 	@echo "=== All Pure Noqeri Tests Passed ==="
 
@@ -84,3 +85,6 @@ test-pg-local:
 
 test-mcp-local:
 	@NOQERI="$(NOQERI)" bash scripts/test-mcp-local.sh
+
+test-models-local:
+	@NOQERI="$(NOQERI)" python3 tests/test_models_lsp.py
