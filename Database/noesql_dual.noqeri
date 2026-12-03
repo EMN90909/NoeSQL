@@ -34,6 +34,8 @@ record NoeDualPlan {
     operation: int
     table: string
     routine: NoeStoredProcedure
+    returningCount: usize
+    returningNames: [string; 16]
     cteName: string
     cteTable: string
     cteCount: usize
@@ -87,6 +89,10 @@ record NoeDualResult {
     rowCount: usize
     rows: [usize; 512]
     affected: usize
+    returningCount: usize
+    returningNames: [string; 16]
+    returningKinds: [int; 16]
+    returningValues: [NoeRowCell; 16]
     aggregate: int
     aggregateKind: int
     aggregateValues: [NoeRowCell; 512]
@@ -166,6 +172,22 @@ function noeDualNext(c: *NoeDualCursor): void {
         c.value = bytesToString(&c.bytes[start], c.offset - start)
         return
     }
+    // Quoted SQL identifiers in the current portable ASCII name subset.
+    if c.dialect == 1 && b == 34 as u8 {
+        c.offset = c.offset + 1 as usize
+        let first: usize = c.offset
+        while c.offset < c.count && c.bytes[c.offset] != 34 as u8 {
+            let x: u8 = c.bytes[c.offset]
+            if (!noeDualAlpha(x) && !noeDualDigit(x)) || (x >= 65 as u8 && x <= 90 as u8) { c.kind = -1; return }
+            c.offset = c.offset + 1 as usize
+        }
+        let n: usize = c.offset - first
+        if c.offset >= c.count || n == 0 as usize || n > 63 as usize || !noeDualAlpha(c.bytes[first]) { c.kind = -1; return }
+        c.value = bytesToString(&c.bytes[first], n)
+        c.offset = c.offset + 1 as usize
+        c.kind = 6
+        return
+    }
     if (c.dialect == 1 && b == 39 as u8) || (c.dialect == 2 && b == 34 as u8) {
         let decoded: [u8; 512]
         let used: usize = 0 as usize
@@ -210,7 +232,7 @@ function noeDualTake(c: *NoeDualCursor, s: string): bool {
     return true
 }
 function noeDualName(c: *NoeDualCursor): string {
-    if c.kind != 1 { return "" }
+    if c.kind != 1 && c.kind != 6 { return "" }
     let name: string = c.value
     noeDualNext(c)
     return name
@@ -240,6 +262,18 @@ function noeDualReadLiteral(c: *NoeDualCursor, v: *NoeDualLiteral): bool {
         v.cell.boolVal = c.value == "true"
     } else { return false }
     noeDualNext(c)
+    // psycopg and other drivers attach explicit casts to bound parameters.
+    // Only exact types in the engine's scalar domain are supported.
+    if c.dialect == 1 && noeDualTake(c, ":") {
+        if !noeDualTake(c, ":") { return false }
+        let cast: int = 0
+        if noeDualTake(c, "int") || noeDualTake(c, "integer") || noeDualTake(c, "bigint") || noeDualTake(c, "smallint") { cast = noeTypeInt() }
+        else if noeDualTake(c, "text") || noeDualTake(c, "varchar") { cast = noeTypeText() }
+        else if noeDualTake(c, "bool") || noeDualTake(c, "boolean") { cast = noeTypeBool() }
+        else { return false }
+        if v.kind != 0 && v.kind != cast { return false }
+        v.kind = cast
+    }
     return true
 }
 function noeDualAddName(p: *NoeDualPlan, name: string): bool {
@@ -594,6 +628,16 @@ function noeDualParse(c: *NoeDualCursor, p: *NoeDualPlan): bool {
             }
             if !noeDualTake(c, "}") { return false }
         }
+        if noeDualTake(c, "returning") {
+            while true {
+                if p.returningCount >= 16 as usize { return false }
+                let col: string = noeDualQualifiedName(c)
+                if col == "" { return false }
+                p.returningNames[p.returningCount] = col
+                p.returningCount = p.returningCount + 1 as usize
+                if !noeDualTake(c, ",") { break }
+            }
+        }
     } else if p.operation == 3 {
         if c.dialect == 2 && !noeDualReadProjection(c, p) { return false }
         if noeDualTake(c, "as") {
@@ -786,6 +830,7 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     plan.cteWhereName = ""
     plan.ctePredicate = 0
     plan.count = 0 as usize
+    plan.returningCount = 0 as usize
     plan.wildcard = false
     plan.aggregate = 0
     plan.aggregateName = ""
@@ -827,6 +872,7 @@ function noeDualBindOne(v: *NoeDualLiteral, args: []NoeDualLiteral): bool {
     if v.parameter > len(args) { return false }
     let arg: *NoeDualLiteral = &args[v.parameter - 1 as usize]
     if arg.parameter != 0 as usize || (!arg.cell.isNull && !noeValueTypeValid(arg.kind)) { return false }
+    if v.kind != 0 && !arg.cell.isNull && arg.kind != v.kind { return false }
     if arg.kind == noeTypeText() && textLength(arg.cell.textVal) > 512 as usize { return false }
     v.kind = arg.kind
     v.cell = arg.cell
@@ -1383,6 +1429,7 @@ export function noeDualRoutineStepValid(source: string, dialect: int, argc: usiz
     let step: NoeDualPlan
     if noeDualCompile(source, dialect, &step) != 0 as isize { return false }
     if step.operation != 2 && step.operation != 4 && step.operation != 5 { return false }
+    if step.returningCount != 0 as usize { return false }
     let i: usize = 0 as usize
     if step.operation == 2 || step.operation == 4 {
         while i < step.count {
@@ -1393,9 +1440,23 @@ export function noeDualRoutineStepValid(source: string, dialect: int, argc: usiz
     if step.hasWhere && step.predicate < 7 && step.whereValue.parameter > argc { return false }
     return true
 }
+// Resolve a plain or table-qualified name for single-relation statements.
+export function noeDualBaseColumn(db: *NoeDatabaseState, ti: usize, name: string): isize {
+    let direct: isize = noeFindField(db, ti, name)
+    if direct >= 0 as isize { return direct }
+    let buf: [u8; 127]
+    let n: usize = textLength(name)
+    if n == 0 as usize || n > 127 as usize || stringToBytes(name, &buf[0], 127 as usize) != n { return -1 as isize }
+    let i: usize = 0 as usize
+    while i < n && buf[i] != 46 as u8 { i = i + 1 as usize }
+    if i == 0 as usize || i + 1 as usize >= n { return -1 as isize }
+    if bytesToString(&buf[0], i) != db.tables[ti].name { return -1 as isize }
+    return noeFindField(db, ti, bytesToString(&buf[i + 1 as usize], n - i - 1 as usize))
+}
 export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResult): isize {
     if db == null || p == null || out == null { return -300 as isize }
     out.affected = 0 as usize
+    out.returningCount = 0 as usize
     out.aggregate = 0
     out.aggregateKind = 0
     out.aggregateCount = 0 as usize
@@ -1403,7 +1464,7 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
     while initCol < 16 as usize { out.columnSources[initCol] = 0; initCol = initCol + 1 as usize }
     out.rowCount = 0 as usize
     out.columnCount = 0 as usize
-    if p.operation < 1 || (p.operation > 7 && p.operation != 11 && p.operation != 12 && p.operation != 13 && p.operation != 14) || p.count > 16 as usize || p.aggregateCount > 8 as usize || p.groupCount > 8 as usize || p.limit > 512 as usize { return -301 as isize }
+    if p.operation < 1 || (p.operation > 7 && p.operation != 11 && p.operation != 12 && p.operation != 13 && p.operation != 14) || p.count > 16 as usize || p.returningCount > 16 as usize || p.aggregateCount > 8 as usize || p.groupCount > 8 as usize || p.limit > 512 as usize { return -301 as isize }
     if p.operation == 1 {
         if p.count == 0 as usize { return -301 as isize }
         return noeDualCreate(db, p)
@@ -1562,7 +1623,7 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
     let cols: [usize; 16]
     let i: usize = 0 as usize
     while i < p.count {
-        let col: isize = noeFindField(db, ti as usize, p.names[i])
+        let col: isize = noeDualBaseColumn(db, ti as usize, p.names[i])
         if col < 0 as isize { return -302 as isize }
         cols[i] = col as usize
         if p.operation == 2 || p.operation == 4 {
@@ -1572,6 +1633,14 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
         i = i + 1 as usize
     }
     if p.operation == 2 {
+        let returning: [usize; 16]
+        i = 0 as usize
+        while i < p.returningCount {
+            let col: isize = noeDualBaseColumn(db, ti as usize, p.returningNames[i])
+            if col < 0 as isize { return -302 as isize }
+            returning[i] = col as usize
+            i = i + 1 as usize
+        }
         let row: [NoeRowCell; 16]
         let present: [bool; 16]
         i = 0 as usize
@@ -1585,13 +1654,24 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
             i = i + 1 as usize
         }
         let status: isize = noeInsertRowProvided(db, ti as usize, slice(row, t.fieldCount), slice(present))
-        if status == 0 as isize { out.affected = 1 as usize }
+        if status == 0 as isize {
+            out.affected = 1 as usize
+            out.returningCount = p.returningCount
+            i = 0 as usize
+            while i < p.returningCount {
+                let col: usize = returning[i]
+                out.returningNames[i] = t.fields[col].name
+                out.returningKinds[i] = t.fields[col].kind
+                out.returningValues[i] = t.cells[(t.rowCount - 1 as usize) * 16 as usize + col]
+                i = i + 1 as usize
+            }
+        }
         return status
     }
     if (p.operation == 4 || p.operation == 5) && !p.hasWhere { return -301 as isize }
     let pred: usize = 0 as usize
     if p.hasWhere {
-        let resolved: isize = noeFindField(db, ti as usize, p.whereName)
+        let resolved: isize = noeDualBaseColumn(db, ti as usize, p.whereName)
         if resolved < 0 as isize { return -302 as isize }
         pred = resolved as usize
         if p.predicate < 7 {
@@ -1659,7 +1739,7 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
     if p.operation == 3 {
         if p.aggregate != 0 { return noeDualAggregate(db, t, p, out, matches) }
         if p.sortName != "" {
-            let orderCol: isize = noeFindField(db, ti as usize, p.sortName)
+            let orderCol: isize = noeDualBaseColumn(db, ti as usize, p.sortName)
             if orderCol < 0 as isize { return -302 as isize }
             let col: usize = orderCol as usize
             i = 1 as usize
@@ -2048,6 +2128,17 @@ export function noeDualRender(p: *NoeDualPlan, dialect: int): string {
         if p.count == 0 as usize { return "" }
         if dialect == 1 { result = "insert into " + tableName + " (" + names + ") values (" + vals + ")" }
         else { result = tableName + " add {" + pairs + "}" }
+        if p.returningCount > 0 as usize {
+            result = result + " returning "
+            i = 0 as usize
+            while i < p.returningCount {
+                let field: string = noeDualRenderName(p.returningNames[i], dialect)
+                if field == "" { return "" }
+                if i > 0 as usize { result = result + ", " }
+                result = result + field
+                i = i + 1 as usize
+            }
+        }
     } else if p.operation == 3 {
         if p.wildcard { names = "*" }
         i = 0 as usize
