@@ -1,3 +1,5 @@
+> Historical prototype document. The current pure Noqeri engine uses `.noeql` directory databases, not this NQDB0002 single-file layout. See [current format](NOESQL_FORMATS_AND_DURABILITY.md). Do not rename incompatible historical files to `.noeql`.
+
 # Unified NoeSQL `.noedb` page layout
 
 Date: 2026-10-19. Status: **prototype with shared Zig-compatible binary page and WAL format**. This is not a self-hosted native Noqeri SQL engine, a full ACID certification, or a benchmark result.
