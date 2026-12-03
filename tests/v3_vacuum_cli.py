@@ -20,8 +20,8 @@ with tempfile.TemporaryDirectory(prefix="noesql-reclaim-test-") as home:
     private = Path(home) / "database-private"
     private.mkdir(mode=0o700)
     os.chmod(private, 0o700)
-    current = private / "live.noedb"
-    backup = private / "backup.noedb"
+    current = private / "live.noeql"
+    backup = private / "backup.noeql"
     schema = Path(home) / "schema.noeqr"
     schema.write_text(
         "table entries {\n id:int key auto\n owner:int required }\n"
