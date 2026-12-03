@@ -3,7 +3,7 @@ import "../../Noqeri/Lib/std/file.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
 function main(): void {
-    let dbPath: string = "/tmp/bench_noesql.noedb"
+    let dbPath: string = "/tmp/bench_noesql.noeql"
     fs_remove_tree(dbPath)
     fs_remove(dbPath + ".lck")
 

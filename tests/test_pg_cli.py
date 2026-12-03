@@ -48,9 +48,9 @@ print(os.environ["NOESQL_PG_PORT"])
         self.assertNotEqual(self.invoke("db", "55432", "extra").returncode, 0)
 
     def test_default_port(self):
-        result = self.invoke("demo.noedb")
+        result = self.invoke("demo.noeql")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "demo.noedb\n55432\n")
+        self.assertEqual(result.stdout, "demo.noeql\n55432\n")
 
     def test_explicit_port_and_path(self):
         result = self.invoke("/tmp/demo database", "55433")

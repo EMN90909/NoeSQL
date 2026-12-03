@@ -4,7 +4,7 @@ function require(ok: bool, msg: string): void {
     if !ok { print("FAIL: " + msg); let trap: *u8 = 0 as *u8; print(trap[0]) }
 }
 function main(): void {
-    let path: string = "tmp_noe_procedures.noedb"
+    let path: string = "tmp_noe_procedures.noeql"
     fs_remove_tree(path)
     fs_remove(path + ".lck")
     let engine: NoeWalEngine

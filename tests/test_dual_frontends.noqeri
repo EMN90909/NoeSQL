@@ -129,7 +129,7 @@ function main(): void {
     check(noeDualExecute(&db, "SELECT * FROM active_names", 1, &result) < 0 as isize, "dropped view no longer resolves")
     print("Dual frontend in-memory cases passed")
 
-    let path: string = "tmp_dual_frontends.noedb"
+    let path: string = "tmp_dual_frontends.noeql"
     fs_remove_tree(path)
     fs_remove(path + ".lck")
     let eng: NoeWalEngine
