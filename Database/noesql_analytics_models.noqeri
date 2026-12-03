@@ -361,7 +361,7 @@ export function noeGraphIndex(engine: *NoeWalEngine,collection: string): isize {
     return noeModelFinish(engine,&session,s)
 }
 // Read the maintained edge projection from the same refreshed source snapshot.
-// Fall back to a scan if absent or invalidated; fail on inconsistent metadata.
+// Fall back to a scan if absent, legacy or invalidated; fail on inconsistent metadata.
 export function noeGraphOutgoing(engine: *NoeWalEngine,t: *NoeTableData,collection: string,vertex: i64,rows: *usize,count: *usize): isize {
     count[0]=0 as usize
     let ii: isize=noeFindTable(&engine.db,"nm_gidx_"+collection)

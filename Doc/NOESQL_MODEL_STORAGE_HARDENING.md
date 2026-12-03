@@ -4,14 +4,14 @@ All changes are unqualified until native Noqeri execution and crash/recovery tes
 
 | Area | Source implementation | Limits |
 |---|---|---|
-| Vector | WAL-backed hierarchical adjacency, explicit index build, invalidation in mutation transaction, lazy neighbor reads, max-heap candidates, deterministic ties, base-layer connectivity | 511 indexed rows, 64 dimensions, fixed eight links/five levels, exhaustive build, no incremental insertion or recall benchmark |
-| Document | Persisted scalar-path projection used by find | One path per collection, scan of projected values; no B-tree/GIN |
-| Graph | Sorted persisted adjacency projection, binary-search outgoing lookup in traversal and pattern | Shortest-path uses existing snapshot adjacency; no incremental maintenance |
+| Vector | WAL-backed hierarchical adjacency, explicit index build, incremental append and invalidation on replace/delete, lazy neighbor reads, max-heap candidates, deterministic ties, base-layer connectivity | 511 indexed rows, 64 dimensions, fixed eight links/five levels, exhaustive build, no incremental replacement/deletion or recall benchmark |
+| Document | Persisted scalar-path projection maintained by stable source ID | One path per collection, scan of projected values; no B-tree/GIN |
+| Graph | Persisted edge-key adjacency projection, mutation-time maintenance, projection scan in traversal and pattern | Shortest-path uses existing snapshot adjacency; no ordered secondary tree |
 | Series | NQDB0008 compressed numeric block in immutable snapshots, original insertion order restored, raw fallback when compression not profitable | No page-level storage, WAL/tag compression, background compaction |
 | Retention | WAL-backed policies, read filtering, append pruning, explicit sweep and supervised script | External worker must be configured; no embedded scheduler |
 | Storage | NPG1 variable-length slotted-page primitive with stable slots and compaction | Not yet integrated with file pager, WAL, catalog or query executor |
 
-Indexes use source row ordinals only within a snapshot and are invalidated by model mutations atomically. A separate reserved table consumes one catalog slot; source table capacity remains 512 rows. Rebuild is explicit. A missing readiness marker triggers exact cosine or scan fallback. Existing trusted raw APIs are not a public safe mutation boundary.
+Vector indexes use source row ordinals and are maintained on append or invalidated on replacement/deletion atomically; document and graph projections use stable keys. A separate reserved table consumes one catalog slot; source table capacity remains 512 rows. Initial index creation and rebuilding invalidated indexes are explicit. A missing readiness marker triggers exact cosine or scan fallback. Existing trusted raw APIs are not a public safe mutation boundary.
 
 NQDB0008 is an incompatible new snapshot revision for older readers. It retains NQDB0003–7 read support, and uses a per-table mode byte. Compressed time-series columns are losslessly decoded before restoring remaining cells; checksums cover the whole snapshot. Back up development databases before trying it.
 
@@ -26,7 +26,7 @@ make test NOQERI=/path/to/noqeri
 No native SDK is available in the editing environment. These tests are source additions, not executed evidence.
 
 ## Remaining production work
-Replace fixed in-memory table arrays with a dynamic catalog and disk-backed pager. Integrate stable page/slot IDs, a page cache, overflow records, free-page reclamation, independent index roots, page-level WAL/checkpoint recovery and migration. Wire all models to the shared store, implement incremental HNSW/document/graph maintenance, validate index coverage after crashes, and qualify millions of rows under memory bounds with fault injection, recall and latency benchmarks. Do not advertise production scale before those gates pass.
+Replace fixed in-memory table arrays with a dynamic catalog and disk-backed pager. Integrate stable page/slot IDs, a page cache, overflow records, free-page reclamation, independent index roots, page-level WAL/checkpoint recovery and migration. Wire all models to the shared store, finish incremental HNSW replacement/deletion and scalable document/graph secondary trees, validate index coverage after crashes, and qualify millions of rows under memory bounds with fault injection, recall and latency benchmarks. Do not advertise production scale before those gates pass.
 
 ## Incremental maintenance and experimental disk storage
 
