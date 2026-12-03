@@ -1572,6 +1572,24 @@ export function noeWalEngineBegin(engine: *NoeWalEngine, tx: *NoeWalTx): isize {
 }
 
 export function noeWalEngineExecute(engine: *NoeWalEngine, tx: *NoeWalTx, statement: string): isize {
+    return noeWalEngineExecuteScoped(engine, tx, statement, false)
+}
+// Internal model mutations use the existing WAL format, and the public
+// relational path cannot modify the reserved namespace. Historical replay
+// uses noeWalApplyStatement directly and is not changed by this live gate.
+export function noeWalEngineExecuteModel(engine: *NoeWalEngine, tx: *NoeWalTx, source: string, args: []NoeDualLiteral): isize {
+    if engine == null || tx == null || !tx.inProgress { return -1 as isize }
+    let plan: NoeDualPlan
+    let parsed: isize = noeDualCompileBound(source, 1, args, &plan)
+    if parsed != 0 as isize || !noeReservedModelName(plan.table) || (plan.operation != 1 && plan.operation != 2 && plan.operation != 4 && plan.operation != 5) {
+        noeWalEngineRollback(engine, tx)
+        return -330 as isize
+    }
+    let encoded: string = noeDualRender(&plan, 1)
+    if encoded == "" { noeWalEngineRollback(engine, tx); return -306 as isize }
+    return noeWalEngineExecuteScoped(engine, tx, "SQL1:" + encoded, true)
+}
+function noeWalEngineExecuteScoped(engine: *NoeWalEngine, tx: *NoeWalTx, statement: string, modelWrite: bool): isize {
     if engine == null || !engine.walOpen || tx == null || !tx.inProgress { return -1 as isize }
 
     engine.lastAffected = 0 as usize
@@ -1602,6 +1620,10 @@ export function noeWalEngineExecute(engine: *NoeWalEngine, tx: *NoeWalTx, statem
         if sLen <= 5 as usize || noeDualCompile(bytesToString(&stmtBuf[5], sLen - 5 as usize), dialect, &call) != 0 as isize {
             noeWalEngineRollback(engine, tx)
             return -301 as isize
+        }
+        if noeReservedModelName(call.table) && !modelWrite {
+            noeWalEngineRollback(engine, tx)
+            return -330 as isize
         }
         if call.operation == 15 {
             if engine.db.snapshotFormat < 7 { noeWalEngineRollback(engine, tx); return -307 as isize }
@@ -1646,6 +1668,10 @@ export function noeWalEngineExecute(engine: *NoeWalEngine, tx: *NoeWalTx, statem
             engine.lastAffected = affected
             return 0 as isize
         }
+    }
+    if dialect == 0 && noeLegacyModelTarget(statement) {
+        noeWalEngineRollback(engine, tx)
+        return -330 as isize
     }
     // 2. Execute statement in active memory
     let status: isize = noeWalApplyStatement(engine, statement)
