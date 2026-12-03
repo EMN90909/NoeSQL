@@ -85,6 +85,13 @@ export function noeDiskRecordGet(p: *NoeDiskPager,root: u64,key: string,out: []u
     let b: [u8;4096]
     let s: isize=noeRecLocate(p,root,key,&id,slice(b))
     if s!=0 as isize { return s }
+    return noeDiskRecordReadAt(p,id,out,used)
+}
+// Read a known revision without rescanning its key chain.
+export function noeDiskRecordReadAt(p: *NoeDiskPager,id: u64,out: []u8,used: *usize): isize {
+    used[0]=0 as usize
+    let b: [u8;4096]
+    if !noeRecHeader(p,id,slice(b)) { return -2 as isize }
     if b[5]==1 as u8 { return 1 as isize }
     let n: u64=noeRecGet64(&b[0],16 as usize)
     if n>len(out) as u64 { used[0]=n as usize;return -4 as isize }
@@ -336,4 +343,29 @@ export function noeDiskExport(p: *NoeDiskPager,catalog: u64,name: string,key: st
         remaining=remaining-size as u64
     }
     return 0 as isize
+}
+
+// Bounded-memory row cursor. All table keys are internal r:<sequence>
+// or @meta; each iteration consumes exactly one live record. A pristine
+// append-only table needs no duplicate lookups. Once updated/deleted,
+// check the latest revision against the original immutable scan root.
+export function noeDiskTableNext(p: *NoeDiskPager,root: u64,cursor: *u64,pristine: bool,key: *string,id: *u64): isize {
+    let b: [u8;4096]
+    let latestPage: [u8;4096]
+    while cursor[0]!=0 as u64 {
+        let at: u64=cursor[0]
+        if at>root || !noeRecHeader(p,at,slice(b)) { return -2 as isize }
+        cursor[0]=noeRecGet64(&b[0],8 as usize)
+        let k: string=bytesToString(&b[24],b[6] as usize)
+        if k!="@meta" && b[5]!=1 as u8 {
+            if b[6]<3 as u8 || b[24]!=114 as u8 || b[25]!=58 as u8 { return -2 as isize }
+            if !pristine {
+                let latest: u64=0 as u64
+                let s: isize=noeRecLocate(p,root,k,&latest,slice(latestPage))
+                if s!=0 as isize { return -2 as isize }
+                if latest==at { key[0]=k;id[0]=at;return 0 as isize }
+            } else { key[0]=k;id[0]=at;return 0 as isize }
+        }
+    }
+    return 1 as isize
 }
