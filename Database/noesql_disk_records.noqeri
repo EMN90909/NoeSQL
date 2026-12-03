@@ -261,3 +261,79 @@ export function noeDiskVacuum(p: *NoeDiskPager,reclaimed: *u64): isize {
     noeDiskClose(&q)
     return s
 }
+
+// Stream a file into an immutable record without allocating the full value.
+export function noeDiskImport(p: *NoeDiskPager,catalog: u64,name: string,key: string,source: string,out: *u64): isize {
+    let k: usize=textLength(key)
+    if k==0 as usize || k>128 as usize { return -1 as isize }
+    let kind: u8=0 as u8
+    let root: u64=0 as u64
+    let s: isize=noeCatalogFind(p,catalog,name,&kind,&root)
+    if s<0 as isize || (s==0 as isize && kind!=6 as u8) { return -1 as isize }
+    let h: isize=file_open_read(source)
+    if h<0 as isize { return h }
+    let n: isize=file_size(h as usize)
+    if n<0 as isize || n>16777216 as isize { file_close(h as usize);return -2 as isize }
+    let b: [u8;4096]
+    let i: usize=0 as usize
+    while i<4096 as usize { b[i]=0 as u8;i=i+1 as usize }
+    b[0]=78 as u8;b[1]=82 as u8;b[2]=69 as u8;b[3]=67 as u8;b[4]=1 as u8;b[6]=k as u8
+    if stringToBytes(key,&b[24],128 as usize)!=k { file_close(h as usize);return -2 as isize }
+    noeRecPut64(&b[0],8 as usize,root);noeRecPut64(&b[0],16 as usize,n as u64)
+    if n as usize<=4096 as usize-24 as usize-k {
+        if file_read_exact(h as usize,slice(&b[24 as usize+k],n as usize))!=n { file_close(h as usize);return -3 as isize }
+    } else {
+        b[5]=2 as u8
+        let head: u64=0 as u64
+        let end: usize=n as usize
+        let chunk: [u8;4096]
+        while end>0 as usize {
+            let start: usize=((end-1 as usize)/4072 as usize)*4072 as usize
+            let size: usize=end-start
+            i=0 as usize
+            while i<4096 as usize { chunk[i]=0 as u8;i=i+1 as usize }
+            chunk[0]=78 as u8;chunk[1]=79 as u8;chunk[2]=86 as u8;chunk[3]=49 as u8
+            noeRecPut64(&chunk[0],8 as usize,head);noeRecPut64(&chunk[0],16 as usize,size as u64)
+            if file_seek(h as usize,start as i64,file_seek_start())<0 as isize || file_read_exact(h as usize,slice(&chunk[24],size))!=size as isize { file_close(h as usize);return -3 as isize }
+            s=noeDiskAppend(p,slice(chunk),&head)
+            if s!=0 as isize { file_close(h as usize);return s }
+            end=start
+        }
+        noeRecPut64(&b[0],24 as usize+k,head)
+    }
+    if file_size(h as usize)!=n { file_close(h as usize);return -3 as isize }
+    if file_close(h as usize)<0 as isize { return -3 as isize }
+    let next: u64=0 as u64
+    s=noeDiskAppend(p,slice(b),&next)
+    if s!=0 as isize { return s }
+    return noeCatalogSet(p,catalog,name,6 as u8,next,out)
+}
+// Output is caller-owned; caller handles atomic publication of the file.
+export function noeDiskExport(p: *NoeDiskPager,catalog: u64,name: string,key: string,handle: usize): isize {
+    let kind: u8=0 as u8
+    let root: u64=0 as u64
+    let s: isize=noeCatalogFind(p,catalog,name,&kind,&root)
+    if s!=0 as isize { return s }
+    if kind!=6 as u8 { return -2 as isize }
+    let id: u64=0 as u64
+    let b: [u8;4096]
+    s=noeRecLocate(p,root,key,&id,slice(b))
+    if s!=0 as isize { return s }
+    if b[5]==1 as u8 { return 1 as isize }
+    let remaining: u64=noeRecGet64(&b[0],16 as usize)
+    let k: usize=b[6] as usize
+    if b[5]==0 as u8 {
+        if file_write_all(handle,slice(&b[24 as usize+k],remaining as usize))!=remaining as isize { return -3 as isize }
+        return 0 as isize
+    }
+    let next: u64=noeRecGet64(&b[0],24 as usize+k)
+    while remaining>0 as u64 {
+        let current: u64=next
+        let size: usize=0 as usize
+        s=noeOverflowReadPage(p,current,remaining,slice(b),&next,&size)
+        if s!=0 as isize { return s }
+        if file_write_all(handle,slice(&b[24],size))!=size as isize { return -3 as isize }
+        remaining=remaining-size as u64
+    }
+    return 0 as isize
+}
