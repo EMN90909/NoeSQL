@@ -88,7 +88,7 @@ The shared engine now includes bounded document, key-value, graph, exact integer
 ./bin/noesql model demo.noeql '{"model":"vec","collection":"embeddings","op":"search","value":[1,2,3],"k":3}'
 ```
 
-Use model APIs for writes to model collections; direct SQL writes can bypass model-specific invariants. See [model operations, limitations and release gates](Doc/NOESQL_MODELS_LSP.md). Specialized indexes, full model grammar and production qualification remain outstanding.
+Use model APIs for writes to model collections; the new live WAL scope rejects ordinary relational writes to reserved model tables. Raw trusted engine APIs still require care. See [model operations, limitations and release gates](Doc/NOESQL_MODELS_LSP.md). Specialized indexes, full model grammar and production qualification remain outstanding.
 
 ## NoeQL language server
 
@@ -96,7 +96,25 @@ Use model APIs for writes to model collections; direct SQL writes can bypass mod
 ./bin/noesql lsp
 ```
 
-The optional native stdio language server provides full-text document synchronization, syntax diagnostics, keyword completions and canonical formatting for the supported NoeQL subset. Native client interoperability remains unverified.
+The optional native stdio language server provides full-text synchronization, diagnostics, keyword and open-schema completions, definitions, hover, semantic highlighting and canonical formatting for the supported NoeQL subset. Native client interoperability remains unverified.
+
+## Advanced models and editor tooling
+
+The development branch adds persisted document schema rules and recursive patches, graph weighted shortest paths and one-hop patterns, bounded float-vector cosine search, atomic key-value CAS/increment and TTL, and time-series downsampling and operator-triggered retention. The dedicated NoeQL model grammar routes to the same transactional API.
+
+```bash
+./bin/noesql noeql demo.noeql 'model doc people patch {"key":"alice","value":{"active":true}}'
+./bin/noesql noeql demo.noeql 'model vecf embeddings cosine {"value":[0.1,0.2,0.3],"k":3}'
+```
+
+The native language server includes open-declaration schema suggestions, definition navigation, hover and semantic highlighting. The optional VS Code client and packaging tools live in `Tooling/VSCode`.
+
+```bash
+make test-vscode-local
+make package-vscode
+```
+
+The editor-only JavaScript bridge is not a database runtime dependency. Native validation is pending; HNSW, persistent JSON/graph indexes, time-series compression, automatic retention and production-scale storage are not complete. See [advanced model and editor milestone](Doc/NOESQL_ADVANCED_MODELS_EDITOR.md).
 
 ## Optional MCP adapter
 
