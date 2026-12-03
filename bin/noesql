@@ -25,6 +25,30 @@ CMD="$1"
 shift
 
 case "$CMD" in
+    serve-pg)
+        if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
+            echo 'Usage: noesql serve-pg <database_path> [port]' >&2
+            exit 1
+        fi
+        if [ "${NOESQL_PG_ALLOW_LOCAL:-}" != 1 ]; then
+            echo 'Set NOESQL_PG_ALLOW_LOCAL=1 to opt in to the loopback-only development service.' >&2
+            exit 1
+        fi
+        export LC_ALL=C
+        NOESQL_PG_PASSWORD="${NOESQL_PG_PASSWORD:-}"
+        export NOESQL_PG_PASSWORD
+        if [ "${#NOESQL_PG_PASSWORD}" -lt 16 ] || [ "${#NOESQL_PG_PASSWORD}" -gt 512 ]; then
+            echo 'Set NOESQL_PG_PASSWORD to a private password of 16-512 bytes.' >&2
+            exit 1
+        fi
+        export NOESQL_DB_PATH="$1"
+        export NOESQL_PG_PORT="${2:-55432}"
+        if [[ ! "$NOESQL_PG_PORT" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$NOESQL_PG_PORT))" -lt 1 ] || [ "$((10#$NOESQL_PG_PORT))" -gt 65535 ]; then
+            echo 'Invalid port' >&2
+            exit 1
+        fi
+        exec "$NOQERI_BIN" run "$SCRIPT_DIR/Programs/noesql_pg.noqeri"
+        ;;
     doctor|check|backup|restore|explain|query|sql|noe|format|translate)
         if [ "$CMD" = sql ] || [ "$CMD" = noe ]; then
             if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
@@ -115,6 +139,7 @@ EOF
         echo "  noesql noe <db_path> <statement>       Execute native DSL (experimental)"
         echo "  noesql format <sql|noe> <statement>    Canonical query formatting"
         echo "  noesql translate <from> <to> <statement> Translate supported query syntax"
+        echo "  noesql serve-pg <db_path> [port]        Local PostgreSQL v3 development listener"
         echo "  noesql help                            Show this help message"
         exit 0
         ;;
