@@ -118,16 +118,20 @@ async function activate(context) {
     })));
   const request=async(d,method,params={})=>{
     if(opened.get(d.uri.toString())!==d.version)return null;
-    try{return await client.request(method,{textDocument:td(d),...params});}catch(e){log.appendLine(e.message);return null;}
+    const version=d.version;
+    try{
+      const result=await client.request(method,{textDocument:td(d),...params});
+      return d.version===version && opened.get(d.uri.toString())===version ? result : null;
+    }catch(e){log.appendLine(e.message);return null;}
   };
   context.subscriptions.push(v.languages.registerCompletionItemProvider(selector,{provideCompletionItems:async(d,p)=>{
-    const items=await request(d,'textDocument/completion',{position:p});
+    const items=await request(d,'textDocument/completion',{position:{line:p.line,character:p.character}});
     return (items||[]).map(x=>{const c=new v.CompletionItem(x.label,(x.kind||1)-1);c.detail=x.detail;return c;});
   }},'.'),v.languages.registerDefinitionProvider(selector,{provideDefinition:async(d,p)=>{
-    const r=await request(d,'textDocument/definition',{position:p});
+    const r=await request(d,'textDocument/definition',{position:{line:p.line,character:p.character}});
     return r?new v.Location(v.Uri.parse(r.uri),range(r.range)):null;
   }}),v.languages.registerHoverProvider(selector,{provideHover:async(d,p)=>{
-    const r=await request(d,'textDocument/hover',{position:p});
+    const r=await request(d,'textDocument/hover',{position:{line:p.line,character:p.character}});
     return r?new v.Hover(r.contents.value):null;
   }}),v.languages.registerDocumentFormattingEditProvider(selector,{provideDocumentFormattingEdits:async(d,options)=>{
     const r=await request(d,'textDocument/formatting',{options});
