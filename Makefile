@@ -55,6 +55,7 @@ no-js:
 		-path './.git' -prune -o \
 		-path './.ci-noqeri' -prune -o \
 		-path './.ci-noqeri-build' -prune -o \
+		-path './Tooling/VSCode' -prune -o \
 		-type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.jsx' \) -print -quit); \
 	if [ -n "$$found" ]; then echo "JavaScript file remains: $$found" >&2; exit 1; fi
 
@@ -88,3 +89,6 @@ test-mcp-local:
 
 test-models-local:
 	@NOQERI="$(NOQERI)" python3 tests/test_models_lsp.py
+
+package-vscode:
+	python3 Tooling/VSCode/package_vsix.py
