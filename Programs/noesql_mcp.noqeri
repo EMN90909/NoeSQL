@@ -22,7 +22,7 @@ function main(): void {
         if textLength(token) < 32 as usize || textLength(token) > 512 as usize { return }
     } else if mode != "stdio" { return }
     let engine: NoeWalEngine
-    if noeWalEngineOpenExisting(&engine, path) != 0 as isize { return }
+    if noeWalEngineOpenCanonical(&engine, path, false) != 0 as isize { return }
     if mode == "stdio" { noeMcpStdio(&engine, &policy) }
     else { noeMcpHttp(&engine, &policy, port as u32, token) }
     noeWalEngineClose(&engine)
