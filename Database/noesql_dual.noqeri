@@ -157,6 +157,25 @@ function noeDualNext(c: *NoeDualCursor): void {
         return
     }
     if b == 36 as u8 {
+        // Unlabelled dollar quotes are accepted only as procedure body tokens.
+        if c.dialect == 1 && start + 1 as usize < c.count && c.bytes[start + 1 as usize] == 36 as u8 {
+            c.offset = start + 2 as usize
+            let first: usize = c.offset
+            while c.offset + 1 as usize < c.count {
+                if c.bytes[c.offset] == 36 as u8 && c.bytes[c.offset + 1 as usize] == 36 as u8 {
+                    let n: usize = c.offset - first
+                    if n == 0 as usize || n > 512 as usize { c.kind = -1; return }
+                    c.value = bytesToString(&c.bytes[first], n)
+                    c.offset = c.offset + 2 as usize
+                    c.kind = 7
+                    return
+                }
+                if c.bytes[c.offset] == 0 as u8 { c.kind = -1; return }
+                c.offset = c.offset + 1 as usize
+            }
+            c.kind = -1
+            return
+        }
         c.offset = c.offset + 1 as usize
         let startNumber: usize = c.offset
         while c.offset < c.count && noeDualDigit(c.bytes[c.offset]) { c.offset = c.offset + 1 as usize }
@@ -477,6 +496,46 @@ function noeDualReadLimit(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     p.limit = n as usize
     return true
 }
+// SQL LANGUAGE SQL bodies use the same bounded DML compiler as the DSL
+// routine step list. Semicolons inside quoted strings are not separators.
+function noeDualRoutineBody(body: string, proc: *NoeStoredProcedure): bool {
+    let buf: [u8; 512]
+    let n: usize = textLength(body)
+    if n == 0 as usize || n > 512 as usize || stringToBytes(body, &buf[0], 512 as usize) != n { return false }
+    proc.stepCount = 0 as usize
+    let start: usize = 0 as usize
+    let i: usize = 0 as usize
+    let quote: u8 = 0 as u8
+    while i <= n {
+        let boundary: bool = i == n
+        if i < n {
+            let b: u8 = buf[i]
+            if b == 0 as u8 { return false }
+            if quote != 0 as u8 {
+                if b == quote {
+                    if i + 1 as usize < n && buf[i + 1 as usize] == quote { i = i + 2 as usize; continue }
+                    quote = 0 as u8
+                }
+            } else if b == 39 as u8 || b == 34 as u8 { quote = b }
+            else if b == 59 as u8 { boundary = true }
+        }
+        if boundary {
+            if quote != 0 as u8 { return false }
+            let first: usize = start
+            let last: usize = i
+            while first < last && buf[first] <= 32 as u8 { first = first + 1 as usize }
+            while last > first && buf[last - 1 as usize] <= 32 as u8 { last = last - 1 as usize }
+            if first < last {
+                if proc.stepCount >= 4 as usize { return false }
+                proc.steps[proc.stepCount] = bytesToString(&buf[first], last - first)
+                proc.stepCount = proc.stepCount + 1 as usize
+            }
+            start = i + 1 as usize
+        }
+        i = i + 1 as usize
+    }
+    return proc.stepCount > 0 as usize
+}
 function noeDualRoutine(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     p.table = noeDualName(c)
     if p.table == "" || !noeDualTake(c, "(") { return false }
@@ -498,13 +557,34 @@ function noeDualRoutine(c: *NoeDualCursor, p: *NoeDualPlan): bool {
         }
         if !noeDualTake(c, ")") { return false }
     }
+    let language: bool = false
+    if c.dialect == 1 && noeDualTake(c, "language") {
+        if !noeDualTake(c, "sql") { return false }
+        language = true
+    }
     if !noeDualTake(c, "as") { return false }
+    if c.dialect == 1 && (language || c.kind == 7) {
+        if c.kind != 3 && c.kind != 7 { return false }
+        let body: string = c.value
+        noeDualNext(c)
+        if !language {
+            if !noeDualTake(c, "language") || !noeDualTake(c, "sql") { return false }
+        }
+        if !noeDualRoutineBody(body, &p.routine) { return false }
+        noeDualTake(c, ";")
+        return c.kind == 0
+    }
     while true {
         if p.routine.stepCount >= 4 as usize || c.kind != 3 || c.value == "" { return false }
         p.routine.steps[p.routine.stepCount] = c.value
         p.routine.stepCount = p.routine.stepCount + 1 as usize
         noeDualNext(c)
         if !noeDualTake(c, ",") { break }
+    }
+    if c.dialect == 1 && noeDualTake(c, "language") {
+        if p.routine.stepCount != 1 as usize || !noeDualTake(c, "sql") { return false }
+        let body: string = p.routine.steps[0]
+        if !noeDualRoutineBody(body, &p.routine) { return false }
     }
     noeDualTake(c, ";")
     return c.kind == 0
