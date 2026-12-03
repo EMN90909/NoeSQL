@@ -79,6 +79,7 @@ record NoeDualPlan {
     descending: bool
     whereValue: NoeDualLiteral
     limit: usize
+    limitParameter: NoeDualLiteral
 }
 record NoeDualResult {
     tableIndex: usize
@@ -465,12 +466,15 @@ function noeDualReadProjection(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     return false
 }
 function noeDualReadLimit(c: *NoeDualCursor, p: *NoeDualPlan): bool {
-    if c.kind != 2 { return false }
-    let n: i64 = 0 as i64
-    if !noeDualParseInteger(c.value, &n) { return false }
-    if n < 0 as i64 || n > 512 as i64 { return false }
+    if c.kind != 2 && c.kind != 5 { return false }
+    if !noeDualReadLiteral(c, &p.limitParameter) { return false }
+    if p.limitParameter.parameter != 0 as usize {
+        if p.limitParameter.kind != 0 && p.limitParameter.kind != noeTypeInt() { return false }
+        return true
+    }
+    let n: i64 = p.limitParameter.cell.intVal
+    if p.limitParameter.kind != noeTypeInt() || n < 0 as i64 || n > 512 as i64 { return false }
     p.limit = n as usize
-    noeDualNext(c)
     return true
 }
 function noeDualRoutine(c: *NoeDualCursor, p: *NoeDualPlan): bool {
@@ -525,9 +529,15 @@ function noeDualTableConstraint(c: *NoeDualCursor, p: *NoeDualPlan): bool {
         if noeDualName(c) == "" { return false }
     }
     let kind: int = 0
-    if noeDualTake(c, "primary") { if !noeDualTake(c, "key") { return false } kind = 1 }
+    if noeDualTake(c, "primary") {
+        if !noeDualTake(c, "key") { return false }
+        kind = 1
+    }
     else if noeDualTake(c, "unique") { kind = 2 }
-    else if noeDualTake(c, "foreign") { if !noeDualTake(c, "key") { return false } kind = 3 }
+    else if noeDualTake(c, "foreign") {
+        if !noeDualTake(c, "key") { return false }
+        kind = 3
+    }
     else { return false }
     if !noeDualTake(c, "(") { return false }
     let name: string = noeDualName(c)
@@ -902,6 +912,7 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     plan.sortName = ""
     plan.descending = false
     plan.limit = 512 as usize
+    plan.limitParameter.parameter = 0 as usize
     noeDualNext(&c)
     if noeDualTake(&c, "with") {
         if !noeDualReadCte(&c, plan, false) { plan.operation = 0; return -301 as isize }
@@ -938,6 +949,11 @@ export function noeDualCompileBound(source: string, dialect: int, args: []NoeDua
     }
     if plan.ctePredicate > 0 && plan.ctePredicate < 7 {
         if !noeDualBindOne(&plan.cteValue, args) { plan.operation = 0; return -306 as isize }
+    }
+    if plan.limitParameter.parameter != 0 as usize {
+        if !noeDualBindOne(&plan.limitParameter, args) || plan.limitParameter.kind != noeTypeInt() || plan.limitParameter.cell.isNull ||
+            plan.limitParameter.cell.intVal < 0 as i64 || plan.limitParameter.cell.intVal > 512 as i64 { plan.operation = 0; return -306 as isize }
+        plan.limit = plan.limitParameter.cell.intVal as usize
     }
     if plan.havingIndex >= 0 as isize {
         if !noeDualBindOne(&plan.havingValue, args) { plan.operation = 0; return -306 as isize }
@@ -1510,6 +1526,7 @@ export function noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDu
     while initCol < 16 as usize { out.columnSources[initCol] = 0; initCol = initCol + 1 as usize }
     out.rowCount = 0 as usize
     out.columnCount = 0 as usize
+    if p.limitParameter.parameter != 0 as usize { return -306 as isize }
     if p.operation < 1 || (p.operation > 7 && p.operation != 11 && p.operation != 12 && p.operation != 13 && p.operation != 14) || p.count > 16 as usize || p.returningCount > 16 as usize || p.aggregateCount > 8 as usize || p.groupCount > 8 as usize || p.limit > 512 as usize { return -301 as isize }
     if p.operation == 1 {
         if p.count == 0 as usize { return -301 as isize }
@@ -2290,10 +2307,11 @@ export function noeDualRender(p: *NoeDualPlan, dialect: int): string {
             else { result = result + " sort " + order }
             if p.descending { result = result + " desc" }
         }
-        if p.limit < 512 as usize {
+        if p.limit < 512 as usize || p.limitParameter.parameter != 0 as usize {
             if dialect == 1 { result = result + " limit " }
             else { result = result + " take " }
-            result = result + noeIntToString(p.limit as i64)
+            if p.limitParameter.parameter != 0 as usize { result = result + "$" + noeIntToString(p.limitParameter.parameter as i64) }
+            else { result = result + noeIntToString(p.limit as i64) }
         }
     } else if p.operation == 4 {
         if p.count == 0 as usize || !p.hasWhere { return "" }
