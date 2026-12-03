@@ -1,147 +1,135 @@
-# NoeSQL: Pure Noqeri Relational Database Engine
+# NoeSQL
 
-**Engine Version:** 0.9.6-pure-noqeri  
-**Architecture:** 100% Pure Noqeri Native Execution (Zero Rust, Zero Zig, Zero C/C++, Zero JS)  
-**Primary Repository:** `EMN90909/NoeSQL` (branch `main`)  
+A native Noqeri-authored database engine with two query languages: traditional SQL and **NoeQL**.
+
+**Development version:** v0.9.6 (PR #30)  
+**Database extension:** `.noeql`  
 **License:** GPL-3.0-only  
+**Status:** Experimental. Native v0.9.6 qualification is incomplete; not a production PostgreSQL replacement.
 
----
+## Quick start
 
-## 1. Overview & Architecture
+Build a compatible [Noqeri SDK](https://github.com/EMN90909/Noqeri) and ensure its standard library is available at `../Noqeri/Lib/std`. The examples below require that SDK. NoeSQL database code is authored in `.noqeri`; the compiler/runtime provides native operating-system services.
 
-NoeSQL has been completely rebuilt as a pure, native Noqeri-authored relational database engine. All legacy Rust, Zig, C, and C++ codebases have been excised. The entire engine—lexer, parser, planner, B+ tree index, multi-process concurrency, transactional WAL, and cold disk reconstruction—is implemented purely in `.noqeri`.
+```bash
+export NOQERI=/absolute/path/to/noqeri
 
-The engine features a dual-engine architecture:
-1. **Multi-Process Daemon Client-Server WAL (`NWAL0001`)**: Low-latency append-only write-ahead logging with cryptographic SHA-256 rolling transaction digests, streaming multi-transaction crash recovery, and durable B+ tree indexing.
-2. **Immutable Snapshot Generations (`NQDB0003`)**: Atomic Copy-on-Write generation snapshots with durable transaction watermarks (`lastTxId`) and directory fsync barriers.
-
-```
-       +-------------------------------------------------------------+
-       |                  NoeSQL Client / Daemon                     |
-       |               (Pure Noqeri Language Native)                 |
-       +-------------------------------------------------------------+
-                         |                           |
-                 (Writes / Commits)             (Checkpoints)
-                         v                           v
-       +---------------------------------+   +-----------------------+
-       | Write-Ahead Log (WAL.log)       |   | Generation Snapshots  |
-       | - NWAL0001 Binary Frames        |   | - NQDB0003 Magic      |
-       | - SHA-256 Rolling Digest        |   | - Atomic HEAD commit  |
-       | - Streaming Replay (> 64 KB)    |   | - Durable lastTxId    |
-       | - Fail-Closed Torn Tail Repair  |   | - 512-row capacity    |
-       +---------------------------------+   +-----------------------+
-                         ^                           ^
-                         |                           |
-       +-------------------------------------------------------------+
-       |  In-Memory Table Data, Foreign Keys & B+ Tree Index Primary |
-       +-------------------------------------------------------------+
+./bin/noesql sql demo.noeql 'CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL)'
+./bin/noesql noeql demo.noeql 'users add {name: "Alice"}'
+./bin/noesql sql demo.noeql 'SELECT id, name FROM users'
+./bin/noesql noeql demo.noeql 'users get id, name'
 ```
 
----
+Both languages access the same persistent database and use the same typed query compiler. The older `noe` command remains a compatibility alias.
 
-## 2. Durability & Fault-Injection Guarantees
+```bash
+./bin/noesql translate sql noeql 'SELECT name FROM users WHERE id = 1'
+./bin/noesql format noeql 'users get name where id == 1'
+```
 
-NoeSQL is qualified with an automated durability and fault-injection test suite:
+## Database format: .noeql
 
-- **Hard SIGKILL Mid-Run Recovery**: Withstands abrupt process termination (`kill -9`) mid-transaction. Uncheckpointed writes are cryptographically verified and replayed from `WAL.log` with 100% exact ledger parity and zero corruption.
-- **Checkpoint Crash Recovery (Watermark Protection)**: A crash occurring precisely after snapshot publication but before WAL truncation restarts without duplicating or losing a single transaction. The engine compares WAL transaction IDs against the snapshot's durable watermark (`engine.db.lastTxId`) and skips already-persisted records.
-- **Fail-Closed Physical Torn Tail Repair**: Incomplete or torn frame tails are physically truncated and synced under exclusive lock. If truncation or sync fails, the engine immediately fails closed (`-10`), prohibiting corrupted state.
-- **Transactional Rollback Reversion**: Aborted transactions completely revert both in-memory table rows and B+ tree index entries.
-- **Pre-Execution Statement Validation**: Statements exceeding durable frame limits (> 2,000 bytes) are rejected with `-115` before memory execution, preventing memory/WAL divergence.
-- **Capacity Alignment**: Validated up to the 512-row capacity ceiling with cold reopen verification at 257, 300, and 512 rows.
-
----
-
-## 3. Benchmarks & Performance Comparison
-
-All benchmarks are executed live on Linux x86-64 using strict synchronous durability (`fsync` / `PRAGMA synchronous = FULL;` per transaction). Figures reflect illustrative measurements on dedicated hardware; exact latencies vary across virtualized CI runners.
-
-| Engine | Storage Model | Mean Latency (50 Sync Tx) | p50 Latency | p95 Latency | On-Disk Storage Footprint |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **NoeSQL (COW Snapshot)** | Pure Noqeri COW | **43.31 ms** | **42.28 ms** | **47.78 ms** | **1,848 bytes** |
-| **NoeSQL (WAL Engine)** | Pure Noqeri WAL + B-Tree | **238.08 ms** | **237.77 ms** | **244.48 ms** | **1,880 bytes** |
-| **SQLite (Rollback Mode)** | Rollback Journal (Sync) | 319.16 ms | 318.54 ms | 328.19 ms | 12,288 bytes |
-| **SQLite (WAL Mode)** | C-Binding In-Process WAL | 162.24 ms | 162.86 ms | 172.04 ms | 12,288 bytes |
-
-### Empirical Insights
-1. **NoeSQL WAL vs. SQLite Rollback**: NoeSQL WAL is **1.34x faster** than SQLite Rollback mode under synchronous fsync. Note that SQLite runs via an in-process C binding without process invocation, whereas NoeSQL WAL includes full process compilation and CLI execution.
-2. **Disk Storage Footprint**: NoeSQL stores schemas, rows, and WAL frames in **1,880 bytes**, which is **6.5x smaller** than SQLite's 12,288-byte minimum allocation.
-3. **Pure Noqeri COW Performance**: Compiles schema, inserts 50 rows, writes atomic generation, fsyncs, reopens cold, and queries in **43.31 ms**.
-
----
-
-## 4. Repository Structure
+A `.noeql` database is a directory, not a single text file.
 
 ```text
-Database/
-  noesql_engine.noqeri       # Core relational engine, schema, COW snapshot & NQDB0003 parser
-  noesql_wal_engine.noqeri   # Client-server WAL storage engine, transaction watermark, fail-closed repair
-  noesql_wal.noqeri          # NWAL0001 binary frame encoder, decoder, SHA-256 rolling hasher
-  noesql_btree.noqeri        # Pure Noqeri B+ Tree index (insert, split, search, range scan)
-  noesql_row.noqeri          # Relational row cell encoding, types, foreign key validation
-  noesql_ir.noqeri           # AST, plan nodes, and executor
-Programs/
-  noesql.noqeri              # Complete end-to-end operational engine verification
-tests/
-  test_wal_noqeri.noqeri     # Binary frame and checksum validation
-  test_btree_noqeri.noqeri   # B+ Tree index insertion, lookup, and range scans
-  test_wal_engine_lifecycle.noqeri # WAL engine open, begin, execute, commit, checkpoint
-  test_wal_rollback.noqeri   # Real transaction rollback and index reversion
-  test_wal_streaming_multistmt.noqeri # Streaming recovery > 64 KB and multi-statement transactions
-  test_wal_multistatement_40.noqeri   # 40-statement transaction recovery without fixed limits
-  test_wal_torn_tail.noqeri  # Checkpoint interruption and second cold reopen verification
-  test_boundary_durability.noqeri     # 257-512 row cold reopen and oversized statement auto-rollback
-  test_durability_crash_kill.py       # SIGKILL mid-flight, checkpoint crash, and fail-closed fault injection
-  test_concurrent_workload.py         # Multi-process concurrent reader/writer workload
-Benchmarks/
-  bench_stress.py            # Comparative benchmark harness against SQLite, PostgreSQL, MySQL, MongoDB
-  stress_test_suite.py       # Capacity saturation, 100 rapid atomic commits, 8-process lock contention
+demo.noeql/
+  HEAD
+  versions/
+    generation-<number>.pages
+  WAL.log
+  WAL.lck
+  tx_outcomes.log
 ```
 
----
+The extension is a naming convention, not a binary format revision. Snapshots use the existing NQDB family (NQDB0007 for the current dual writer), and the WAL uses NWAL0001. New examples and default fixture names use `.noeql`. Existing `.noedb` databases remain accessible by their exact path; no automatic rename or data conversion occurs. Diagnostics without an explicit path prefer `production.noeql`, falling back to `production.noedb` if the new path is absent.
 
-## 5. Building and Running
+To copy an existing database to the new naming convention, first use a qualified build and stop legacy writers. Create a verified backup at a new path, inspect it, and keep the original until verification succeeds:
 
-### Prerequisites
-- Linux x86-64
-- Noqeri Compiler (built from `EMN90909/Noqeri`)
-- Python 3
+```bash
+./bin/noesql backup old.noedb new.noeql
+./bin/noesql doctor new.noeql
+./bin/noesql check new.noeql
+```
 
-### Running Tests
-```sh
-# Run full automated test suite (pure Noqeri tests + crash & concurrency tests)
-make test
+The backup path must not already exist. The backup API checkpoints the source; it is not a read-only filesystem operation. Do not rename a database while writers are active. See [format and durability documentation](Doc/NOESQL_FORMATS_AND_DURABILITY.md) and [dual frontend migration notes](Doc/NOESQL_DUAL_FRONTENDS.md) for snapshot compatibility constraints.
 
-# Invariant checks: verify zero JS, zero C/C++, zero Rust/Zig
+## Architecture
+
+```text
+SQL                 NoeQL               AI clients / ORMs
+ |                    |                    |
+ |                    |            MCP / PostgreSQL adapters
+ +--------------------+--------------------+
+                     |
+            Shared typed query plans
+                     |
+      Relational execution and constraints
+                     |
+          WAL + immutable snapshots
+                     |
+                 .noeql
+```
+
+The engine implements relational storage, typed scalar values, constraints, transactional WAL, checksummed snapshot generations, recovery and integer B+ tree indexing. SQL and NoeQL are bounded frontends over the same engine. The optional MCP adapter is an integration protocol, not another storage engine.
+
+| Capability | Development status |
+|---|---|
+| SQL and NoeQL | Bounded shared frontend |
+| Transactions, WAL, snapshot recovery | Existing engine; v0.9.6 requalification pending |
+| Joins, groups, aggregates, views, CTEs, windows | Restricted source implementations |
+| Stored procedures | Typed bounded mutation routines |
+| PostgreSQL protocol | Experimental loopback adapter |
+| ORM compatibility | Initial SQLAlchemy/psycopg target; live qualification pending |
+| MCP | Read-only stdio and authenticated loopback Streamable HTTP source |
+| Document, graph, vector, key-value, time-series | Future native models |
+| General SQL conformance and advanced optimizer | Incomplete |
+| Production remote security and single-binary release | Unqualified |
+
+The current relational engine is bounded (16 tables, 16 columns per table, 512 rows per table). These limits are not advertised as production scale.
+
+## Optional MCP adapter
+
+```bash
+./bin/noesql mcp stdio demo.noeql
+```
+
+MCP provides schema discovery and typed read-only SQL/NoeQL queries. It cannot execute mutations or choose arbitrary database paths. Local HTTP requires an operator token and explicit opt-in; public remote exposure is not supported. See [MCP architecture and security](Doc/NOEQL_MCP.md).
+
+## PostgreSQL clients
+
+```bash
+export NOESQL_PG_ALLOW_LOCAL=1
+export NOESQL_PG_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+./bin/noesql serve-pg demo.noeql 55432
+```
+
+This development listener is loopback-only. Full PostgreSQL compatibility, TLS/SCRAM and live ORM qualification remain outstanding. See [protocol and procedure documentation](Doc/NOESQL_PG_PROCEDURES_ORM.md).
+
+## Repository structure
+
+```text
+Database/       Core engine, WAL, typed query compiler, PG adapter
+Grammar/        SQL and NoeQL grammar
+Adapters/MCP/   Optional native MCP protocol, tools and transports
+Programs/       CLI and optional server entry points
+bin/noesql      Command launcher
+tests/          Native, local transport and real-client regressions
+scripts/        Local qualification runners
+Benchmarks/     Benchmark harnesses
+Doc/            Technical documentation and historical release evidence
+```
+
+## Local qualification
+
+```bash
 make no-js no-c-family no-rust-zig
-
-# Run crash fault-injection suite
-python3 tests/test_durability_crash_kill.py
-
-# Run comparative benchmarks
-python3 Benchmarks/bench_stress.py
+make test NOQERI="$NOQERI"
+make test-pg-local NOQERI="$NOQERI"
+make test-mcp-local NOQERI="$NOQERI"
 ```
 
-### Running Standalone NoeSQL
-```sh
-./bin/noesql
-```
+The full test suite requires a compatible Noqeri SDK and sibling standard library. PostgreSQL integration also requires psycopg and SQLAlchemy. Companion [Noqeri PR #154](https://github.com/EMN90909/Noqeri/pull/154) addresses host TCP support; the complete compiler/runtime and native database suites must pass before release. Mock CLI tests are not native database execution tests.
 
+Historical benchmark harnesses and release evidence are preserved under `Benchmarks/` and `Doc/`. Prior numbers are not v0.9.6 measurements or performance guarantees.
 
-## Experimental dual query frontends
-
-A development milestone introduces traditional SQL and a strict native NoeQL subset through one shared persistent-engine plan. See [dual frontend status, examples and release gates](Doc/NOESQL_DUAL_FRONTENDS.md). This is not a PostgreSQL compatibility claim or production-qualified feature; the new NQDB0004 compatibility fence requires local cross-version and crash qualification before release. Legacy `query` remains available.
-
-Local verification (no GitHub Actions): `NOQERI=/path/to/noqeri bash scripts/test-dual-local.sh`. Version 0.9.6 is experimental until native tests pass.
-
-### Experimental PostgreSQL transport and stored procedures (v0.9.6)
-
-See [stored procedures, PostgreSQL transport and ORM integration](Doc/NOESQL_PG_PROCEDURES_ORM.md) for the supported subset, local-only listener safety constraints, and `make test-pg` qualification procedure. Native execution and live ORM compatibility remain unverified; this is not a PostgreSQL production replacement.
-
-### NoeQL
-
-NoeQL is the canonical name of the native query language; NoeSQL remains the database engine name. SQL and NoeQL use the same typed compiler and persistent engine. The old `noe` CLI spelling, dialect ID 2 and NOE1 WAL tag remain compatible. No storage migration is required for the rename.
-
-### Optional MCP adapter
-
-AI applications can use the optional native adapter under `Adapters/MCP` via stdio or authenticated loopback HTTP. It exposes read-only schema discovery and typed SQL/NoeQL queries. See [NoeQL and MCP architecture](Doc/NOEQL_MCP.md) and `make test-mcp-local`. Public remote deployment and native execution qualification remain pending; MCP is not a storage layer.
+See [PR #30](https://github.com/EMN90909/NoeSQL/pull/30) for development and qualification status.
