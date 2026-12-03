@@ -204,18 +204,32 @@ export function noeFloatVectorPut(engine: *NoeWalEngine, collection: string, key
     s=noeModelPut(engine,&session,name,key,json,n as i64,0 as i64,true)
     return noeModelFinish(engine,&session,s)
 }
-function noeFloatNorm(values: *float,n: usize): float {
-    let sum: float=0.0
+// Normalize using max component before the square root to avoid
+// overflow/underflow and keep the sqrt input in [1,64].
+function noeFloatNormalize(values: *float,n: usize): bool {
+    let scale: float=0.0
     let i: usize=0 as usize
-    while i<n { sum=sum+values[i]*values[i]; i=i+1 as usize }
-    return nqSqrtFloat(sum)
+    while i<n {
+        let a: float=values[i]
+        if a<0.0 { a=0.0-a }
+        if a>scale { scale=a }
+        i=i+1 as usize
+    }
+    if scale<=0.0 || scale!=scale { return false }
+    let sum: float=0.0
+    i=0 as usize
+    while i<n { values[i]=values[i]/scale;sum=sum+values[i]*values[i];i=i+1 as usize }
+    let norm: float=nqSqrtFloat(sum)
+    if norm<=0.0 || norm!=norm { return false }
+    i=0 as usize
+    while i<n { values[i]=values[i]/norm;i=i+1 as usize }
+    return true
 }
 export function noeFloatCosine(engine: *NoeWalEngine,collection: string,json: string,k: usize,out: *string): isize {
     let query: [float;64]
     let n: usize=0 as usize
     if k==0 as usize || k>32 as usize || !noeFloatVector(json,&query[0],&n) { return -321 as isize }
-    let norm: float=noeFloatNorm(&query[0],n)
-    if norm<=0.000000000001 || norm!=norm { return -321 as isize }
+    if !noeFloatNormalize(&query[0],n) { return -321 as isize }
     let r: NoeDualResult
     let s: isize=noeModelRead(engine,noeModelName("vecf",collection),&r)
     if s!=0 as isize { return s }
@@ -228,12 +242,11 @@ export function noeFloatCosine(engine: *NoeWalEngine,collection: string,json: st
         let v: [float;64]
         let dim: usize=0 as usize
         if !noeFloatVector(t.cells[row*16 as usize+2 as usize].textVal,&v[0],&dim) || dim!=n { return -327 as isize }
-        let vn: float=noeFloatNorm(&v[0],n)
-        if vn>0.000000000001 && vn==vn {
+        if noeFloatNormalize(&v[0],n) {
             let dot: float=0.0
             let i: usize=0 as usize
             while i<n { dot=dot+query[i]*v[i]; i=i+1 as usize }
-            let score: float=dot/(norm*vn)
+            let score: float=dot
             if score!=score { return -324 as isize }
             if score>1.0 { score=1.0 }
             if score< -1.0 { score= -1.0 }
@@ -257,4 +270,81 @@ export function noeFloatCosine(engine: *NoeWalEngine,collection: string,json: st
     }
     out[0]=result+"]"
     return 0 as isize
+}
+
+// Inclusive time range, aligned Unix-epoch buckets, checked aggregates.
+// At most 512 nonempty buckets; output size is bounded by the public API.
+export function noeSeriesDownsample(engine: *NoeWalEngine,collection: string,first: i64,last: i64,width: i64,out: *string): isize {
+    if first<0 as i64 || last<first || width<=0 as i64 { return -321 as isize }
+    let r: NoeDualResult
+    let s: isize=noeModelRead(engine,noeModelName("ts",collection),&r)
+    if s!=0 as isize { return s }
+    let t: *NoeTableData=&engine.db.tables[r.tableIndex]
+    let stamp: [i64;512]
+    let sums: [i64;512]
+    let mins: [i64;512]
+    let maxs: [i64;512]
+    let counts: [usize;512]
+    let n: usize=0 as usize
+    let row: usize=0 as usize
+    while row<t.rowCount {
+        let at: usize=row*16 as usize
+        let x: i64=t.cells[at+3 as usize].intVal
+        let y: i64=t.cells[at+4 as usize].intVal
+        if x>=first && x<=last {
+            let bucket: i64=(x/width)*width
+            let i: usize=0 as usize
+            while i<n && stamp[i]!=bucket { i=i+1 as usize }
+            if i==n {
+                if n>=512 as usize { return -325 as isize }
+                stamp[i]=bucket;sums[i]=0 as i64;mins[i]=y;maxs[i]=y;counts[i]=0 as usize;n=n+1 as usize
+            }
+            if (y>0 as i64 && sums[i]>9223372036854775807 as i64-y) || (y<0 as i64 && sums[i]<(-9223372036854775807 as i64-1 as i64)-y) { return -328 as isize }
+            sums[i]=sums[i]+y;counts[i]=counts[i]+1 as usize
+            if y<mins[i] { mins[i]=y }
+            if y>maxs[i] { maxs[i]=y }
+        }
+        row=row+1 as usize
+    }
+    let order: [usize;512]
+    let i: usize=0 as usize
+    while i<n {
+        let j: usize=i
+        while j>0 as usize && stamp[order[j-1 as usize]]>stamp[i] { order[j]=order[j-1 as usize];j=j-1 as usize }
+        order[j]=i;i=i+1 as usize
+    }
+    let result: string="["
+    i=0 as usize
+    while i<n {
+        let j: usize=order[i]
+        if i>0 as usize { result=result+"," }
+        result=result+"{\"timestamp\":"+noeIntToString(stamp[j])+",\"count\":"+noeIntToString(counts[j] as i64)+",\"sum\":"+noeAdvancedInt(sums[j])+",\"min\":"+noeAdvancedInt(mins[j])+",\"max\":"+noeAdvancedInt(maxs[j])+"}"
+        if textLength(result)>6000 as usize { return -325 as isize }
+        i=i+1 as usize
+    }
+    out[0]=result+"]"
+    return 0 as isize
+}
+function noeAdvancedInt(n: i64): string {
+    if n==(-9223372036854775807 as i64-1 as i64) { return "-9223372036854775808" }
+    return noeIntToString(n)
+}
+// Operator-triggered retention sweep, atomic across all matching samples.
+// cutoff is computed from host time and a retention duration by caller.
+export function noeSeriesPrune(engine: *NoeWalEngine,collection: string,cutoff: i64,out: *string): isize {
+    let name: string=noeModelName("ts",collection)
+    if name=="" || cutoff<0 as i64 { return -321 as isize }
+    let session: NoeModelSession
+    let s: isize=noeModelBegin(engine,&session)
+    if s!=0 as isize { return s }
+    let ti: isize=noeModelEnsure(engine,&session,name)
+    if ti<0 as isize { return noeModelFinish(engine,&session,ti) }
+    let args: [NoeDualLiteral;1]
+    noeModelInt(&args[0],cutoff)
+    s=noeWalEngineExecuteModel(engine,&session.tx.tx,"DELETE FROM "+name+" WHERE x < $1",slice(args))
+    if s!=0 as isize { session.tx.active=false;return s }
+    let affected: usize=engine.lastAffected
+    s=noeModelFinish(engine,&session,s)
+    if s==0 as isize { out[0]="{\"deleted\":"+noeIntToString(affected as i64)+"}" }
+    return s
 }
