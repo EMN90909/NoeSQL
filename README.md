@@ -130,10 +130,14 @@ python3 Benchmarks/bench_stress.py
 
 ## Experimental dual query frontends
 
-A development milestone introduces traditional SQL and a strict native NoeSQL DSL subset through one shared persistent-engine plan. See [dual frontend status, examples and release gates](Doc/NOESQL_DUAL_FRONTENDS.md). This is not a PostgreSQL compatibility claim or production-qualified feature; the new NQDB0004 compatibility fence requires local cross-version and crash qualification before release. Legacy `query` remains available.
+A development milestone introduces traditional SQL and a strict native NoeQL subset through one shared persistent-engine plan. See [dual frontend status, examples and release gates](Doc/NOESQL_DUAL_FRONTENDS.md). This is not a PostgreSQL compatibility claim or production-qualified feature; the new NQDB0004 compatibility fence requires local cross-version and crash qualification before release. Legacy `query` remains available.
 
 Local verification (no GitHub Actions): `NOQERI=/path/to/noqeri bash scripts/test-dual-local.sh`. Version 0.9.6 is experimental until native tests pass.
 
 ### Experimental PostgreSQL transport and stored procedures (v0.9.6)
 
 See [stored procedures, PostgreSQL transport and ORM integration](Doc/NOESQL_PG_PROCEDURES_ORM.md) for the supported subset, local-only listener safety constraints, and `make test-pg` qualification procedure. Native execution and live ORM compatibility remain unverified; this is not a PostgreSQL production replacement.
+
+### NoeQL
+
+NoeQL is the canonical name of the native query language; NoeSQL remains the database engine name. SQL and NoeQL use the same typed compiler and persistent engine. The old `noe` CLI spelling, dialect ID 2 and NOE1 WAL tag remain compatible. No storage migration is required for the rename.
