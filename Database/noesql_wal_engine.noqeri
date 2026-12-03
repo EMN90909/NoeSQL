@@ -1269,13 +1269,24 @@ export function noeWalLedgerConsolidateWal(engine: *NoeWalEngine): isize {
 }
 
 export function noeWalEngineOpen(engine: *NoeWalEngine, path: string): isize {
+    return noeWalEngineOpenMode(engine, path, true)
+}
+// Used by diagnostics, backup and read-only adapters. The HEAD check is
+// repeated under the actual database writer lock, not just in the caller.
+export function noeWalEngineOpenExisting(engine: *NoeWalEngine, path: string): isize {
+    return noeWalEngineOpenMode(engine, path, false)
+}
+function noeWalEngineOpenMode(engine: *NoeWalEngine, path: string, allowCreate: bool): isize {
     if engine == null || path == "" { return -1 as isize }
     noeWalEngineInit(engine)
     engine.dbPath = path
 
-    // 1. Ensure directory exists
-    fs_ensure_directory(path)
-    noeWalSyncDirectory(path)
+    // 1. Ensure directory exists only for a create-capable request.
+    if !allowCreate && !fs_exists(path + "/HEAD") { return -20 as isize }
+    let dirStatus: isize = fs_ensure_directory(path)
+    if dirStatus < 0 as isize { return dirStatus }
+    let synced: isize = noeWalSyncDirectory(path)
+    if synced < 0 as isize { return synced }
 
     // 2. Open cross-process lock descriptor and ACQUIRE LOCK BEFORE ANY SNAPSHOT OR WAL READS!
     let lockPath: string = path + "/WAL.lck"
@@ -1290,6 +1301,16 @@ export function noeWalEngineOpen(engine: *NoeWalEngine, path: string): isize {
     if lockRes < 0 as isize {
         file_close(engine.lockFd)
         return lockRes
+    }
+
+    // A missing HEAD is not evidence of an empty database. Never recreate
+    // an existing catalog over orphaned generations, journal or ledger.
+    if !fs_exists(path + "/HEAD") {
+        if !allowCreate || fs_exists(path + "/versions") || fs_exists(path + "/WAL.log") || fs_exists(path + "/tx_outcomes.log") || fs_exists(path + "/HEAD.tmp") {
+            file_unlock(engine.lockFd)
+            file_close(engine.lockFd)
+            return -20 as isize
+        }
     }
 
     // Ensure legacy NQTL0001 ledger is migrated to V2 under exclusive lock
