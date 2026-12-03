@@ -15,6 +15,8 @@ test: no-js no-c-family no-rust-zig
 	          tests/test_dual_frontends.noqeri \
 	          tests/test_procedures.noqeri \
 	          tests/test_pg_codec.noqeri \
+	          tests/test_procedures.noqeri \
+	          tests/test_pg_codec.noqeri \
 	          tests/noesql_native_security.noqeri \
 	          tests/noesql_zig_relational.noqeri \
 	          tests/test_wal_noqeri.noqeri \
@@ -42,6 +44,9 @@ test: no-js no-c-family no-rust-zig
 	@python3 tests/test_cli_tooling.py || exit 1
 	@python3 tests/test_acid_isolation.py || exit 1
 	@echo "=== All Pure Noqeri Tests Passed ==="
+
+test-pg:
+	NOQERI="$(NOQERI)" bash scripts/test-pg-local.sh
 
 no-js:
 	@set -eu; found=$$(find . \
