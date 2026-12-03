@@ -231,7 +231,7 @@ export function noeCliCheck(dbPath: string): isize {
         return -2 as isize
     }
     let engine: NoeWalEngine
-    let oRes: isize = noeWalEngineOpen(&engine, dbPath)
+    let oRes: isize = noeWalEngineOpenExisting(&engine, dbPath)
     if oRes != 0 as isize {
         print("[-] Check Failed: Could not open database (Status: " + noeIntToString(oRes as i64) + ")")
         return oRes
@@ -334,7 +334,7 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
     print("    Target: " + targetPath)
 
     let engine: NoeWalEngine
-    let oRes: isize = noeWalEngineOpen(&engine, srcPath)
+    let oRes: isize = noeWalEngineOpenExisting(&engine, srcPath)
     if oRes != 0 as isize {
         print("[-] Failed to open source database (Status: " + noeIntToString(oRes as i64) + ")")
         return oRes
@@ -351,7 +351,10 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
     // Prepare staging directory for atomic publication
     let stagingPath: string = targetPath + ".staging"
     if fs_exists(stagingPath) {
-        fs_remove_tree(stagingPath)
+        print("[-] Backup staging path already exists; refusing to remove it: " + stagingPath)
+        file_unlock(engine.lockFd)
+        noeWalEngineClose(&engine)
+        return -4 as isize
     }
 
     let mk1: isize = fs_ensure_directory(stagingPath)
@@ -494,7 +497,7 @@ export function noeCliExplain(dbPath: string, stmt: string): isize {
     print("================================================================")
 
     let engine: NoeWalEngine
-    let oRes: isize = noeWalEngineOpen(&engine, dbPath)
+    let oRes: isize = noeWalEngineOpenExisting(&engine, dbPath)
     if oRes != 0 as isize {
         print("[-] EXPLAIN Failed: Could not open database (Status: " + noeIntToString(oRes as i64) + ")")
         return oRes
@@ -656,7 +659,7 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
         return noeCliQuery(dbPath, "NOE1:" + stmt)
     }
     let engine: NoeWalEngine
-    let opened: isize = noeWalEngineOpen(&engine, dbPath)
+    let opened: isize = noeWalEngineOpenExisting(&engine, dbPath)
     if opened != 0 as isize { return opened }
     let result: NoeDualResult
     let status: isize = noeWalEngineReadDual(&engine, stmt, dialect, &result)
