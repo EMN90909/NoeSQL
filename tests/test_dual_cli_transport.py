@@ -94,6 +94,18 @@ status.write_text(os.environ.get('MOCK_STATUS','0'))
         for path in ("legacy.db", "missing_suffix", "demo.noeql.bak"):
             self.assertNotEqual(self.invoke("noeql", path, "users get *").returncode, 0)
 
+    def test_model(self):
+        request = '{"model":"kv","collection":"cache","op":"put","key":"a","value":1}'
+        result = self.invoke("model", "demo.noeql", request)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "model\ndemo.noeql\n"+request+"\n")
+
+    def test_model_requires_canonical_path(self):
+        self.assertNotEqual(self.invoke("model", "demo.db", "{}").returncode, 0)
+
+    def test_lsp_rejects_extra_arguments(self):
+        self.assertNotEqual(self.invoke("lsp", "extra").returncode, 0)
+
     def test_help(self):
         result = self.invoke("help")
         self.assertEqual(result.returncode, 0)
