@@ -1,14 +1,29 @@
-# Model storage hardening (experimental)
+# Model storage hardening — development branch
 
-This branch is not a release. Native SDK qualification has not been run.
+All changes are unqualified until native Noqeri execution and crash/recovery tests pass.
 
-## Implemented source
-- `model ts metrics retention {"retentionMs":60000}`: configure a WAL-backed retention duration, prune existing expired samples transactionally, reject expired appends, and filter expired samples from range/aggregate/downsample. Duration zero disables retention. On a successful append, expired rows are physically removed. Idle series are not swept by a background worker. A policy uses one row of the current bounded table.
-- `model vecf embeddings hnsw {"value":[1,0],"k":5,"efSearch":64}`: experimental hierarchical proximity search. It builds the graph from each stable snapshot using exhaustive neighbor selection and scores all vectors at query time. It is not a persistent or production HNSW index, has no recall guarantee, and may return fewer than k results. Exact cosine remains available.
-- NTS1 lossless timestamp delta / ZigZag-varint value codec with optional value deltas, strict bounded decoder, and native regression source. It is not wired into persistent series pages, does not encode tags, and provides no durability on its own.
+| Area | Source implementation | Limits |
+|---|---|---|
+| Vector | WAL-backed hierarchical adjacency, explicit index build, invalidation in mutation transaction, lazy neighbor reads, max-heap candidates, deterministic ties, base-layer connectivity | 511 indexed rows, 64 dimensions, fixed eight links/five levels, exhaustive build, no incremental insertion or recall benchmark |
+| Document | Persisted scalar-path projection used by find | One path per collection, scan of projected values; no B-tree/GIN |
+| Graph | Sorted persisted adjacency projection, binary-search outgoing lookup in traversal and pattern | Shortest-path uses existing snapshot adjacency; no incremental maintenance |
+| Series | NQDB0008 compressed numeric block in immutable snapshots, original insertion order restored, raw fallback when compression not profitable | No page-level storage, WAL/tag compression, background compaction |
+| Retention | WAL-backed policies, read filtering, append pruning, explicit sweep and supervised script | External worker must be configured; no embedded scheduler |
+| Storage | NPG1 variable-length slotted-page primitive with stable slots and compaction | Not yet integrated with file pager, WAL, catalog or query executor |
 
-## Remaining work
-Persistent secondary JSON and graph indexes require stable record IDs, independent index roots and transactional index maintenance (including updates/deletes, recovery and rebuild). Current in-memory table arrays and single primary B-tree do not supply these guarantees. Production storage requires a dynamic catalog, page cache, page-level WAL or copy-on-write commit protocol, variable-length cells, free-space accounting, migration, and crash/recovery qualification. Do not raise the array limits as a substitute. Persist HNSW graph and implement bounded candidate construction, lazy vector reads, index integrity checks and recall/latency tests. Integrate compressed series blocks, tags, range scans, WAL, retention-aware compaction and a scheduled idle-series sweeper.
+Indexes use source row ordinals only within a snapshot and are invalidated by model mutations atomically. A separate reserved table consumes one catalog slot; source table capacity remains 512 rows. Rebuild is explicit. A missing readiness marker triggers exact cosine or scan fallback. Existing trusted raw APIs are not a public safe mutation boundary.
 
-## Qualification
-Run `make test-models-local NOQERI=/path/to/noqeri` and `noqeri run tests/test_series_codec.noqeri`, then the full engine regression suite. Verify retention with real clock and reopen, index mutation and rollback, malformed blocks, crash injection, and large workloads before any production claims.
+NQDB0008 is an incompatible new snapshot revision for older readers. It retains NQDB0003–7 read support, and uses a per-table mode byte. Compressed time-series columns are losslessly decoded before restoring remaining cells; checksums cover the whole snapshot. Back up development databases before trying it.
+
+## Native qualification commands
+```sh
+make test-models-local NOQERI=/path/to/noqeri
+noqeri run tests/test_series_codec.noqeri
+noqeri run tests/test_series_snapshot.noqeri
+noqeri run tests/test_slotted_page.noqeri
+make test NOQERI=/path/to/noqeri
+```
+No native SDK is available in the editing environment. These tests are source additions, not executed evidence.
+
+## Remaining production work
+Replace fixed in-memory table arrays with a dynamic catalog and disk-backed pager. Integrate stable page/slot IDs, a page cache, overflow records, free-page reclamation, independent index roots, page-level WAL/checkpoint recovery and migration. Wire all models to the shared store, implement incremental HNSW/document/graph maintenance, validate index coverage after crashes, and qualify millions of rows under memory bounds with fault injection, recall and latency benchmarks. Do not advertise production scale before those gates pass.

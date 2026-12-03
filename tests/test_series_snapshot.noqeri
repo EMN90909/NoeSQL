@@ -1,0 +1,47 @@
+import "../Database/noesql_engine.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+function require(ok: bool): void {
+    if !ok { let trap: *u8=0 as *u8;print(trap[0]) }
+}
+function main(): void {
+    let path: string="tmp_series_compressed.noeql"
+    fs_remove_tree(path);fs_remove(path+".lck")
+    let db: NoeDatabaseState
+    noeEngineInit(&db,"series")
+    db.dualFormat=true
+    let ti: isize=noeCreateTable(&db,"nm_ts_metrics")
+    require(ti>=0 as isize)
+    let table: usize=ti as usize
+    noeAddField(&db,table,"id",noeTypeInt(),true,true,true,true,"")
+    noeAddField(&db,table,"k",noeTypeText(),true,true,false,false,"")
+    noeAddField(&db,table,"payload",noeTypeText(),true,false,false,false,"")
+    noeAddField(&db,table,"x",noeTypeInt(),true,false,false,false,"")
+    noeAddField(&db,table,"y",noeTypeInt(),true,false,false,false,"")
+    let i: usize=0 as usize
+    while i<40 as usize {
+        let stamp: i64=1700000000000 as i64+(40 as i64-i as i64)*1000 as i64
+        let row: [NoeRowCell;5]
+        row[0].isNull=true;row[1].isNull=false;row[1].textVal=noeIntToString(stamp)
+        row[2].isNull=false;row[2].textVal="{}"
+        row[3].isNull=false;row[3].intVal=stamp
+        row[4].isNull=false;row[4].intVal=1000000 as i64+i as i64
+        require(noeInsertRow(&db,table,slice(row))==0 as isize)
+        i=i+1 as usize
+    }
+    require(noeDbSaveV3(&db,path)==0 as isize)
+    require(db.snapshotFormat==8)
+    let opened: NoeDatabaseState
+    require(noeDbOpenV3(&opened,path)==0 as isize)
+    require(opened.snapshotFormat==8 && opened.tables[0].rowCount==40 as usize)
+    i=0 as usize
+    while i<40 as usize {
+        let b: usize=i*16 as usize
+        require(opened.tables[0].cells[b+3 as usize].intVal==db.tables[0].cells[b+3 as usize].intVal)
+        require(opened.tables[0].cells[b+4 as usize].intVal==db.tables[0].cells[b+4 as usize].intVal)
+        require(opened.tables[0].cells[b+1 as usize].textVal==db.tables[0].cells[b+1 as usize].textVal)
+        i=i+1 as usize
+    }
+    fs_remove_tree(path);fs_remove(path+".lck")
+    print("compressed snapshot round-trip passed")
+}
+main()

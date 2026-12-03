@@ -41,7 +41,7 @@ demo.noeql/
   tx_outcomes.log
 ```
 
-The extension is a naming convention, not a binary format revision. Snapshots use NQDB0007 for the current dual writer and the WAL uses NWAL0001. The public CLI requires the exact .noeql suffix. Diagnostics default to production.noeql. Other extensions are no longer accepted by the public interface. No existing directories are automatically renamed or deleted. Historical incompatible storage images must not be converted by renaming them.
+The extension is a naming convention, not a binary format revision. Snapshots use NQDB0007 for ordinary dual databases and NQDB0008 for dual databases containing time-series tables (optional numeric-block compression). The WAL uses NWAL0001. Older readers cannot open NQDB0008; back up before using this experimental format. The public CLI requires the exact .noeql suffix. Diagnostics default to production.noeql. Other extensions are no longer accepted by the public interface. No existing directories are automatically renamed or deleted. Historical incompatible storage images must not be converted by renaming them.
 
 ## Architecture
 
@@ -114,7 +114,7 @@ make test-vscode-local
 make package-vscode
 ```
 
-The editor-only JavaScript bridge is not a database runtime dependency. Native validation is pending; HNSW, persistent JSON/graph indexes, time-series compression, automatic retention and production-scale storage are not complete. See [advanced model and editor milestone](Doc/NOESQL_ADVANCED_MODELS_EDITOR.md).
+The editor-only JavaScript bridge is not a database runtime dependency. Native validation is pending. See the model-storage branch details below; the fixed-size engine is still not production-scale. See [advanced model and editor milestone](Doc/NOESQL_ADVANCED_MODELS_EDITOR.md).
 
 ## Optional MCP adapter
 
@@ -164,3 +164,18 @@ The full test suite requires a compatible Noqeri SDK and sibling standard librar
 Historical benchmark harnesses and release evidence are preserved under `Benchmarks/` and `Doc/`. Prior numbers are not v0.9.6 measurements or performance guarantees.
 
 See [PR #30](https://github.com/EMN90909/NoeSQL/pull/30) for development and qualification status.
+
+## Experimental model storage hardening
+
+```noeql
+vector embeddings index
+vector embeddings near [0.1, 0.2, 0.3] top 5
+vector embeddings near [0.1, 0.2, 0.3] top 5 ef 128
+vector embeddings exact [0.1, 0.2, 0.3] top 5
+model doc people index {"path":["name"]}
+model graph network index {}
+model ts metrics retention {"retentionMs":2592000000}
+model ts metrics sweep {}
+```
+
+Indexes are transactionally published in reserved tables. Mutations invalidate them; queries use exact/scan fallback until explicit rebuild. The vector index uses lazy visited-node reads, heap expansion, and bounded links. These are bounded experimental implementations, not production-grade indexes. Idle-series retention can be scheduled with `bash scripts/retention-worker.sh --once demo.noeql metrics` or run under a supervisor without `--once`. NQDB0008 compresses timestamp/value columns when profitable; metadata and WAL remain uncompressed. A new slotted-page primitive is not yet integrated into the executor. See [qualification and limits](Doc/NOESQL_MODEL_STORAGE_HARDENING.md).

@@ -89,3 +89,7 @@ One base table, named columns and one optional non-subquery predicate; parameter
 The routine catalog adds bounded typed CREATE PROCEDURE, CALL and DROP PROCEDURE, including native `procedure name(type, ...) as "mutation", ...`, `call name(value, ...)`, and `name drop procedure`. SQL procedures accept bounded mutation bodies, including unlabelled dollar-quoted LANGUAGE SQL bodies. Calls use the durable session API and expand to ordinary WAL mutations. Supported ORM SQL extends the base grammar with qualified columns, restricted quoted identifiers, projection aliases, single-column table constraints, scalar casts, bound LIMIT and INSERT RETURNING. See the milestone document for precise limits and test gates.
 
 NoeQL is the public name of dialect 2. The previous `noe` spelling is retained as a compatibility alias; grammar and WAL tags are unchanged.
+
+## Experimental compact vector syntax
+
+`vector <collection> index` explicitly builds a persistent bounded cosine graph. `vector <collection> near [<JSON numbers>] [top <1..32>] [ef <top..512>]` searches it (defaults: top 10, ef 64). `vector <collection> exact [<JSON numbers>] [top <1..32>]` uses exact cosine. The original `model vecf ...` syntax remains supported. This grammar is implemented in the model compiler; editor support is pending.

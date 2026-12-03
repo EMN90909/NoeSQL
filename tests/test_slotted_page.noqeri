@@ -1,0 +1,25 @@
+import "../Database/noesql_slotted_page.noqeri"
+function require(ok: bool): void {
+    if !ok { let trap: *u8=0 as *u8;print(trap[0]) }
+}
+function main(): void {
+    let p: [u8;4096]
+    let a: [u8;3]=[1 as u8,2 as u8,3 as u8]
+    let b: [u8;2]=[4 as u8,5 as u8]
+    let c: [u8;1]=[6 as u8]
+    let out: [u8;3]
+    require(noePageInit(slice(p)))
+    require(noePageInsert(slice(p),slice(a))==0 as isize)
+    require(noePageInsert(slice(p),slice(b))==1 as isize)
+    require(noePageInsert(slice(p),slice(c))==2 as isize)
+    require(noePageDelete(slice(p),1 as usize))
+    require(noePageValid(slice(p)))
+    require(noePageRead(slice(p),1 as usize,slice(out))<0 as isize)
+    require(noePageRead(slice(p),2 as usize,slice(out))==1 as isize && out[0]==6 as u8)
+    require(noePageRead(slice(p),0 as usize,slice(out))==3 as isize && out[0]==1 as u8 && out[2]==3 as u8)
+    require(noePageInsert(slice(p),slice(b))==3 as isize)
+    p[16]=0 as u8;p[17]=0 as u8
+    require(!noePageValid(slice(p)))
+    print("slotted page tests passed")
+}
+main()
