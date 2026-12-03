@@ -43,7 +43,7 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
         if !noeModelArgInt(&j,root,"delta",&delta) { return -321 as isize }
         return noeKvAtomic(engine,collection,key,"","",delta,true,out)
     }
-    if model == "doc" && op == "find" {
+    if model == "doc" && (op == "find" || op=="index") {
         let path: [string; 8]
         let n: usize = noeMcpMember(&j, root, "path")
         if n == 0 as usize || j.nodes[n].kind != 3 { return -321 as isize }
@@ -55,12 +55,14 @@ export function noeModelDispatch(engine: *NoeWalEngine, source: string, out: *st
             count = count + 1 as usize
             at = j.nodes[at].next
         }
+        if op=="index" { return noeDocumentIndex(engine,collection,slice(&path[0],count)) }
         return noeDocumentFind(engine, collection, slice(&path[0], count), value, out)
     }
     let id: i64 = 0 as i64
     let a: i64 = 0 as i64
     let b: i64 = 0 as i64
     if model == "graph" {
+        if op=="index" { return noeGraphIndex(engine,collection) }
         if !noeModelArgInt(&j, root, "id", &id) { return -321 as isize }
         if op == "vertex" { return noeGraphVertex(engine, collection, id, value) }
         if op == "edge" {
@@ -243,9 +245,9 @@ export function noeModelCompile(source: string): string {
     return result+"}"
 }
 export function noeModelOperationValid(model: string,op: string): bool {
-    if model=="doc" { return op=="put" || op=="get" || op=="delete" || op=="find" || op=="patch" || op=="schema" }
+    if model=="doc" { return op=="put" || op=="get" || op=="delete" || op=="find" || op=="patch" || op=="schema" || op=="index" }
     if model=="kv" { return op=="put" || op=="get" || op=="delete" || op=="put_ttl" || op=="cas" || op=="increment" }
-    if model=="graph" { return op=="vertex" || op=="edge" || op=="delete_vertex" || op=="delete_edge" || op=="traverse" || op=="shortest" || op=="pattern" }
+    if model=="graph" { return op=="vertex" || op=="edge" || op=="delete_vertex" || op=="delete_edge" || op=="traverse" || op=="shortest" || op=="pattern" || op=="index" }
     if model=="vec" { return op=="put" || op=="get" || op=="delete" || op=="search" }
     if model=="vecf" { return op=="put" || op=="get" || op=="delete" || op=="cosine" || op=="hnsw" || op=="index" }
     if model=="ts" { return op=="append" || op=="range" || op=="aggregate" || op=="delete" || op=="prune" || op=="downsample" || op=="retention" }

@@ -133,6 +133,7 @@ export function noeDocumentPut(engine: *NoeWalEngine, collection: string, key: s
     let schema: isize = noeModelFind(t,"@schema")
     if schema >= 0 as isize && !noeDocumentConforms(t.cells[schema as usize*16 as usize+2 as usize].textVal,json) { return noeModelFinish(engine,&session,-331 as isize) }
     s = noeModelPut(engine, &session, name, key, json, 0 as i64, 0 as i64, true)
+    if s==0 as isize { s=noeModelInvalidateIndex(engine,&session,"nm_jidx_"+collection) }
     return noeModelFinish(engine, &session, s)
 }
 export function noeKvPut(engine: *NoeWalEngine, collection: string, key: string, json: string): isize {
@@ -176,6 +177,7 @@ export function noeModelRemove(engine: *NoeWalEngine, model: string, collection:
     if s != 0 as isize { return s }
     s = noeModelDelete(engine, &session, name, key)
     if s==0 as isize && model=="vecf" { s=noeModelInvalidateHnsw(engine,&session,collection) }
+    if s==0 as isize && model=="doc" { s=noeModelInvalidateIndex(engine,&session,"nm_jidx_"+collection) }
     return noeModelFinish(engine, &session, s)
 }
 // Match a scalar field at a nested object path (exact JSON scalar equality).
@@ -202,14 +204,37 @@ export function noeDocumentFind(engine: *NoeWalEngine, collection: string, path:
     let s: isize = noeModelRead(engine, noeModelName("doc", collection), &r)
     if s != 0 as isize { return s }
     let t: *NoeTableData = &engine.db.tables[r.tableIndex]
+    let index: isize=noeFindTable(&engine.db,"nm_jidx_"+collection)
+    let ready: isize=-1 as isize
+    if index>=0 as isize {
+        let ix: *NoeTableData=&engine.db.tables[index as usize]
+        let marker: isize=noeModelFind(ix,"@ready")
+        if marker>=0 as isize {
+            let at: usize=marker as usize*16 as usize
+            if ix.cells[at+2 as usize].textVal==noeDocPathJson(path) {
+                if ix.cells[at+4 as usize].intVal!=t.rowCount as i64 || ix.rowCount!=t.rowCount+1 as usize { return -324 as isize }
+                ready=marker
+            }
+        }
+    }
+    let canonical: string=noeJsonRender(&expected,e)
     let result: string = "["
     let i: usize = 0 as usize
     let count: usize = 0 as usize
     while i < t.rowCount {
         let base: usize = i * 16 as usize
         let json: string = t.cells[base + 2 as usize].textVal
-        if !noeModelJson(json, true) { return -324 as isize }
-        if t.cells[base + 1 as usize].textVal != "@schema" && noeDocumentMatch(json, path, scalar) {
+        let matches: bool=false
+        if ready>=0 as isize {
+            let ix: *NoeTableData=&engine.db.tables[index as usize]
+            let hit: isize=noeModelFind(ix,noeIntToString(i as i64))
+            if hit<0 as isize || ix.cells[hit as usize*16 as usize+3 as usize].intVal!=i as i64 { return -324 as isize }
+            matches=ix.cells[hit as usize*16 as usize+2 as usize].textVal==canonical
+        } else {
+            if !noeModelJson(json,true) { return -324 as isize }
+            matches=noeDocumentMatch(json,path,scalar)
+        }
+        if t.cells[base + 1 as usize].textVal != "@schema" && matches {
             if count > 0 as usize { result = result + "," }
             result = result + "{\"key\":" + noeMcpQuote(t.cells[base + 1 as usize].textVal) + ",\"document\":" + json + "}"
             count = count + 1 as usize
@@ -237,6 +262,7 @@ export function noeDocumentSetSchema(engine: *NoeWalEngine, collection: string, 
         i = i+1 as usize
     }
     s = noeModelPut(engine,&session,name,"@schema",schema,0 as i64,0 as i64,true)
+    if s==0 as isize { s=noeModelInvalidateIndex(engine,&session,"nm_jidx_"+collection) }
     return noeModelFinish(engine,&session,s)
 }
 export function noeDocumentPatch(engine: *NoeWalEngine, collection: string, key: string, patch: string): isize {
@@ -255,6 +281,7 @@ export function noeDocumentPatch(engine: *NoeWalEngine, collection: string, key:
     let schema: isize = noeModelFind(t,"@schema")
     if schema >= 0 as isize && !noeDocumentConforms(t.cells[schema as usize*16 as usize+2 as usize].textVal,value) { return noeModelFinish(engine,&session,-331 as isize) }
     s = noeModelPut(engine,&session,name,key,value,0 as i64,0 as i64,true)
+    if s==0 as isize { s=noeModelInvalidateIndex(engine,&session,"nm_jidx_"+collection) }
     return noeModelFinish(engine,&session,s)
 }
 
@@ -308,9 +335,61 @@ export function noeKvAtomic(engine: *NoeWalEngine, collection: string, key: stri
 }
 
 export function noeModelInvalidateHnsw(engine: *NoeWalEngine,session: *NoeModelSession,collection: string): isize {
-    let name: string="nm_hnsw_"+collection
+    return noeModelInvalidateIndex(engine,session,"nm_hnsw_"+collection)
+}
+export function noeModelInvalidateIndex(engine: *NoeWalEngine,session: *NoeModelSession,name: string): isize {
     let ti: isize=noeFindTable(&engine.db,name)
     if ti<0 as isize { return 0 as isize }
     if noeModelFind(&engine.db.tables[ti as usize],"@ready")<0 as isize { return 0 as isize }
     return noeModelDelete(engine,session,name,"@ready")
+}
+
+// One persisted scalar path projection per document collection. Source
+// ordinals are snapshot-local and publication is atomic with the marker.
+function noeDocPathJson(path: []string): string {
+    let out: string="["
+    let i: usize=0 as usize
+    while i<len(path) {
+        if i>0 as usize { out=out+"," }
+        out=out+noeMcpQuote(path[i]);i=i+1 as usize
+    }
+    return out+"]"
+}
+export function noeDocumentIndex(engine: *NoeWalEngine,collection: string,path: []string): isize {
+    if len(path)==0 as usize || len(path)>8 as usize { return -321 as isize }
+    let name: string=noeModelName("doc",collection)
+    let ix: string="nm_jidx_"+collection
+    if name=="" { return -321 as isize }
+    let session: NoeModelSession
+    let s: isize=noeModelBegin(engine,&session)
+    if s!=0 as isize { return s }
+    let ti: isize=noeFindTable(&engine.db,name)
+    if ti<0 as isize { return noeModelFinish(engine,&session,-323 as isize) }
+    let count: usize=engine.db.tables[ti as usize].rowCount
+    if count>511 as usize { return noeModelFinish(engine,&session,-325 as isize) }
+    let ii: isize=noeModelEnsure(engine,&session,ix)
+    if ii<0 as isize { return noeModelFinish(engine,&session,ii) }
+    let args: [NoeDualLiteral;1]
+    noeModelInt(&args[0],0 as i64)
+    s=noeWalEngineExecuteModel(engine,&session.tx.tx,"DELETE FROM "+ix+" WHERE x >= $1",slice(args))
+    if s!=0 as isize { session.tx.active=false;return s }
+    let row: usize=0 as usize
+    while row<count {
+        let t: *NoeTableData=&engine.db.tables[ti as usize]
+        let b: usize=row*16 as usize
+        let payload: string="[]"
+        if t.cells[b+1 as usize].textVal!="@schema" {
+            let j: NoeMcpJson
+            let at: usize=noeMcpParse(t.cells[b+2 as usize].textVal,&j)
+            if at==0 as usize || j.nodes[at].kind!=1 { return noeModelFinish(engine,&session,-324 as isize) }
+            let i: usize=0 as usize
+            while i<len(path) && at!=0 as usize { at=noeMcpMember(&j,at,path[i]);i=i+1 as usize }
+            if at!=0 as usize && j.nodes[at].kind>=7 { payload=noeJsonRender(&j,at) }
+        }
+        s=noeModelPut(engine,&session,ix,noeIntToString(row as i64),payload,row as i64,0 as i64,false)
+        if s!=0 as isize { return noeModelFinish(engine,&session,s) }
+        row=row+1 as usize
+    }
+    s=noeModelPut(engine,&session,ix,"@ready",noeDocPathJson(path),0 as i64,count as i64,true)
+    return noeModelFinish(engine,&session,s)
 }

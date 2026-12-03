@@ -108,9 +108,13 @@ export function noeGraphPattern(engine: *NoeWalEngine, collection: string, start
     let first: bool = true
     let path: [string; 1]
     path[0] = field
+    let rows: [usize;512]
+    let n: usize=0 as usize
+    s=noeGraphOutgoing(engine,t,collection,start,&rows[0],&n)
+    if s!=0 as isize { return s }
     let i: usize = 0 as usize
-    while i<t.rowCount {
-        let b: usize = i*16 as usize
+    while i<n {
+        let b: usize = rows[i]*16 as usize
         let x: i64 = t.cells[b+3 as usize].intVal
         let y: i64 = t.cells[b+4 as usize].intVal
         let props: string = t.cells[b+2 as usize].textVal
@@ -424,6 +428,19 @@ function noeHnswBuild(t: *NoeTableData, values: *float, links: *isize, level: *u
                 layer=layer+1 as usize
             }
 
+        }
+        row=row+1 as usize
+    }
+    // Reserve two base-layer links for a bidirectional chain of valid
+    // nodes. This preserves reachability despite nearest-neighbor pruning.
+    let prev: isize=-1 as isize
+    row=0 as usize
+    while row<t.rowCount {
+        if valid[row] {
+            links[row*40 as usize+6 as usize]=prev
+            links[row*40 as usize+7 as usize]=-1 as isize
+            if prev>=0 as isize { links[prev as usize*40 as usize+7 as usize]=row as isize }
+            prev=row as isize
         }
         row=row+1 as usize
     }

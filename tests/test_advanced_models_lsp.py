@@ -52,11 +52,23 @@ class AdvancedModels(unittest.TestCase):
         time.sleep(.05)
         self.model("kv","cache","get",key="expired",ok=False)
 
+    def test_document_index(self):
+        self.model("doc","people","put",key="a",value={"name":"Alice"})
+        self.model("doc","people","put",key="b",value={"name":"Bob"})
+        self.model("doc","people","index",path=["name"])
+        r=self.model("doc","people","find",path=["name"],value="Alice")
+        self.assertEqual([x["key"] for x in r],["a"])
+        self.model("doc","people","patch",key="a",value={"name":"Bob"})
+        self.assertEqual(self.model("doc","people","find",path=["name"],value="Alice"),[])
+        self.model("doc","people","index",path=["name"])
+        self.assertEqual(len(self.model("doc","people","find",path=["name"],value="Bob")),2)
+
     def test_weighted_graph(self):
         for i in (1,2,3):
             self.model("graph","network","vertex",id=i,value={})
         for i,a,b,w in ((1,1,2,2),(2,2,3,1),(3,1,3,10)):
             self.model("graph","network","edge",id=i,value={"weight":w},**{"from":a,"to":b})
+        self.model("graph","network","index")
         self.assertEqual(self.model("graph","network","shortest",id=1,target=3),{"cost":3,"path":[1,2,3]})
         self.assertEqual(len(self.model("graph","network","pattern",id=1,field="weight",value=10)),1)
 
