@@ -24,6 +24,25 @@ fi
 CMD="$1"
 shift
 
+# All public database paths use the canonical extension. Do not rewrite paths.
+require_database_path() {
+    if [[ "$1" != *.noeql ]] || [ "$1" = ".noeql" ]; then
+        echo 'Database path must end in .noeql' >&2
+        exit 1
+    fi
+}
+case "$CMD" in
+    sql|noe|noeql|query|explain|serve-pg)
+        if [ "$#" -gt 0 ]; then require_database_path "$1"; fi ;;
+    doctor|check)
+        if [ "$#" -gt 0 ]; then require_database_path "$1"; fi ;;
+    backup|restore)
+        if [ "$#" -gt 0 ]; then require_database_path "$1"; fi
+        if [ "$#" -gt 1 ]; then require_database_path "$2"; fi ;;
+    mcp)
+        if [ "$#" -gt 1 ]; then require_database_path "$2"; fi ;;
+esac
+
 case "$CMD" in
     mcp)
         if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
@@ -161,7 +180,7 @@ EOF
     help|--help|-h)
         echo "NoeSQL - Relational Database Management System (Pure Noqeri)"
         echo ""
-        echo "Database extension: .noeql (existing .noedb paths remain supported)"
+        echo "Database extension: .noeql (required)"
         echo "Usage:"
         echo "  noesql test                            Run built-in verification suite"
         echo "  noesql doctor [db_path]                Run deep integrity & health check"

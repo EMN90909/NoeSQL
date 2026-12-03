@@ -52,16 +52,16 @@ status.write_text(os.environ.get('MOCK_STATUS','0'))
         self.assertNotEqual(self.invoke("sql", "db").returncode, 0)
 
     def test_newline(self):
-        self.assertNotEqual(self.invoke("sql", "db", "SELECT\n*").returncode, 0)
+        self.assertNotEqual(self.invoke("sql", "db.noeql", "SELECT\n*").returncode, 0)
 
     def test_length(self):
-        self.assertNotEqual(self.invoke("sql", "db", "x"*1025).returncode, 0)
+        self.assertNotEqual(self.invoke("sql", "db.noeql", "x"*1025).returncode, 0)
 
     def test_utf8_byte_length(self):
-        self.assertNotEqual(self.invoke("sql", "db", "\u00e9"*513).returncode, 0)
+        self.assertNotEqual(self.invoke("sql", "db.noeql", "\u00e9"*513).returncode, 0)
 
     def test_error(self):
-        self.assertNotEqual(self.invoke("sql", "db", "SELECT *", status="-1").returncode, 0)
+        self.assertNotEqual(self.invoke("sql", "db.noeql", "SELECT *", status="-1").returncode, 0)
 
     def test_format(self):
         result = self.invoke("format", "sql", "SELECT * FROM users")
@@ -90,10 +90,9 @@ status.write_text(os.environ.get('MOCK_STATUS','0'))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "translate\nsql\nnoeql\nSELECT * FROM users\n")
 
-    def test_legacy_database_path(self):
-        result = self.invoke("noeql", "legacy.noedb", "users get *")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "noeql\nlegacy.noedb\nusers get *\n")
+    def test_noncanonical_extension_rejected(self):
+        for path in ("legacy.db", "missing_suffix", "demo.noeql.bak"):
+            self.assertNotEqual(self.invoke("noeql", path, "users get *").returncode, 0)
 
     def test_help(self):
         result = self.invoke("help")

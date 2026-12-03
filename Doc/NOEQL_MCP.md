@@ -78,4 +78,4 @@ Run `NOQERI=/path/to/noqeri make test-mcp-local`. This executes the CLI boundary
 
 Executed locally: Bash syntax, 13 dual-language CLI transport tests (6.981 s), eight MCP launch tests (2.147 s). The tests use a mock SDK and test transport and environment setup only. Exact blobs: CLI cb881f13e3b36a1975b9034538c177118ba3a556, dual tests 276a6ecce188f3d99701a9c7143eacc7fa8c092f, MCP CLI tests f4a07f162f7ffdaed43a5267e26f6bdafe6edd69. The native SDK remains absent and GitHub DNS lookup fails locally; the actual native test, stdio, HTTP and AI-client integrations have not been executed. No GitHub Actions tests invoked. Keep draft PR #30 unmerged pending native execution and security review.
 
-Canonical database directory extension: `.noeql`; explicit legacy `.noedb` paths remain supported. No change to snapshot or WAL binary layout is implied.
+Canonical database directory extension: `.noeql`; public CLI requires `.noeql` paths. No change to snapshot or WAL binary layout is implied.

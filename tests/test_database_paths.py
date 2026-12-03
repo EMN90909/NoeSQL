@@ -30,8 +30,8 @@ class DatabasePaths(unittest.TestCase):
         self.invoke("sql", db, "CREATE TABLE notes (id SERIAL PRIMARY KEY, body TEXT NOT NULL)")
         self.invoke("noeql", db, 'notes add {body: "retained"}')
 
-    def test_legacy_copy_and_cold_read(self):
-        old = self.root / "old.noedb"
+    def test_backup_copy_and_cold_read(self):
+        old = self.root / "old.noeql"
         new = self.root / "new.noeql"
         self.create(old)
         self.invoke("backup", old, new)
@@ -75,14 +75,15 @@ class DatabasePaths(unittest.TestCase):
         self.assertEqual(marker.read_bytes(), b"do not delete")
         self.assertFalse(target.exists())
 
-    def test_default_legacy_fallback(self):
-        old = self.root / "production.noedb"
+    def test_default_path(self):
         new = self.root / "production.noeql"
-        self.create(old)
-        self.assertIn("production.noedb", self.invoke("check").stdout)
-        self.assertFalse(new.exists())
         self.create(new)
         self.assertIn("production.noeql", self.invoke("check").stdout)
+
+    def test_other_extensions_rejected(self):
+        old = self.root / "retired.db"
+        self.invoke("sql", old, "CREATE TABLE notes (id INTEGER PRIMARY KEY)", success=False)
+        self.assertFalse(old.exists())
 
 
 if __name__ == "__main__":

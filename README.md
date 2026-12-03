@@ -41,17 +41,7 @@ demo.noeql/
   tx_outcomes.log
 ```
 
-The extension is a naming convention, not a binary format revision. Snapshots use the existing NQDB family (NQDB0007 for the current dual writer), and the WAL uses NWAL0001. New examples and default fixture names use `.noeql`. Existing `.noedb` databases remain accessible by their exact path; no automatic rename or data conversion occurs. Diagnostics without an explicit path prefer `production.noeql`, falling back to `production.noedb` if the new path is absent.
-
-To copy an existing database to the new naming convention, first use a qualified build and stop legacy writers. Create a verified backup at a new path, inspect it, and keep the original until verification succeeds:
-
-```bash
-./bin/noesql backup old.noedb new.noeql
-./bin/noesql doctor new.noeql
-./bin/noesql check new.noeql
-```
-
-The backup path must not already exist. The backup API checkpoints the source; it is not a read-only filesystem operation. Do not rename a database while writers are active. See [format and durability documentation](Doc/NOESQL_FORMATS_AND_DURABILITY.md) and [dual frontend migration notes](Doc/NOESQL_DUAL_FRONTENDS.md) for snapshot compatibility constraints.
+The extension is a naming convention, not a binary format revision. Snapshots use NQDB0007 for the current dual writer and the WAL uses NWAL0001. The public CLI requires the exact .noeql suffix. Diagnostics default to production.noeql. Other extensions are no longer accepted by the public interface. No existing directories are automatically renamed or deleted. Historical incompatible storage images must not be converted by renaming them.
 
 ## Architecture
 

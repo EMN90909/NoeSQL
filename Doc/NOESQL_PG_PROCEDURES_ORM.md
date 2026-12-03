@@ -78,4 +78,4 @@ The existing TCP and environment declarations lacked host dispatch implementatio
 
 In the initial local qualification pass, 11 CLI transport tests, six listener-launch tests and five actual SQLAlchemy query-generation tests passed (22 SDK-independent tests). Later branch changes still require requalification. The native runner remained blocked by the absent Noqeri SDK and sibling library; GitHub DNS resolution also failed, and psycopg is absent. No Actions tests were invoked.
 
-Canonical database directory extension: `.noeql`; explicit legacy `.noedb` paths remain supported. No change to snapshot or WAL binary layout is implied.
+Canonical database directory extension: `.noeql`; public CLI requires `.noeql` paths. No change to snapshot or WAL binary layout is implied.

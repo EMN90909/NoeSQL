@@ -197,4 +197,4 @@ The subsequent development milestone adds NQDB0007 stored procedures, the experi
 
 The native query language is now named **NoeQL**. Historic `noe` CLI examples remain accepted; persisted NOE1 tags and dialect ID 2 are unchanged.
 
-Canonical database directory extension: `.noeql`; explicit legacy `.noedb` paths remain supported. No change to snapshot or WAL binary layout is implied.
+Canonical database directory extension: `.noeql`; public CLI requires `.noeql` paths. No change to snapshot or WAL binary layout is implied.

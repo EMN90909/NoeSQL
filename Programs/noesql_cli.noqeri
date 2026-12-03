@@ -59,7 +59,6 @@ export function noeCliWriteStatusFile(path: string, code: isize): void {
 
 function noeCliDefaultDatabase(): string {
     if fs_exists("production.noeql") { return "production.noeql" }
-    if fs_exists("production.noedb") { return "production.noedb" }
     return "production.noeql"
 }
 export function noeCliDoctor(dbPath: string): isize {
