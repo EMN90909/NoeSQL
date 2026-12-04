@@ -175,7 +175,7 @@ export function noeDiskStoreOpen(store: *NoeDiskStore, root: string): isize {
 
 // Returns the table id, or -1 if the name is not present. If fields is
 // supplied, it must have room for the table's full schema.
-export function noeDiskStoreFindTable(store: *NoeDiskStore, name: string, fields: []NoeFieldDef): isize {
+export function noeDiskStoreFindTable(store: *NoeDiskStore, name: string, fields: []NoeFieldDef, outFieldCount: *usize): isize {
     if store == null || !noeDiskValidName(name) { return -1 as isize }
     let h: isize = file_open_read(noeDiskCatalogPath(store))
     if !file_handle_valid(h) { return -1 as isize }
@@ -207,7 +207,11 @@ export function noeDiskStoreFindTable(store: *NoeDiskStore, name: string, fields
             i = i + 1 as usize
         }
         if matches && len(fields) > count { fields[count].name = "" }
-        if matches { found = id as isize break }
+        if matches {
+            if outFieldCount != null { outFieldCount[0] = count }
+            found = id as isize
+            break
+        }
     }
     file_close(h as usize)
     return found
@@ -244,7 +248,7 @@ function noeDiskStoreNextId(store: *NoeDiskStore): isize {
 
 export function noeDiskStoreCreateTable(store: *NoeDiskStore, name: string, fields: []NoeFieldDef): isize {
     if store == null || !noeDiskValidName(name) || len(fields) == 0 as usize { return -1 as isize }
-    if noeDiskStoreFindTable(store, name, slice(&fields[0], 0 as usize)) >= 0 as isize { return -2 as isize }
+    if noeDiskStoreFindTable(store, name, slice(&fields[0], 0 as usize), null) >= 0 as isize { return -2 as isize }
     let id: isize = noeDiskStoreNextId(store)
     if id < 0 as isize { return id }
     let path: string = noeDiskCatalogPath(store)
@@ -389,12 +393,9 @@ function noeDiskOpenRows(store: *NoeDiskStore, id: isize, append: bool): isize {
     return h
 }
 
-export function noeDiskStoreInsert(store: *NoeDiskStore, table: string, values: []NoeRowCell): isize {
-    let fields: [NoeFieldDef; 256]
-    let id: isize = noeDiskStoreFindTable(store, table, slice(fields))
-    if id < 0 as isize || len(values) > 256 as usize { return -1 as isize }
+export function noeDiskStoreInsert(store: *NoeDiskStore, table: string, fields: []NoeFieldDef, values: []NoeRowCell): isize {
     let fieldCount: usize = 0 as usize
-    while fieldCount < 256 as usize && fields[fieldCount].name != "" { fieldCount = fieldCount + 1 as usize }
+    let id: isize = noeDiskStoreFindTable(store, table, fields, &fieldCount)
     if fieldCount == 0 as usize || len(values) != fieldCount { return -2 as isize }
     let encoded: [u8; 65536]
     let encodedLength: isize = noeDiskEncodeRow(slice(fields, fieldCount), values, slice(encoded))
@@ -410,8 +411,8 @@ export function noeDiskStoreInsert(store: *NoeDiskStore, table: string, values: 
 }
 
 export function noeDiskStoreRowCount(store: *NoeDiskStore, table: string): isize {
-    let fields: [NoeFieldDef; 256]
-    let id: isize = noeDiskStoreFindTable(store, table, slice(fields))
+    let empty: [NoeFieldDef; 1]
+    let id: isize = noeDiskStoreFindTable(store, table, slice(empty, 0 as usize), null)
     if id < 0 as isize { return id }
     let h: isize = noeDiskOpenRows(store, id, false)
     if !file_handle_valid(h) { return 0 as isize }
@@ -428,12 +429,10 @@ export function noeDiskStoreRowCount(store: *NoeDiskStore, table: string): isize
     return count as isize
 }
 
-export function noeDiskStoreReadRow(store: *NoeDiskStore, table: string, rowIndex: usize, values: []NoeRowCell): isize {
-    let fields: [NoeFieldDef; 256]
-    let id: isize = noeDiskStoreFindTable(store, table, slice(fields))
-    if id < 0 as isize { return id }
+export function noeDiskStoreReadRow(store: *NoeDiskStore, table: string, fields: []NoeFieldDef, rowIndex: usize, values: []NoeRowCell): isize {
     let fieldCount: usize = 0 as usize
-    while fieldCount < 256 as usize && fields[fieldCount].name != "" { fieldCount = fieldCount + 1 as usize }
+    let id: isize = noeDiskStoreFindTable(store, table, fields, &fieldCount)
+    if id < 0 as isize { return id }
     if fieldCount == 0 as usize || len(values) < fieldCount { return -52 as isize }
     let h: isize = noeDiskOpenRows(store, id, false)
     if !file_handle_valid(h) { return -53 as isize }

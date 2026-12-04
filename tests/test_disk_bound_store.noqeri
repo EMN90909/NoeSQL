@@ -46,12 +46,12 @@ function main(): void {
                 row[col].intVal = (table as i64) * 1000000 as i64 + (r as i64) * 100 as i64 + col as i64
                 col = col + 1 as usize
             }
-            assert_true(noeDiskStoreInsert(&store, name, slice(row)) == 0 as isize, "insert row")
+            assert_true(noeDiskStoreInsert(&store, name, slice(schema), slice(row)) == 0 as isize, "insert row")
             r = r + 1 as usize
         }
         assert_true(noeDiskStoreRowCount(&store, name) == 512 as isize, "row count is disk-derived")
         let check: [NoeRowCell; 16]
-        assert_true(noeDiskStoreReadRow(&store, name, 511 as usize, slice(check)) == 0 as isize, "read final row from disk")
+        assert_true(noeDiskStoreReadRow(&store, name, slice(schema), 511 as usize, slice(check)) == 0 as isize, "read final row from disk")
         assert_true(check[0].intVal == (table as i64) * 1000000 as i64 + 51100 as i64, "final row value survives")
         table = table + 1 as usize
     }
@@ -64,7 +64,7 @@ function main(): void {
         extraRow[extraCol].intVal = 9000000 as i64 + extraCol as i64
         extraCol = extraCol + 1 as usize
     }
-    assert_true(noeDiskStoreInsert(&store, "table_0", slice(extraRow)) == 0 as isize, "insert row beyond legacy 512-row limit")
+    assert_true(noeDiskStoreInsert(&store, "table_0", slice(schema), slice(extraRow)) == 0 as isize, "insert row beyond legacy 512-row limit")
     assert_true(noeDiskStoreRowCount(&store, "table_0") == 513 as isize, "row count exceeds legacy limit")
     assert_true(noeDiskStoreCreateTable(&store, "table_16", slice(schema)) == 16 as isize, "create table beyond legacy 16-table limit")
     assert_true(noeDiskStoreTableCount(&store) == 17 as isize, "table count is catalog-derived")
