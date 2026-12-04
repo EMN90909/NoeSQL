@@ -92,8 +92,9 @@ This separate opt-in backend stores each table in its own file, reads schema
 descriptors on demand, and streams rows. It does not allocate arrays for all
 tables, columns, or rows. ADD COLUMN can grow the schema beyond 16 fields;
 CREATE and explicit projection/insert lists retain the existing parser's
-16-item per-statement budget. Unbounded SELECT and COUNT(*) stream without the
-old 512-result cap. Scalar columns use 16 bytes and text columns use 528 bytes.
+16-item per-statement budget. Unbounded SELECT, explicit LIMIT and COUNT(*) stream without the
+old 512-result cap. Standard sql/noeql commands recognize DISK_FORMAT after
+explicit disk-init; disk-sql/disk-noeql also remain available. Scalar columns use 16 bytes and text columns use 528 bytes.
 
 Single-statement mutations use an exclusive database lock and a synced staging
 image followed by rename and directory sync. The entire changed table is

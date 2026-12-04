@@ -160,7 +160,10 @@ case "$CMD" in
 
         CLI_MODULE=noesql_cli
         DISPATCH=noeCliDispatch
-        case "$CMD" in disk-init|disk-sql|disk-noeql) CLI_MODULE=noesql_disk_cli; DISPATCH=noeDiskCliDispatch;; esac
+        case "$CMD" in
+            disk-init|disk-sql|disk-noeql) CLI_MODULE=noesql_disk_cli; DISPATCH=noeDiskCliDispatch;;
+            sql|noeql|noe) if [ -f "$1/DISK_FORMAT" ]; then CLI_MODULE=noesql_disk_cli; DISPATCH=noeDiskCliDispatch; fi;;
+        esac
         cat <<EOF > "$RUNNER_FILE"
 import "./$CLI_MODULE.noqeri"
 

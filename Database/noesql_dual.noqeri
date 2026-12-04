@@ -10,6 +10,7 @@ record NoeDualCursor {
     count: usize
     offset: usize
     dialect: int
+    diskMode: bool
     kind: int
     value: string
 }
@@ -494,7 +495,7 @@ function noeDualReadLimit(c: *NoeDualCursor, p: *NoeDualPlan): bool {
         return true
     }
     let n: i64 = p.limitParameter.cell.intVal
-    if p.limitParameter.kind != noeTypeInt() || n < 0 as i64 || n > 512 as i64 { return false }
+    if p.limitParameter.kind != noeTypeInt() || n < 0 as i64 || (!c.diskMode && n > 512 as i64) || (n as usize) as i64 != n { return false }
     p.limit = n as usize
     return true
 }
@@ -952,10 +953,11 @@ export function noeDualCteCheck(p: *NoeDualPlan): bool {
     }
     return true
 }
-export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan): isize {
+function noeDualCompileMode(source: string, dialect: int, plan: *NoeDualPlan, diskMode: bool): isize {
     if plan == null || (dialect != 1 && dialect != 2) { return -300 as isize }
     let c: NoeDualCursor
     c.dialect = dialect
+    c.diskMode = diskMode
     c.offset = 0 as usize
     c.kind = 0
     c.count = textLength(source)
@@ -1003,6 +1005,12 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     if !noeDualParse(&c, plan) { plan.operation = 0; return -301 as isize }
     if plan.cteName != "" && plan.operation != 11 && !noeDualCteCheck(plan) { plan.operation = 0; return -301 as isize }
     return 0 as isize
+}
+export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan): isize {
+    return noeDualCompileMode(source, dialect, plan, false)
+}
+export function noeDualCompileDisk(source: string, dialect: int, plan: *NoeDualPlan): isize {
+    return noeDualCompileMode(source, dialect, plan, true)
 }
 // Resolve positional parameters without text interpolation. Unbound placeholders
 // remain kind=0 and are rejected by the executor. Bound plans are memory-only;

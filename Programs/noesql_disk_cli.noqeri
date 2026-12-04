@@ -54,9 +54,9 @@ export function noeDiskCliDispatch(req: string, status: string): void {
     let path: string = ndCliReadLine(req, 1 as usize)
     let code: isize = -300 as isize
     if command == "disk-init" { code = noeDiskTableInit(path) }
-    else if command == "disk-sql" || command == "disk-noeql" {
+    else if command == "disk-sql" || command == "disk-noeql" || command == "sql" || command == "noeql" || command == "noe" {
         let dialect: int = 1
-        if command == "disk-noeql" { dialect = 2 }
+        if command == "disk-noeql" || command == "noeql" || command == "noe" { dialect = 2 }
         let result: NoeDiskResult
         code = noeDiskTableExecute(path, ndCliReadLine(req, 2 as usize), dialect, &result, true)
         if code == 0 as isize { print("rows=" + intToString(result.rows as i64) + " affected=" + intToString(result.affected as i64)) }

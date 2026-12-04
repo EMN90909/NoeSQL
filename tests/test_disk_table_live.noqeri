@@ -27,6 +27,7 @@ function main(): void {
     // Each execution opens and closes the on-disk table.
     checkDisk(noeDiskTableExecute(path, "SELECT COUNT(*) FROM capacity_0", 1, &result, false) == 0 as isize && result.last.intVal == 1025 as i64, "count")
     checkDisk(noeDiskTableExecute(path, "SELECT id FROM capacity_0", 1, &result, false) == 0 as isize && result.rows == 1025 as usize, "unlimited streaming selection")
+    checkDisk(noeDiskTableExecute(path, "SELECT id FROM capacity_0 LIMIT 1000", 1, &result, false) == 0 as isize && result.rows == 1000 as usize, "explicit wide limit")
     checkDisk(noeDiskTableExecute(path, "capacity_0 get c63 where id == 1024", 2, &result, false) == 0 as isize && result.rows == 1 as usize && result.last.intVal == 42 as i64, "NoeQL read")
     checkDisk(noeDiskTableExecute(path, "UPDATE capacity_0 SET c63=99 WHERE id=1024", 1, &result, false) == 0 as isize && result.affected == 1 as usize, "update")
     checkDisk(noeDiskTableExecute(path, "capacity_0 get c63 where id == 1024", 2, &result, false) == 0 as isize && result.last.intVal == 99 as i64, "updated")

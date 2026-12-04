@@ -223,9 +223,9 @@ function ndSelect(t: *NoeDiskTable, p: *NoeDualPlan, pred: *NoeDiskField, out: *
     let r: usize = 0 as usize
     while r < t.rows {
         if !countAll && p.limitSpecified && out.rows >= p.limit { break }
-        let match: isize = ndMatch(t, p, pred, r)
-        if match < 0 as isize { return -410 as isize }
-        if match == 1 as isize {
+        let matched: isize = ndMatch(t, p, pred, r)
+        if matched < 0 as isize { return -410 as isize }
+        if matched == 1 as isize {
             if !countAll {
                 let c: usize = 0 as usize
                 let n: usize = p.count
@@ -318,9 +318,9 @@ function ndModify(h: usize, t: *NoeDiskTable, p: *NoeDualPlan, pred: *NoeDiskFie
     if !ndCopy(t.handle, h, 0 as usize, t.data) { return false }
     let r: usize = 0 as usize
     while r < t.rows {
-        let match: isize = ndMatch(t, p, pred, r)
-        if match < 0 as isize { return false }
-        if match == 0 as isize {
+        let matched: isize = ndMatch(t, p, pred, r)
+        if matched < 0 as isize { return false }
+        if matched == 0 as isize {
             if !ndCopy(t.handle, h, t.data + r * t.width, t.width) { return false }
         } else {
             out.affected = out.affected + 1 as usize
@@ -421,12 +421,12 @@ export function noeDiskTableExecute(root: string, source: string, dialect: int, 
     out.affected = 0 as usize
     out.last.isNull = true
     let p: NoeDualPlan
-    let parsed: isize = noeDualCompile(source, dialect, &p)
+    let parsed: isize = noeDualCompileDisk(source, dialect, &p)
     if parsed != 0 as isize { return parsed }
     if !ndName(p.table) || p.operation < 1 || p.operation > 7 || p.cteName != "" || p.joinTable != "" || p.groupCount != 0 as usize || p.windowOp != 0 || p.havingOp != 0 || p.sortName != "" || p.returningCount != 0 as usize || p.limitParameter.parameter != 0 as usize || p.tableAlias != "" { return -304 as isize }
     let i: usize = 0 as usize
     while i < p.count {
-        if p.projectionAliases[i] != "" && p.operation == 3 { return -304 as isize }
+        if p.operation == 3 && p.projectionAliases[i] != "" { return -304 as isize }
         i = i + 1 as usize
     }
     if fs_exists(root + "/HEAD") { return -413 as isize }

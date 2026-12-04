@@ -1642,12 +1642,15 @@ function noeWalEngineExecuteScoped(engine: *NoeWalEngine, tx: *NoeWalTx, stateme
                 i = i + 1 as usize
             }
             let steps: [string; 4]
+            let boundValues: [NoeDualLiteral; 16]
+            i = 0 as usize
+            while i < call.count { boundValues[i] = call.values[i]; i = i + 1 as usize }
             let n: usize = proc.stepCount
             i = 0 as usize
             while i < n {
                 let plan: NoeDualPlan
                 if !noeDualRoutineStepValid(proc.steps[i], proc.dialect, proc.argCount) ||
-                    noeDualCompileBound(proc.steps[i], proc.dialect, slice(call.values, call.count), &plan) != 0 as isize {
+                    noeDualCompileBound(proc.steps[i], proc.dialect, slice(boundValues, call.count), &plan) != 0 as isize {
                     noeWalEngineRollback(engine, tx); return -306 as isize
                 }
                 let encoded: string = noeDualRender(&plan, proc.dialect)
@@ -1741,7 +1744,10 @@ export function noeWalEngineCommit(engine: *NoeWalEngine, tx: *NoeWalTx): isize 
     let target: [u8; 128]
     let scratch: [u8; 128]
     tx.sequence = tx.sequence + 1 as u32
-    let frameLen: isize = noeWalEncodeFrame(slice(target), slice(scratch), noeWalCommit(), tx.txId, tx.sequence, slice(tx.imageDigest))
+    let digest: [u8; 32]
+    let di: usize = 0 as usize
+    while di < 32 as usize { digest[di] = tx.imageDigest[di]; di = di + 1 as usize }
+    let frameLen: isize = noeWalEncodeFrame(slice(target), slice(scratch), noeWalCommit(), tx.txId, tx.sequence, slice(digest))
     if frameLen <= 0 as isize {
         noeWalEngineRollback(engine, tx)
         return frameLen
