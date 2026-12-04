@@ -67,7 +67,35 @@ function main(): void {
     assert_true(noeDiskStoreInsert(&store, "table_0", slice(schema), slice(extraRow)) == 0 as isize, "insert row beyond legacy 512-row limit")
     assert_true(noeDiskStoreRowCount(&store, "table_0") == 513 as isize, "row count exceeds legacy limit")
     assert_true(noeDiskStoreCreateTable(&store, "table_16", slice(schema)) == 16 as isize, "create table beyond legacy 16-table limit")
-    assert_true(noeDiskStoreTableCount(&store) == 17 as isize, "table count is catalog-derived")
+    let wideSchema: [NoeFieldDef; 32]
+    let wideCol: usize = 0 as usize
+    while wideCol < 32 as usize {
+        wideSchema[wideCol].name = "wide_" + intToString(wideCol as i64)
+        wideSchema[wideCol].kind = noeTypeInt()
+        wideSchema[wideCol].required = true
+        wideSchema[wideCol].unique = false
+        wideSchema[wideCol].isKey = wideCol == 0 as usize
+        wideSchema[wideCol].auto = false
+        wideSchema[wideCol].hasDefault = false
+        wideSchema[wideCol].defaultInt = 0 as i64
+        wideSchema[wideCol].defaultText = ""
+        wideSchema[wideCol].defaultBool = false
+        wideSchema[wideCol].refTable = ""
+        wideCol = wideCol + 1 as usize
+    }
+    assert_true(noeDiskStoreCreateTable(&store, "table_17", slice(wideSchema)) == 17 as isize, "create table with more than 16 columns")
+    let wideRow: [NoeRowCell; 32]
+    let wideValue: usize = 0 as usize
+    while wideValue < 32 as usize {
+        wideRow[wideValue].isNull = false
+        wideRow[wideValue].intVal = 7000000 as i64 + wideValue as i64
+        wideValue = wideValue + 1 as usize
+    }
+    assert_true(noeDiskStoreInsert(&store, "table_17", slice(wideSchema), slice(wideRow)) == 0 as isize, "insert dynamic-width row")
+    let wideRead: [NoeRowCell; 32]
+    assert_true(noeDiskStoreReadRow(&store, "table_17", slice(wideSchema), 0 as usize, slice(wideRead)) == 0 as isize, "read dynamic-width row")
+    assert_true(wideRead[31].intVal == 7000031 as i64, "dynamic-width value survives")
+    assert_true(noeDiskStoreTableCount(&store) == 18 as isize, "table count is catalog-derived")
     assert_true(fs_file_size(root + "/catalog") > 0 as isize, "catalog is on disk")
     assert_true(fs_file_size(root + "/tables/15.rows") > 0 as isize, "rows are on disk")
     fs_remove_tree(root)

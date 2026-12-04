@@ -76,7 +76,7 @@ The engine implements relational storage, typed scalar values, constraints, tran
 | General SQL conformance and advanced optimizer | Incomplete |
 | Production remote security and single-binary release | Unqualified |
 
-The legacy in-memory relational execution cache remains bounded (16 tables, 16 columns per table, 512 cached rows per table). New disk-bound storage primitives in `Database/noesql_disk_store.noqeri` keep table metadata in an append-only catalog and rows in per-table files, so table and row counts are derived from disk rather than fixed in-memory arrays. Reads use caller-owned row buffers and stream one row at a time. The native SQL/WAL integration is incremental; `tests/test_disk_bound_store.noqeri` qualifies the disk layer at 16 tables × 16 columns × 512 rows per table.
+The legacy in-memory relational execution cache remains bounded (16 tables, 16 columns per table, 512 cached rows per table). New disk-bound storage primitives in `Database/noesql_disk_store.noqeri` keep table metadata in an append-only catalog and rows in per-table files. Table count, schema width, and row count are read from disk and use caller-owned buffers rather than fixed 16/16/512 arrays; practical limits are filesystem capacity, address space, and supplied buffer sizes. The native SQL/WAL integration is incremental; `tests/test_disk_bound_store.noqeri` qualifies the requested 16 × 16 × 512 workload and crosses all three legacy limits.
 
 ## Multi-model operations
 
