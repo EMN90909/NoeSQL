@@ -8,6 +8,7 @@ test: no-js no-c-family no-rust-zig
 	@python3 tests/test_mcp_cli.py || exit 1
 	@python3 tests/test_pg_cli.py || exit 1
 	@python3 tests/test_orm_sql_shapes.py || exit 1
+	@$(NOQERI) run tests/test_disk_capacity_components.noqeri
 	@echo "=== Running NoeSQL Pure Noqeri Test Suite ==="
 	@for f in tests/noesql_lexer.noqeri \
 	          tests/noesql_native_api.noqeri \
@@ -98,3 +99,10 @@ package-vscode:
 test-vscode-local:
 	node --check Tooling/VSCode/extension.js
 	node --test Tooling/VSCode/extension.test.js
+
+.PHONY: test-capacity-components test-capacity-engine
+test-capacity-components:
+	$(NOQERI) run tests/test_disk_capacity_components.noqeri
+
+test-capacity-engine:
+	$(NOQERI) run tests/test_disk_capacity_engine.noqeri

@@ -51,7 +51,7 @@ export function noeValueValid(v: *NoeValue, kind: int, bytes: []u8): bool {
 }
 export function noeIrVerify(plan: *NoeIrPlan, columns: []NoeColumn, version: u32, bytes: []u8, projections: []usize): isize {
     if plan == null || version == 0 as u32 || plan.schemaVersion != version { return -1 as isize }
-    if len(columns) == 0 as usize || len(columns) > 256 as usize { return -2 as isize }
+    if len(columns) == 0 as usize || len(columns) > 65535 as usize { return -2 as isize }
     if plan.operation < noePlanGet() || plan.operation > noePlanDelete() { return -3 as isize }
     let p: usize = 0 as usize
     while p < len(columns) {

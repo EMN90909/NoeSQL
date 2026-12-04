@@ -76,7 +76,7 @@ The engine implements relational storage, typed scalar values, constraints, tran
 | General SQL conformance and advanced optimizer | Incomplete |
 | Production remote security and single-binary release | Unqualified |
 
-The current relational engine is bounded (16 tables, 16 columns per table, 512 rows per table). These limits are not advertised as production scale.
+The current relational engine is bounded (16 tables, 16 columns per table, 512 rows per table). These limits are not advertised as production scale. The disk-capacity foundation adds an unpublished-generation page stream and extends the separate ROW1/IR column-width boundary to the u16 format maximum (65,535); the live SQL/NoeQL engine still has its original limits. `make test-capacity-components` checks the new components; `make test-capacity-engine` is the outstanding live-engine acceptance gate and is expected to fail until the catalog, row storage and executor migration is complete.
 
 ## Multi-model operations
 
