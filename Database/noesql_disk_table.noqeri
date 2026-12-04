@@ -87,7 +87,7 @@ function ndReadCell(h: usize, kind: int, at: usize, out: *NoeRowCell): bool {
     if out.isNull { return true }
     let number: u64 = ndGet(slice(b), 8 as usize)
     if kind == noeTypeInt() { out.intVal = number as i64 }
-    else if kind == noeTypeBool() { if number > 1 as u64 { return false }; out.boolVal = number == 1 as u64 }
+    else if kind == noeTypeBool() { if number > 1 as u64 { return false }  out.boolVal = number == 1 as u64 }
     else if kind == noeTypeText() {
         if number > 512 as u64 { return false }
         if number != 0 as u64 { out.textVal = bytesToString(&b[16], number as usize) }
@@ -217,7 +217,7 @@ function ndPrint(row: usize, field: string, value: *NoeRowCell, kind: int): void
 function ndSelect(t: *NoeDiskTable, p: *NoeDualPlan, pred: *NoeDiskField, out: *NoeDiskResult, emit: bool): isize {
     let f: NoeDiskField
     let i: usize = 0 as usize
-    while i < p.count { if ndFind(t, p.names[i], &f) < 0 as isize { return -302 as isize }; i = i + 1 as usize }
+    while i < p.count { if ndFind(t, p.names[i], &f) < 0 as isize { return -302 as isize }  i = i + 1 as usize }
     let countAll: bool = p.aggregateCount == 1 as usize && p.aggregateOps[0] == 1 && p.aggregateNames[0] == "*" && p.count == 0 as usize
     if p.aggregateCount != 0 as usize && !countAll { return -304 as isize }
     let r: usize = 0 as usize
@@ -259,7 +259,7 @@ function ndCreate(h: usize, p: *NoeDualPlan): bool {
     while i < p.count {
         if p.fields[i].primary { keys = keys + 1 as usize }
         let j: usize = 0 as usize
-        while j < i { if p.fields[j].name == p.fields[i].name { return false }; j = j + 1 as usize }
+        while j < i { if p.fields[j].name == p.fields[i].name { return false }  j = j + 1 as usize }
         width = width + ndWidth(p.fields[i].kind)
         i = i + 1 as usize
     }
@@ -285,7 +285,7 @@ function ndInsert(h: usize, t: *NoeDiskTable, p: *NoeDualPlan): bool {
         if !ndReadField(t, c, &f) { return false }
         let v: NoeRowCell = f.fallback
         i = 0 as usize
-        while i < p.count { if p.names[i] == f.name { v = p.values[i].cell }; i = i + 1 as usize }
+        while i < p.count { if p.names[i] == f.name { v = p.values[i].cell }  i = i + 1 as usize }
         if (v.isNull && f.required) || !ndUnique(t, &f, &v, t.rows) || !ndWriteCell(h, f.kind, &v, false) { return false }
         c = c + 1 as usize
     }
