@@ -1,0 +1,44 @@
+import "../Database/noesql_disk_table.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+
+function checkDisk(ok: bool, msg: string): void {
+    if !ok { print("DISK TABLE FAILED: " + msg); let trap: *u8 = 0 as *u8; print(trap[0]) }
+}
+function main(): void {
+    let path: string = "tmp_disk_table_live.noeql"
+    fs_remove_tree(path)
+    checkDisk(noeDiskTableInit(path) == 0 as isize, "initialize")
+    let result: NoeDiskResult
+    let i: usize = 0 as usize
+    while i < 32 as usize {
+        checkDisk(noeDiskTableExecute(path, "CREATE TABLE capacity_" + intToString(i as i64) + " (id INTEGER PRIMARY KEY)", 1, &result, false) == 0 as isize, "table " + intToString(i as i64))
+        i = i + 1 as usize
+    }
+    i = 1 as usize
+    while i < 64 as usize {
+        checkDisk(noeDiskTableExecute(path, "ALTER TABLE capacity_0 ADD COLUMN c" + intToString(i as i64) + " INTEGER", 1, &result, false) == 0 as isize, "column " + intToString(i as i64))
+        i = i + 1 as usize
+    }
+    i = 0 as usize
+    while i < 1025 as usize {
+        checkDisk(noeDiskTableExecute(path, "INSERT INTO capacity_0 (id,c63) VALUES (" + intToString(i as i64) + ",42)", 1, &result, false) == 0 as isize, "row " + intToString(i as i64))
+        i = i + 1 as usize
+    }
+    // Each execution opens and closes the on-disk table.
+    checkDisk(noeDiskTableExecute(path, "SELECT COUNT(*) FROM capacity_0", 1, &result, false) == 0 as isize && result.last.intVal == 1025 as i64, "count")
+    checkDisk(noeDiskTableExecute(path, "SELECT id FROM capacity_0", 1, &result, false) == 0 as isize && result.rows == 1025 as usize, "unlimited streaming selection")
+    checkDisk(noeDiskTableExecute(path, "SELECT id FROM capacity_0 LIMIT 1000", 1, &result, false) == 0 as isize && result.rows == 1000 as usize, "explicit wide limit")
+    checkDisk(noeDiskTableExecute(path, "capacity_0 get c63 where id == 1024", 2, &result, false) == 0 as isize && result.rows == 1 as usize && result.last.intVal == 42 as i64, "NoeQL read")
+    checkDisk(noeDiskTableExecute(path, "UPDATE capacity_0 SET c63=99 WHERE id=1024", 1, &result, false) == 0 as isize && result.affected == 1 as usize, "update")
+    checkDisk(noeDiskTableExecute(path, "capacity_0 get c63 where id == 1024", 2, &result, false) == 0 as isize && result.last.intVal == 99 as i64, "updated")
+    checkDisk(noeDiskTableExecute(path, "INSERT INTO capacity_0 (id) VALUES (1024)", 1, &result, false) < 0 as isize, "duplicate rejected")
+    checkDisk(noeDiskTableExecute(path, "DELETE FROM capacity_0 WHERE id=1024", 1, &result, false) == 0 as isize && result.affected == 1 as usize, "delete")
+    checkDisk(noeDiskTableExecute(path, "SELECT COUNT(*) FROM capacity_0", 1, &result, false) == 0 as isize && result.last.intVal == 1024 as i64, "count after delete")
+    checkDisk(noeDiskTableExecute(path, "SELECT id FROM capacity_31", 1, &result, false) == 0 as isize, "last table")
+    checkDisk(noeDiskTableExecute(path, "CREATE TABLE typed (id INTEGER PRIMARY KEY, label TEXT NOT NULL, flag BOOLEAN DEFAULT TRUE)", 1, &result, false) == 0 as isize, "typed table")
+    checkDisk(noeDiskTableExecute(path, "typed add {id: 1, label: \"test\"}", 2, &result, false) == 0 as isize, "native insert")
+    checkDisk(noeDiskTableExecute(path, "SELECT label FROM typed WHERE flag = TRUE", 1, &result, false) == 0 as isize && result.last.textVal == "test", "text and bool default")
+    fs_remove_tree(path)
+    print("Disk table live: 32 tables, 64 columns, 1025 rows, CRUD and reopen OK")
+}
+main()

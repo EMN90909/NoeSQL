@@ -1,0 +1,66 @@
+import "../Database/noesql_disk_table.noqeri"
+import "../../Noqeri/Lib/std/file.noqeri"
+
+function ndCliReadLine(path: string, targetLine: usize): string {
+    let h: isize = file_open_read(path)
+    if !file_handle_valid(h) { return "" }
+    let fSizeIs: isize = file_size(h as usize)
+    if fSizeIs <= 0 as isize { file_close(h as usize); return "" }
+    let buf: [u8; 4096]
+    let toRead: usize = fSizeIs as usize
+    if toRead > 4096 as usize { toRead = 4096 as usize }
+    let r: isize = file_read_exact(h as usize, slice(&buf[0], toRead))
+    file_close(h as usize)
+    if r <= 0 as isize { return "" }
+
+    let lineIdx: usize = 0 as usize
+    let start: usize = 0 as usize
+    let i: usize = 0 as usize
+    while i <= toRead {
+        if i == toRead || buf[i] == 10 as u8 || buf[i] == 13 as u8 {
+            if i > start {
+                if lineIdx == targetLine {
+                    return bytesToString(&buf[start], i - start)
+                }
+                lineIdx = lineIdx + 1 as usize
+            }
+            if i < toRead && (buf[i] == 10 as u8 || buf[i] == 13 as u8) {
+                if i + 1 as usize < toRead && buf[i] == 13 as u8 && buf[i + 1 as usize] == 10 as u8 {
+                    i = i + 1 as usize
+                }
+            }
+            start = i + 1 as usize
+        }
+        i = i + 1 as usize
+    }
+    return ""
+}
+
+export function ndCliWriteStatusFile(path: string, code: isize): void {
+    if path == "" { return }
+    let h: isize = file_open_replace(path)
+    if file_handle_valid(h) {
+        let s: string = noeIntToString(code as i64) + "\n"
+        let buf: [u8; 64]
+        let sLen: usize = stringToBytes(s, &buf[0], 64 as usize)
+        file_write_all(h as usize, slice(&buf[0], sLen))
+        file_sync(h as usize)
+        file_close(h as usize)
+    }
+}
+
+export function noeDiskCliDispatch(req: string, status: string): void {
+    let command: string = ndCliReadLine(req, 0 as usize)
+    let path: string = ndCliReadLine(req, 1 as usize)
+    let code: isize = -300 as isize
+    if command == "disk-init" { code = noeDiskTableInit(path) }
+    else if command == "disk-sql" || command == "disk-noeql" || command == "sql" || command == "noeql" || command == "noe" {
+        let dialect: int = 1
+        if command == "disk-noeql" || command == "noeql" || command == "noe" { dialect = 2 }
+        let result: NoeDiskResult
+        code = noeDiskTableExecute(path, ndCliReadLine(req, 2 as usize), dialect, &result, true)
+        if code == 0 as isize { print("rows=" + intToString(result.rows as i64) + " affected=" + intToString(result.affected as i64)) }
+    }
+    if code != 0 as isize { print("Disk engine status: " + intToString(code as i64)) }
+    ndCliWriteStatusFile(status, code)
+}

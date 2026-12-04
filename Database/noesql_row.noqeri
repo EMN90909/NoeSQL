@@ -27,7 +27,7 @@ function noeRowGet(bytes: []u8, at: usize, count: usize): u64 {
     return total
 }
 export function noeRowEncode(columns: []NoeColumn, values: []NoeValue, textPool: []u8, version: u32, output: []u8): isize {
-    if version == 0 as u32 || len(columns) == 0 as usize || len(columns) > 256 as usize || len(values) != len(columns) || len(output) < 14 as usize { return -1 as isize }
+    if version == 0 as u32 || len(columns) == 0 as usize || len(columns) > 65535 as usize || len(values) != len(columns) || len(output) < 14 as usize { return -1 as isize }
     let at: usize = 14 as usize
     let i: usize = 0 as usize
     while i < len(columns) {
@@ -67,7 +67,7 @@ export function noeRowEncode(columns: []NoeColumn, values: []NoeValue, textPool:
 // Byte-pool is caller-owned and may be separate from the row input. Decoded
 // text starts/lengths are offsets into that pool, not unsafe source pointers.
 export function noeRowDecode(input: []u8, columns: []NoeColumn, expectedVersion: u32, values: []NoeValue, pool: []u8, used: *usize): isize {
-    if used == null || len(input) < 14 as usize || len(columns) == 0 as usize || len(columns) > 256 as usize || len(values) != len(columns) { return -1 as isize }
+    if used == null || len(input) < 14 as usize || len(columns) == 0 as usize || len(columns) > 65535 as usize || len(values) != len(columns) { return -1 as isize }
     if input[0] != 78 as u8 || input[1] != 82 as u8 || input[2] != 79 as u8 || input[3] != 87 as u8 { return -2 as isize }
     if noeRowGet(input, 4 as usize, 4 as usize) != expectedVersion as u64 || expectedVersion == 0 as u32 { return -3 as isize }
     if noeRowGet(input, 8 as usize, 2 as usize) != len(columns) as u64 { return -4 as isize }

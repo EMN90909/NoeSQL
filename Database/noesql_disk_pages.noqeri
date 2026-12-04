@@ -1,0 +1,49 @@
+module noqeri.database.noesql.disk_pages
+import "../../Noqeri/Lib/std/file.noqeri"
+
+// Raw page stream for a private, unpublished generation. The caller owns
+// the file descriptor and must hold the generation writer lock. Never append
+// to a published snapshot. This layer does not publish HEAD or implement WAL.
+// Page IDs are zero-based u64 offsets, not indexes into an in-memory array.
+export function noeDiskPageBytes(): usize { return 4096 as usize }
+
+export function noeDiskPageCount(handle: usize): isize {
+    let size: isize = file_size(handle)
+    if size < 0 as isize { return size }
+    if size % 4096 as isize != 0 as isize { return -401 as isize }
+    return size / 4096 as isize
+}
+
+export function noeDiskPageRead(handle: usize, pageId: u64, output: []u8): isize {
+    if len(output) != noeDiskPageBytes() { return -402 as isize }
+    let count: isize = noeDiskPageCount(handle)
+    if count < 0 as isize { return count }
+    if pageId >= count as u64 { return -403 as isize }
+    // Count derives from a nonnegative, representable file size.
+    let offset: i64 = (pageId * 4096 as u64) as i64
+    if file_seek(handle, offset, file_seek_start()) != offset as isize { return -404 as isize }
+    let read: isize = file_read_exact(handle, output)
+    if read != 4096 as isize { return -405 as isize }
+    return 0 as isize
+}
+
+// Returns the allocated page ID. Disk-full/short writes are errors. The
+// generation must be discarded on any error, even if truncation succeeds.
+export function noeDiskPageAppend(handle: usize, input: []u8): isize {
+    if len(input) != noeDiskPageBytes() { return -402 as isize }
+    let count: isize = noeDiskPageCount(handle)
+    if count < 0 as isize { return count }
+    if count as u64 >= 2251799813685247 as u64 { return -406 as isize }
+    let offset: i64 = (count as i64) * 4096 as i64
+    if file_seek(handle, offset, file_seek_start()) != offset as isize { return -404 as isize }
+    let written: isize = file_write_all(handle, input)
+    if written != 4096 as isize {
+        file_truncate(handle, offset as u64)
+        return -407 as isize
+    }
+    return count
+}
+
+export function noeDiskPageSync(handle: usize): isize {
+    return file_sync(handle)
+}

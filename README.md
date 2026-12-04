@@ -76,7 +76,37 @@ The engine implements relational storage, typed scalar values, constraints, tran
 | General SQL conformance and advanced optimizer | Incomplete |
 | Production remote security and single-binary release | Unqualified |
 
-The current relational engine is bounded (16 tables, 16 columns per table, 512 rows per table). These limits are not advertised as production scale.
+The current relational engine is bounded (16 tables, 16 columns per table, 512 rows per table). These limits are not advertised as production scale. The disk-capacity foundation adds an unpublished-generation page stream and extends the separate ROW1/IR column-width boundary to the u16 format maximum (65,535); the original WAL SQL/NoeQL engine still has its original limits. `make test-capacity-components` checks the new components; `make test-capacity-engine` is the outstanding live-engine acceptance gate and is expected to fail until the catalog, row storage and executor migration is complete.
+
+## Experimental disk-backed tables (NQDT0001)
+
+```bash
+./bin/noesql disk-init large.noeql
+./bin/noesql disk-sql large.noeql 'CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)'
+./bin/noesql disk-noeql large.noeql 'items add {id: 1, name: "Alice"}'
+./bin/noesql disk-sql large.noeql 'SELECT COUNT(*) FROM items'
+make test-disk-table-live
+```
+
+This separate opt-in backend stores each table in its own file, reads schema
+descriptors on demand, and streams rows. It does not allocate arrays for all
+tables, columns, or rows. ADD COLUMN can grow the schema beyond 16 fields;
+CREATE and explicit projection/insert lists retain the existing parser's
+16-item per-statement budget. Unbounded SELECT, explicit LIMIT and COUNT(*) stream without the
+old 512-result cap. Standard sql/noeql commands recognize DISK_FORMAT after
+explicit disk-init; disk-sql/disk-noeql also remain available. Scalar columns use 16 bytes and text columns use 528 bytes.
+
+Single-statement mutations use an exclusive database lock and a synced staging
+image followed by rename and directory sync. The entire changed table is
+copied on writes; this is not a production-scale performance claim. The
+supported subset is CREATE, ADD COLUMN, INSERT, SELECT with simple predicates
+or COUNT(*), UPDATE, DELETE and DROP, with integer, boolean and bounded text,
+required, unique, primary key and constant defaults. Unsupported features
+(including foreign keys, auto sequences, joins, ORDER BY, routines, multi-statement
+transactions, WAL, multi-model, MCP and PostgreSQL adapters) are not integrated.
+Use only trusted private database directories. This backend has no per-page
+checksums, secondary indexes, or existing NQDB migration; it cannot open an
+existing WAL database. Native qualification is pending.
 
 ## Multi-model operations
 

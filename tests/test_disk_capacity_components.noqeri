@@ -1,0 +1,79 @@
+import "../Database/noesql_disk_pages.noqeri"
+import "../Database/noesql_row.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+
+function capacityCheck(ok: bool, msg: string): void {
+    if !ok {
+        print("FAIL: " + msg)
+        let trap: *u8 = 0 as *u8
+        print(trap[0])
+    }
+}
+
+function main(): void {
+    // One reusable 4 KiB buffer for more than a thousand on-disk pages.
+    let path: string = "tmp_disk_capacity_component.pages"
+    fs_remove(path)
+    let h: isize = file_open_replace(path)
+    capacityCheck(h >= 0 as isize, "open staging file")
+    let page: [u8; 4096]
+    let i: usize = 0 as usize
+    while i < 4096 as usize { page[i] = 0 as u8; i = i + 1 as usize }
+    i = 0 as usize
+    while i < 1025 as usize {
+        page[0] = (i % 256 as usize) as u8
+        page[1] = (i / 256 as usize) as u8
+        capacityCheck(noeDiskPageAppend(h as usize, slice(page)) == i as isize, "append page")
+        i = i + 1 as usize
+    }
+    capacityCheck(noeDiskPageSync(h as usize) == 0 as isize, "sync pages")
+    capacityCheck(file_close(h as usize) >= 0 as isize, "close pages")
+    h = file_open_read(path)
+    capacityCheck(h >= 0 as isize, "cold open")
+    capacityCheck(noeDiskPageCount(h as usize) == 1025 as isize, "persisted page count")
+    i = 0 as usize
+    while i < 1025 as usize {
+        capacityCheck(noeDiskPageRead(h as usize, i as u64, slice(page)) == 0 as isize, "read page")
+        capacityCheck(page[0] == (i % 256 as usize) as u8 && page[1] == (i / 256 as usize) as u8, "page identity")
+        i = i + 1 as usize
+    }
+    capacityCheck(noeDiskPageRead(h as usize, 1025 as u64, slice(page)) < 0 as isize, "reject page beyond EOF")
+    capacityCheck(file_close(h as usize) >= 0 as isize, "close reader")
+    h = file_open_write(path)
+    capacityCheck(h >= 0 as isize, "open for fault injection")
+    capacityCheck(file_truncate(h as usize, 4198401 as u64) == 0 as isize, "inject partial page")
+    capacityCheck(noeDiskPageCount(h as usize) < 0 as isize, "reject torn page file")
+    file_close(h as usize)
+    fs_remove(path)
+
+    // The row codec uses actual schema width, not the previous 256 cap.
+    let cols: [NoeColumn; 257]
+    let values: [NoeValue; 257]
+    let decoded: [NoeValue; 257]
+    let bytes: [u8; 1] = [0 as u8]
+    i = 0 as usize
+    while i < 257 as usize {
+        cols[i].kind = noeTypeInt()
+        cols[i].required = true
+        cols[i].primary = false
+        cols[i].unique = false
+        values[i].kind = noeTypeInt()
+        values[i].isNull = false
+        values[i].number = i as i64
+        values[i].textStart = 0 as usize
+        values[i].textLength = 0 as usize
+        i = i + 1 as usize
+    }
+    let encoded: isize = noeRowEncode(slice(cols), slice(values), slice(bytes), 1 as u32, slice(page))
+    capacityCheck(encoded == 3612 as isize, "encode wide row")
+    let used: usize = 0 as usize
+    capacityCheck(noeRowDecode(slice(page), slice(cols), 1 as u32, slice(decoded), slice(bytes), &used) == 0 as isize, "decode wide row")
+    capacityCheck(used == encoded as usize, "encoded byte count")
+    i = 0 as usize
+    while i < 257 as usize {
+        capacityCheck(decoded[i].number == i as i64 && !decoded[i].isNull, "wide row value")
+        i = i + 1 as usize
+    }
+    print("Disk capacity components: 1025 pages and 257 columns OK")
+}
+main()

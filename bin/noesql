@@ -32,7 +32,7 @@ require_database_path() {
     fi
 }
 case "$CMD" in
-    sql|noe|noeql|query|explain|serve-pg|model)
+    sql|noe|noeql|query|explain|serve-pg|model|disk-init|disk-sql|disk-noeql)
         if [ "$#" -gt 0 ]; then require_database_path "$1"; fi ;;
     doctor|check)
         if [ "$#" -gt 0 ]; then require_database_path "$1"; fi ;;
@@ -106,8 +106,9 @@ case "$CMD" in
         fi
         exec "$NOQERI_BIN" run "$SCRIPT_DIR/Programs/noesql_pg.noqeri"
         ;;
-    doctor|check|backup|restore|explain|query|sql|noe|noeql|format|translate|model)
-        if [ "$CMD" = sql ] || [ "$CMD" = noe ] || [ "$CMD" = noeql ] || [ "$CMD" = model ]; then
+    doctor|check|backup|restore|explain|query|sql|noe|noeql|format|translate|model|disk-init|disk-sql|disk-noeql)
+        if [ "$CMD" = disk-init ] && [ "$#" -ne 1 ]; then echo 'Usage: noesql disk-init <db_path>' >&2; exit 1; fi
+        if [ "$CMD" = sql ] || [ "$CMD" = noe ] || [ "$CMD" = noeql ] || [ "$CMD" = model ] || [ "$CMD" = disk-sql ] || [ "$CMD" = disk-noeql ]; then
             if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
                 echo "Usage: noesql $CMD <db_path> '<one statement>'" >&2
                 exit 1
@@ -157,13 +158,19 @@ case "$CMD" in
             printf "%s\n" "$arg" >> "$ARG_FILE"
         done
 
+        CLI_MODULE=noesql_cli
+        DISPATCH=noeCliDispatch
+        case "$CMD" in
+            disk-init|disk-sql|disk-noeql) CLI_MODULE=noesql_disk_cli; DISPATCH=noeDiskCliDispatch;;
+            sql|noeql|noe) if [ -f "$1/DISK_FORMAT" ]; then CLI_MODULE=noesql_disk_cli; DISPATCH=noeDiskCliDispatch; fi;;
+        esac
         cat <<EOF > "$RUNNER_FILE"
-import "./noesql_cli.noqeri"
+import "./$CLI_MODULE.noqeri"
 
 function main(): void {
     let req: string = "$ARG_FILE"
     let status: string = "$STATUS_FILE"
-    noeCliDispatch(req, status)
+    $DISPATCH(req, status)
 }
 
 main()
@@ -195,6 +202,9 @@ EOF
         echo "  noesql query <db_path> <statement>     Execute a statement or transaction"
         echo "  noesql sql <db_path> <statement>       Execute traditional SQL (experimental)"
         echo "  noesql noeql <db_path> <statement>     Execute NoeQL (experimental; noe is a legacy alias)"
+        echo "  noesql disk-init <db_path>             Initialize experimental disk-backed database"
+        echo "  noesql disk-sql <db_path> <statement> Execute disk-backed SQL subset"
+        echo "  noesql disk-noeql <db_path> <statement> Execute disk-backed NoeQL subset"
         echo "  noesql format <sql|noeql> <statement>    Canonical query formatting"
         echo "  noesql translate <from> <to> <statement> Translate supported query syntax"
         echo "  noesql serve-pg <db_path> [port]        Local PostgreSQL v3 development listener"

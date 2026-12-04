@@ -1,0 +1,48 @@
+import "../Database/noesql_wal_engine.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+
+function requireCapacity(ok: bool, msg: string): void {
+    if !ok {
+        print("CAPACITY GATE FAILED: " + msg)
+        let trap: *u8 = 0 as *u8
+        print(trap[0])
+    }
+}
+function main(): void {
+    let path: string = "tmp_disk_capacity_engine.noeql"
+    fs_remove_tree(path)
+    let engine: NoeWalEngine
+    requireCapacity(noeWalEngineOpen(&engine, path) == 0 as isize, "open")
+    requireCapacity(noeWalEngineEnableDual(&engine) == 0 as isize, "dual format")
+    let session: NoeDualSession
+    noeDualSessionInit(&session)
+    let result: NoeDualResult
+    let i: usize = 0 as usize
+    while i < 32 as usize {
+        let name: string = "capacity_" + intToString(i as i64)
+        requireCapacity(noeDualSessionExecute(&engine, &session, "CREATE TABLE " + name + " (id INTEGER PRIMARY KEY)", 1, &result) == 0 as isize, "create " + name)
+        i = i + 1 as usize
+    }
+    i = 1 as usize
+    while i < 64 as usize {
+        requireCapacity(noeDualSessionExecute(&engine, &session, "ALTER TABLE capacity_0 ADD COLUMN c" + intToString(i as i64) + " INTEGER", 1, &result) == 0 as isize, "add column")
+        i = i + 1 as usize
+    }
+    i = 0 as usize
+    while i < 1025 as usize {
+        requireCapacity(noeDualSessionExecute(&engine, &session, "INSERT INTO capacity_0 (id,c63) VALUES (" + intToString(i as i64) + ",42)", 1, &result) == 0 as isize, "insert row " + intToString(i as i64))
+        i = i + 1 as usize
+    }
+    requireCapacity(noeWalEngineCheckpoint(&engine) == 0 as isize, "checkpoint")
+    requireCapacity(noeDualSessionClose(&engine, &session) == 0 as isize, "close session")
+    requireCapacity(noeWalEngineClose(&engine) == 0 as isize, "close")
+    requireCapacity(noeWalEngineOpenExisting(&engine, path) == 0 as isize, "cold reopen")
+    requireCapacity(noeWalEngineReadDual(&engine, "SELECT COUNT(*) FROM capacity_0", 1, &result) == 0 as isize, "count after reopen")
+    requireCapacity(result.aggregateValues[0].intVal == 1025 as i64, "exact row count")
+    requireCapacity(noeWalEngineReadDual(&engine, "capacity_0 get c63 where id == 1024", 2, &result) == 0 as isize && result.rowCount == 1 as usize, "NoeQL read beyond old boundary")
+    requireCapacity(noeWalEngineReadDual(&engine, "SELECT id FROM capacity_31", 1, &result) == 0 as isize, "catalog beyond old boundary")
+    requireCapacity(noeWalEngineClose(&engine) == 0 as isize, "final close")
+    fs_remove_tree(path)
+    print("Live capacity gate: PASS")
+}
+main()
