@@ -1,0 +1,446 @@
+module noqeri.database.noesql.disk_table
+import "noesql_dual.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+import "../../Noqeri/Lib/std/file.noqeri"
+
+// NQDT0001: per-table immutable image. Header 32 bytes, then 672 bytes
+// per field, then fixed-width rows (16 bytes per scalar, 528 per text).
+// No catalog or row arrays. Each mutation stages a sibling file under the
+// database lock, syncs it, and atomically renames it over the old image.
+record NoeDiskTable {
+    handle: usize
+    columns: usize
+    width: usize
+    rows: usize
+    data: usize
+}
+record NoeDiskField {
+    name: string
+    kind: int
+    required: bool
+    unique: bool
+    primary: bool
+    offset: usize
+    fallback: NoeRowCell
+}
+record NoeDiskResult {
+    rows: usize
+    affected: usize
+    last: NoeRowCell
+}
+
+function ndPut(b: []u8, at: usize, number: u64): void {
+    let v: u64 = number
+    let i: usize = 0 as usize
+    while i < 8 as usize { b[at + i] = (v % 256 as u64) as u8; v = v / 256 as u64; i = i + 1 as usize }
+}
+function ndGet(b: []u8, at: usize): u64 {
+    let v: u64 = 0 as u64
+    let i: usize = 8 as usize
+    while i > 0 as usize { i = i - 1 as usize; v = v * 256 as u64 + b[at + i] as u64 }
+    return v
+}
+function ndSeek(h: usize, at: usize): bool {
+    if at as u64 > 9223372036854775807 as u64 { return false }
+    return file_seek(h, at as i64, 0) == at as isize
+}
+function ndName(s: string): bool {
+    let b: [u8; 128]
+    let n: usize = textLength(s)
+    if n == 0 as usize || n > 127 as usize || stringToBytes(s, &b[0], 128 as usize) != n { return false }
+    let i: usize = 0 as usize
+    while i < n {
+        let x: u8 = b[i]
+        if !((x >= 65 as u8 && x <= 90 as u8) || (x >= 97 as u8 && x <= 122 as u8) || x == 95 as u8 || (i > 0 as usize && x >= 48 as u8 && x <= 57 as u8)) { return false }
+        i = i + 1 as usize
+    }
+    return true
+}
+function ndWidth(kind: int): usize {
+    if kind == noeTypeText() { return 528 as usize }
+    return 16 as usize
+}
+function ndWriteCell(h: usize, kind: int, v: *NoeRowCell, padded: bool): bool {
+    let b: [u8; 528]
+    let n: usize = ndWidth(kind)
+    if padded { n = 528 as usize }
+    let i: usize = 0 as usize
+    while i < n { b[i] = 0 as u8; i = i + 1 as usize }
+    if v.isNull { b[0] = 1 as u8 }
+    else if kind == noeTypeInt() { ndPut(slice(b), 8 as usize, v.intVal as u64) }
+    else if kind == noeTypeBool() { if v.boolVal { b[8] = 1 as u8 } }
+    else if kind == noeTypeText() {
+        let size: usize = textLength(v.textVal)
+        if size > 512 as usize || stringToBytes(v.textVal, &b[16], 512 as usize) != size { return false }
+        ndPut(slice(b), 8 as usize, size as u64)
+    } else { return false }
+    return file_write_all(h, slice(b, n)) == n as isize
+}
+function ndReadCell(h: usize, kind: int, at: usize, out: *NoeRowCell): bool {
+    let b: [u8; 528]
+    let n: usize = ndWidth(kind)
+    if !ndSeek(h, at) || file_read_exact(h, slice(b, n)) != n as isize || b[0] > 1 as u8 { return false }
+    out.isNull = b[0] == 1 as u8
+    out.intVal = 0 as i64
+    out.boolVal = false
+    out.textVal = ""
+    if out.isNull { return true }
+    let number: u64 = ndGet(slice(b), 8 as usize)
+    if kind == noeTypeInt() { out.intVal = number as i64 }
+    else if kind == noeTypeBool() { if number > 1 as u64 { return false }; out.boolVal = number == 1 as u64 }
+    else if kind == noeTypeText() {
+        if number > 512 as u64 { return false }
+        if number != 0 as u64 { out.textVal = bytesToString(&b[16], number as usize) }
+    } else { return false }
+    return true
+}
+function ndHeader(h: usize, cols: usize, width: usize): bool {
+    let b: [u8; 32]
+    let i: usize = 0 as usize
+    while i < 32 as usize { b[i] = 0 as u8; i = i + 1 as usize }
+    stringToBytes("NQDT0001", &b[0], 8 as usize)
+    ndPut(slice(b), 8 as usize, cols as u64)
+    ndPut(slice(b), 16 as usize, width as u64)
+    return ndSeek(h, 0 as usize) && file_write_all(h, slice(b)) == 32 as isize
+}
+function ndReadField(t: *NoeDiskTable, col: usize, out: *NoeDiskField): bool {
+    if col >= t.columns { return false }
+    let at: usize = 32 as usize + col * 672 as usize
+    let b: [u8; 144]
+    if !ndSeek(t.handle, at) || file_read_exact(t.handle, slice(b)) != 144 as isize { return false }
+    let n: usize = b[0] as usize
+    if n == 0 as usize || n > 127 as usize || b[2] > 1 as u8 || b[3] > 1 as u8 || b[4] > 1 as u8 { return false }
+    out.kind = b[1] as int
+    if !noeValueTypeValid(out.kind) { return false }
+    out.required = b[2] == 1 as u8
+    out.unique = b[3] == 1 as u8
+    out.primary = b[4] == 1 as u8
+    let off: u64 = ndGet(slice(b), 8 as usize)
+    if off > t.width as u64 || ndWidth(out.kind) as u64 > t.width as u64 - off { return false }
+    out.offset = off as usize
+    out.name = bytesToString(&b[16], n)
+    return ndName(out.name) && ndReadCell(t.handle, out.kind, at + 144 as usize, &out.fallback)
+}
+function ndWriteField(h: usize, f: *NoeDualField, offset: usize): bool {
+    if !ndName(f.name) || !noeValueTypeValid(f.kind) || f.auto || f.refTable != "" { return false }
+    let b: [u8; 144]
+    let i: usize = 0 as usize
+    while i < 144 as usize { b[i] = 0 as u8; i = i + 1 as usize }
+    b[0] = textLength(f.name) as u8
+    b[1] = f.kind as u8
+    if f.required || f.primary { b[2] = 1 as u8 }
+    if f.unique || f.primary { b[3] = 1 as u8 }
+    if f.primary { b[4] = 1 as u8 }
+    ndPut(slice(b), 8 as usize, offset as u64)
+    stringToBytes(f.name, &b[16], 127 as usize)
+    let v: NoeRowCell
+    v.isNull = true
+    if f.hasDefault { v = f.defaultValue.cell }
+    return file_write_all(h, slice(b)) == 144 as isize && ndWriteCell(h, f.kind, &v, true)
+}
+function ndLoad(h: usize, t: *NoeDiskTable): bool {
+    let b: [u8; 32]
+    let size: isize = file_size(h)
+    if size < 32 as isize || !ndSeek(h, 0 as usize) || file_read_exact(h, slice(b)) != 32 as isize { return false }
+    if bytesToString(&b[0], 8 as usize) != "NQDT0001" || ndGet(slice(b), 24 as usize) != 0 as u64 { return false }
+    let cols: u64 = ndGet(slice(b), 8 as usize)
+    let width: u64 = ndGet(slice(b), 16 as usize)
+    if cols == 0 as u64 || cols > (size as u64 - 32 as u64) / 672 as u64 || width == 0 as u64 || width > cols * 528 as u64 { return false }
+    t.handle = h
+    t.columns = cols as usize
+    t.width = width as usize
+    t.data = 32 as usize + t.columns * 672 as usize
+    if (size as usize - t.data) % t.width != 0 as usize { return false }
+    t.rows = (size as usize - t.data) / t.width
+    let i: usize = 0 as usize
+    let offset: usize = 0 as usize
+    while i < t.columns {
+        let f: NoeDiskField
+        if !ndReadField(t, i, &f) || f.offset != offset { return false }
+        offset = offset + ndWidth(f.kind)
+        i = i + 1 as usize
+    }
+    return offset == t.width
+}
+function ndFind(t: *NoeDiskTable, name: string, out: *NoeDiskField): isize {
+    let i: usize = 0 as usize
+    while i < t.columns {
+        if !ndReadField(t, i, out) { return -2 as isize }
+        if out.name == name { return i as isize }
+        i = i + 1 as usize
+    }
+    return -1 as isize
+}
+function ndAt(t: *NoeDiskTable, row: usize, f: *NoeDiskField): usize {
+    return t.data + row * t.width + f.offset
+}
+function ndCopy(src: usize, dest: usize, at: usize, count: usize): bool {
+    let b: [u8; 4096]
+    if !ndSeek(src, at) { return false }
+    let left: usize = count
+    while left > 0 as usize {
+        let n: usize = left
+        if n > 4096 as usize { n = 4096 as usize }
+        if file_read_exact(src, slice(b, n)) != n as isize || file_write_all(dest, slice(b, n)) != n as isize { return false }
+        left = left - n
+    }
+    return true
+}
+function ndUnique(t: *NoeDiskTable, f: *NoeDiskField, v: *NoeRowCell, skip: usize): bool {
+    if v.isNull || !f.unique { return true }
+    let r: usize = 0 as usize
+    while r < t.rows {
+        if r != skip {
+            let old: NoeRowCell
+            if !ndReadCell(t.handle, f.kind, ndAt(t, r, f), &old) || noeDualEqual(f.kind, &old, v) { return false }
+        }
+        r = r + 1 as usize
+    }
+    return true
+}
+function ndMatch(t: *NoeDiskTable, p: *NoeDualPlan, f: *NoeDiskField, row: usize): isize {
+    if !p.hasWhere { return 1 as isize }
+    let v: NoeRowCell
+    if !ndReadCell(t.handle, f.kind, ndAt(t, row, f), &v) { return -1 as isize }
+    if noeDualMatches(p, f.kind, &v) { return 1 as isize }
+    return 0 as isize
+}
+function ndPrint(row: usize, field: string, value: *NoeRowCell, kind: int): void {
+    let v: string = "NULL"
+    if !value.isNull {
+        if kind == noeTypeInt() { v = intToString(value.intVal) }
+        else if kind == noeTypeBool() { v = "false"; if value.boolVal { v = "true" } }
+        else { v = value.textVal }
+    }
+    print(intToString(row as i64) + " " + field + ": " + v)
+}
+function ndSelect(t: *NoeDiskTable, p: *NoeDualPlan, pred: *NoeDiskField, out: *NoeDiskResult, emit: bool): isize {
+    let f: NoeDiskField
+    let i: usize = 0 as usize
+    while i < p.count { if ndFind(t, p.names[i], &f) < 0 as isize { return -302 as isize }; i = i + 1 as usize }
+    let countAll: bool = p.aggregateCount == 1 as usize && p.aggregateOps[0] == 1 && p.aggregateNames[0] == "*" && p.count == 0 as usize
+    if p.aggregateCount != 0 as usize && !countAll { return -304 as isize }
+    let r: usize = 0 as usize
+    while r < t.rows {
+        if !countAll && p.limitSpecified && out.rows >= p.limit { break }
+        let match: isize = ndMatch(t, p, pred, r)
+        if match < 0 as isize { return -410 as isize }
+        if match == 1 as isize {
+            if !countAll {
+                let c: usize = 0 as usize
+                let n: usize = p.count
+                if p.wildcard { n = t.columns }
+                while c < n {
+                    if p.wildcard { if !ndReadField(t, c, &f) { return -410 as isize } }
+                    else { if ndFind(t, p.names[c], &f) < 0 as isize { return -410 as isize } }
+                    if !ndReadCell(t.handle, f.kind, ndAt(t, r, &f), &out.last) { return -410 as isize }
+                    if emit { ndPrint(out.rows, f.name, &out.last, f.kind) }
+                    c = c + 1 as usize
+                }
+            }
+            out.rows = out.rows + 1 as usize
+        }
+        r = r + 1 as usize
+    }
+    if countAll {
+        out.last.isNull = false
+        out.last.intVal = out.rows as i64
+        out.rows = 1 as usize
+        if p.limitSpecified && p.limit == 0 as usize { out.rows = 0 as usize }
+        else if emit { ndPrint(0 as usize, "count", &out.last, noeTypeInt()) }
+    }
+    return 0 as isize
+}
+function ndCreate(h: usize, p: *NoeDualPlan): bool {
+    if p.count == 0 as usize { return false }
+    let width: usize = 0 as usize
+    let i: usize = 0 as usize
+    let keys: usize = 0 as usize
+    while i < p.count {
+        if p.fields[i].primary { keys = keys + 1 as usize }
+        let j: usize = 0 as usize
+        while j < i { if p.fields[j].name == p.fields[i].name { return false }; j = j + 1 as usize }
+        width = width + ndWidth(p.fields[i].kind)
+        i = i + 1 as usize
+    }
+    if keys > 1 as usize || !ndHeader(h, p.count, width) { return false }
+    i = 0 as usize
+    let offset: usize = 0 as usize
+    while i < p.count {
+        if !ndWriteField(h, &p.fields[i], offset) { return false }
+        offset = offset + ndWidth(p.fields[i].kind)
+        i = i + 1 as usize
+    }
+    return true
+}
+function ndInsert(h: usize, t: *NoeDiskTable, p: *NoeDualPlan): bool {
+    let f: NoeDiskField
+    let i: usize = 0 as usize
+    while i < p.count {
+        if ndFind(t, p.names[i], &f) < 0 as isize || p.values[i].parameter != 0 as usize || (!p.values[i].cell.isNull && p.values[i].kind != f.kind) { return false }
+        i = i + 1 as usize
+    }
+    let c: usize = 0 as usize
+    while c < t.columns {
+        if !ndReadField(t, c, &f) { return false }
+        let v: NoeRowCell = f.fallback
+        i = 0 as usize
+        while i < p.count { if p.names[i] == f.name { v = p.values[i].cell }; i = i + 1 as usize }
+        if (v.isNull && f.required) || !ndUnique(t, &f, &v, t.rows) || !ndWriteCell(h, f.kind, &v, false) { return false }
+        c = c + 1 as usize
+    }
+    return true
+}
+function ndAlter(h: usize, t: *NoeDiskTable, p: *NoeDualPlan): bool {
+    let old: NoeDiskField
+    let f: *NoeDualField = &p.fields[0]
+    if p.count != 1 as usize || ndFind(t, f.name, &old) != -1 as isize || f.primary || f.auto || f.refTable != "" { return false }
+    if (f.required && !f.hasDefault && t.rows > 0 as usize) || (f.unique && f.hasDefault && t.rows > 1 as usize) { return false }
+    if !ndHeader(h, t.columns + 1 as usize, t.width + ndWidth(f.kind)) || !ndCopy(t.handle, h, 32 as usize, t.columns * 672 as usize) || !ndWriteField(h, f, t.width) { return false }
+    let v: NoeRowCell
+    v.isNull = true
+    if f.hasDefault { v = f.defaultValue.cell }
+    let r: usize = 0 as usize
+    while r < t.rows {
+        if !ndCopy(t.handle, h, t.data + r * t.width, t.width) || !ndWriteCell(h, f.kind, &v, false) { return false }
+        r = r + 1 as usize
+    }
+    return true
+}
+function ndModify(h: usize, t: *NoeDiskTable, p: *NoeDualPlan, pred: *NoeDiskField, out: *NoeDiskResult): bool {
+    if !p.hasWhere { return false }
+    let f: NoeDiskField
+    let i: usize = 0 as usize
+    while i < p.count {
+        if ndFind(t, p.names[i], &f) < 0 as isize || f.primary || p.values[i].parameter != 0 as usize || (p.values[i].cell.isNull && f.required) || (!p.values[i].cell.isNull && p.values[i].kind != f.kind) { return false }
+        i = i + 1 as usize
+    }
+    if !ndCopy(t.handle, h, 0 as usize, t.data) { return false }
+    let r: usize = 0 as usize
+    while r < t.rows {
+        let match: isize = ndMatch(t, p, pred, r)
+        if match < 0 as isize { return false }
+        if match == 0 as isize {
+            if !ndCopy(t.handle, h, t.data + r * t.width, t.width) { return false }
+        } else {
+            out.affected = out.affected + 1 as usize
+            if p.operation == 4 {
+                let c: usize = 0 as usize
+                while c < t.columns {
+                    if !ndReadField(t, c, &f) { return false }
+                    let v: NoeRowCell
+                    if !ndReadCell(t.handle, f.kind, ndAt(t, r, &f), &v) { return false }
+                    i = 0 as usize
+                    while i < p.count {
+                        if p.names[i] == f.name {
+                            v = p.values[i].cell
+                            if !ndUnique(t, &f, &v, r) || (f.unique && !v.isNull && out.affected > 1 as usize) { return false }
+                        }
+                        i = i + 1 as usize
+                    }
+                    if !ndWriteCell(h, f.kind, &v, false) { return false }
+                    c = c + 1 as usize
+                }
+            }
+        }
+        r = r + 1 as usize
+    }
+    return true
+}
+function ndPublish(h: usize, root: string, stage: string, target: string, ok: bool): isize {
+    let synced: isize = -1 as isize
+    if ok { synced = file_sync(h) }
+    let closed: isize = file_close(h)
+    if !ok || synced < 0 as isize || closed < 0 as isize { fs_remove(stage); return -411 as isize }
+    if fs_rename(stage, target) < 0 as isize { fs_remove(stage); return -411 as isize }
+    if fs_directory_sync(root) < 0 as isize { return -412 as isize } // outcome uncertain
+    return 0 as isize
+}
+function ndLocked(root: string, p: *NoeDualPlan, out: *NoeDiskResult, emit: bool): isize {
+    let target: string = root + "/table_" + p.table + ".nqdt"
+    let stage: string = root + "/.stage"
+    if fs_exists(stage) && fs_remove(stage) < 0 as isize { return -410 as isize }
+    if p.operation == 1 {
+        if fs_exists(target) { return -302 as isize }
+        let h: isize = file_open_replace(stage)
+        if h < 0 as isize { return -410 as isize }
+        return ndPublish(h as usize, root, stage, target, ndCreate(h as usize, p))
+    }
+    let h: isize = file_open_read(target)
+    if h < 0 as isize { return -302 as isize }
+    let t: NoeDiskTable
+    if !ndLoad(h as usize, &t) { file_close(h as usize); return -410 as isize }
+    let pred: NoeDiskField
+    if p.hasWhere {
+        if ndFind(&t, p.whereName, &pred) < 0 as isize || p.predicate > 8 || p.predicate < 1 { file_close(h as usize); return -304 as isize }
+        if p.predicate < 7 && (p.whereValue.parameter != 0 as usize || (!p.whereValue.cell.isNull && p.whereValue.kind != pred.kind)) { file_close(h as usize); return -303 as isize }
+    }
+    if p.operation == 3 {
+        let status: isize = ndSelect(&t, p, &pred, out, emit)
+        file_close(h as usize)
+        return status
+    }
+    if p.operation == 7 {
+        file_close(h as usize)
+        if fs_remove(target) < 0 as isize { return -411 as isize }
+        if fs_directory_sync(root) < 0 as isize { return -412 as isize }
+        return 0 as isize
+    }
+    let dest: isize = -1 as isize
+    if p.operation == 2 {
+        if fs_copy_file(target, stage) >= 0 as isize { dest = file_open_append(stage) }
+    } else { dest = file_open_replace(stage) }
+    if dest < 0 as isize { file_close(h as usize); fs_remove(stage); return -410 as isize }
+    let ok: bool = false
+    if p.operation == 2 { ok = ndInsert(dest as usize, &t, p); if ok { out.affected = 1 as usize } }
+    else if p.operation == 6 { ok = ndAlter(dest as usize, &t, p) }
+    else if p.operation == 4 || p.operation == 5 { ok = ndModify(dest as usize, &t, p, &pred, out) }
+    file_close(h as usize)
+    let status: isize = ndPublish(dest as usize, root, stage, target, ok)
+    if status != 0 as isize { out.affected = 0 as usize }
+    return status
+}
+
+// Explicit new-format database creation; existing WAL databases are never
+// opened or modified. Callers must use a trusted private database directory.
+export function noeDiskTableInit(root: string): isize {
+    if root == "" || fs_exists(root) { return -413 as isize }
+    if fs_create_directory(root) < 0 as isize { return -413 as isize }
+    let h: isize = file_open_replace(root + "/DISK_FORMAT")
+    if h < 0 as isize { return -413 as isize }
+    let b: [u8; 8]
+    stringToBytes("NQDT0001", &b[0], 8 as usize)
+    let ok: bool = file_write_all(h as usize, slice(b)) == 8 as isize && file_sync(h as usize) >= 0 as isize
+    let closed: isize = file_close(h as usize)
+    if !ok || closed < 0 as isize || fs_directory_sync(root) < 0 as isize { return -413 as isize }
+    return 0 as isize
+}
+export function noeDiskTableExecute(root: string, source: string, dialect: int, out: *NoeDiskResult, emit: bool): isize {
+    if out == null { return -300 as isize }
+    out.rows = 0 as usize
+    out.affected = 0 as usize
+    out.last.isNull = true
+    let p: NoeDualPlan
+    let parsed: isize = noeDualCompile(source, dialect, &p)
+    if parsed != 0 as isize { return parsed }
+    if !ndName(p.table) || p.operation < 1 || p.operation > 7 || p.cteName != "" || p.joinTable != "" || p.groupCount != 0 as usize || p.windowOp != 0 || p.havingOp != 0 || p.sortName != "" || p.returningCount != 0 as usize || p.limitParameter.parameter != 0 as usize || p.tableAlias != "" { return -304 as isize }
+    let i: usize = 0 as usize
+    while i < p.count {
+        if p.projectionAliases[i] != "" && p.operation == 3 { return -304 as isize }
+        i = i + 1 as usize
+    }
+    if fs_exists(root + "/HEAD") { return -413 as isize }
+    let marker: isize = file_open_read(root + "/DISK_FORMAT")
+    if marker < 0 as isize { return -413 as isize }
+    let b: [u8; 8]
+    let valid: bool = file_size(marker as usize) == 8 as isize && file_read_exact(marker as usize, slice(b)) == 8 as isize && bytesToString(&b[0], 8 as usize) == "NQDT0001"
+    file_close(marker as usize)
+    if !valid { return -413 as isize }
+    let lock: isize = file_open_create(root + "/LOCK")
+    if lock < 0 as isize { return -410 as isize }
+    if file_lock(lock as usize, true) < 0 as isize { file_close(lock as usize); return -410 as isize }
+    let status: isize = ndLocked(root, &p, out, emit)
+    file_unlock(lock as usize)
+    file_close(lock as usize)
+    return status
+}

@@ -50,7 +50,14 @@ jobs:
         run: |
           make no-js no-c-family no-rust-zig
 
+      - name: Disk-backed table capacity qualification
+        env:
+          NOQERI: ${{ github.workspace }}/.ci-noqeri-build/noqeri
+        run: |
+          make test-disk-table-live
+
       - name: Execute NoeSQL Pure Noqeri Test Suite
+        if: always()
         env:
           NOQERI: ${{ github.workspace }}/.ci-noqeri-build/noqeri
         run: |

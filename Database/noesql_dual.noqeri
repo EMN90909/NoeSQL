@@ -79,6 +79,7 @@ record NoeDualPlan {
     descending: bool
     whereValue: NoeDualLiteral
     limit: usize
+    limitSpecified: bool
     limitParameter: NoeDualLiteral
 }
 record NoeDualResult {
@@ -485,6 +486,7 @@ function noeDualReadProjection(c: *NoeDualCursor, p: *NoeDualPlan): bool {
     return false
 }
 function noeDualReadLimit(c: *NoeDualCursor, p: *NoeDualPlan): bool {
+    p.limitSpecified = true
     if c.kind != 2 && c.kind != 5 { return false }
     if !noeDualReadLiteral(c, &p.limitParameter) { return false }
     if p.limitParameter.parameter != 0 as usize {
@@ -992,6 +994,7 @@ export function noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan)
     plan.sortName = ""
     plan.descending = false
     plan.limit = 512 as usize
+    plan.limitSpecified = false
     plan.limitParameter.parameter = 0 as usize
     noeDualNext(&c)
     if noeDualTake(&c, "with") {
@@ -1049,7 +1052,7 @@ export function noeDualExecuteBound(db: *NoeDatabaseState, source: string, diale
     if status < 0 as isize { return status }
     return noeDualApply(db, &plan, out)
 }
-function noeDualEqual(kind: int, left: *NoeRowCell, right: *NoeRowCell): bool {
+export function noeDualEqual(kind: int, left: *NoeRowCell, right: *NoeRowCell): bool {
     if left.isNull || right.isNull { return false }
     if kind == noeTypeInt() { return left.intVal == right.intVal }
     if kind == noeTypeText() { return left.textVal == right.textVal }
@@ -1080,7 +1083,7 @@ function noeDualCompare(kind: int, left: *NoeRowCell, right: *NoeRowCell): int {
     }
     return 0
 }
-function noeDualMatches(p: *NoeDualPlan, kind: int, cell: *NoeRowCell): bool {
+export function noeDualMatches(p: *NoeDualPlan, kind: int, cell: *NoeRowCell): bool {
     if p.predicate == 7 { return cell.isNull }
     if p.predicate == 8 { return !cell.isNull }
     if cell.isNull || p.whereValue.cell.isNull { return false }

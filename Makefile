@@ -106,3 +106,7 @@ test-capacity-components:
 
 test-capacity-engine:
 	$(NOQERI) run tests/test_disk_capacity_engine.noqeri
+
+.PHONY: test-disk-table-live
+test-disk-table-live:
+	$(NOQERI) run tests/test_disk_table_live.noqeri
