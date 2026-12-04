@@ -1,0 +1,465 @@
+module noqeri.database.noesql.disk_store
+
+// Disk-bound relational storage primitives.
+//
+// The original engine keeps a bounded execution cache in NoeTableData.  This
+// module is the unbounded storage boundary: table metadata is appended to a
+// catalog and rows are appended to one file per table.  It deliberately uses
+// caller-owned buffers, so the storage layer does not hide a heap allocation
+// or impose a row-count limit.  A caller can read one row at a time.
+
+import "noesql_engine.noqeri"
+import "../../Noqeri/Lib/std/file.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+
+extern function stringToBytes(s: string, dst: *u8, maxLen: usize): usize
+extern function bytesToString(src: *u8, len: usize): string
+extern function intToString(val: i64): string
+
+record NoeDiskStore {
+    root: string
+}
+
+function noeDiskPutU32(bytes: []u8, at: usize, value: u32): bool {
+    if at > len(bytes) || len(bytes) - at < 4 as usize { return false }
+    bytes[at] = (value % 256 as u32) as u8
+    bytes[at + 1 as usize] = ((value / 256 as u32) % 256 as u32) as u8
+    bytes[at + 2 as usize] = ((value / 65536 as u32) % 256 as u32) as u8
+    bytes[at + 3 as usize] = ((value / 16777216 as u32) % 256 as u32) as u8
+    return true
+}
+
+function noeDiskGetU32(bytes: []u8, at: usize): u32 {
+    return (bytes[at] as u32) + ((bytes[at + 1 as usize] as u32) * 256 as u32) +
+        ((bytes[at + 2 as usize] as u32) * 65536 as u32) +
+        ((bytes[at + 3 as usize] as u32) * 16777216 as u32)
+}
+
+function noeDiskPutI64(bytes: []u8, at: usize, value: i64): bool {
+    if at > len(bytes) || len(bytes) - at < 8 as usize { return false }
+    let u: u64 = value as u64
+    let i: usize = 0 as usize
+    while i < 8 as usize {
+        bytes[at + i] = (u % 256 as u64) as u8
+        u = u / 256 as u64
+        i = i + 1 as usize
+    }
+    return true
+}
+
+function noeDiskGetI64(bytes: []u8, at: usize): i64 {
+    let u: u64 = 0 as u64
+    let multiplier: u64 = 1 as u64
+    let i: usize = 0 as usize
+    while i < 8 as usize {
+        u = u + (bytes[at + i] as u64) * multiplier
+        multiplier = multiplier * 256 as u64
+        i = i + 1 as usize
+    }
+    return u as i64
+}
+
+function noeDiskWriteString(handle: usize, value: string): isize {
+    let bytes: [u8; 4096]
+    let length: usize = stringToBytes(value, &bytes[0], 4096 as usize)
+    if length != textLength(value) || length > 4294967295 as usize { return -10 as isize }
+    let header: [u8; 4]
+    if !noeDiskPutU32(slice(header), 0 as usize, length as u32) { return -10 as isize }
+    if file_write_all(handle, slice(header)) < 0 as isize { return -11 as isize }
+    if length == 0 as usize { return 0 as isize }
+    return file_write_all(handle, slice(bytes, length))
+}
+
+function noeDiskReadString(handle: usize, outStatus: *isize): string {
+    let header: [u8; 4]
+    let readHeader: isize = file_read_exact(handle, slice(header))
+    if readHeader != 4 as isize {
+        outStatus[0] = -12 as isize
+        return ""
+    }
+    let length: usize = noeDiskGetU32(slice(header), 0 as usize) as usize
+    if length > 4096 as usize {
+        outStatus[0] = -13 as isize
+        return ""
+    }
+    if length == 0 as usize { outStatus[0] = 0 as isize return "" }
+    let bytes: [u8; 4096]
+    let readBytes: isize = file_read_exact(handle, slice(bytes, length))
+    if readBytes != length as isize {
+        outStatus[0] = -14 as isize
+        return ""
+    }
+    outStatus[0] = 0 as isize
+    return bytesToString(&bytes[0], length)
+}
+
+function noeDiskWriteField(handle: usize, field: *NoeFieldDef): isize {
+    if noeDiskWriteString(handle, field.name) < 0 as isize { return -20 as isize }
+    let kind: [u8; 4]
+    if !noeDiskPutU32(slice(kind), 0 as usize, field.kind as u32) { return -20 as isize }
+    if file_write_all(handle, slice(kind)) < 0 as isize { return -21 as isize }
+    let flags: [u8; 4]
+    flags[0] = 0 as u8; if field.required { flags[0] = 1 as u8 }
+    flags[1] = 0 as u8; if field.unique { flags[1] = 1 as u8 }
+    flags[2] = 0 as u8; if field.isKey { flags[2] = 1 as u8 }
+    flags[3] = 0 as u8; if field.auto { flags[3] = 1 as u8 }
+    if file_write_all(handle, slice(flags)) < 0 as isize { return -22 as isize }
+    let hasDefault: [u8; 1]
+    hasDefault[0] = 0 as u8; if field.hasDefault { hasDefault[0] = 1 as u8 }
+    if file_write_all(handle, slice(hasDefault)) < 0 as isize { return -23 as isize }
+    let defaultInt: [u8; 8]
+    if !noeDiskPutI64(slice(defaultInt), 0 as usize, field.defaultInt) { return -24 as isize }
+    if file_write_all(handle, slice(defaultInt)) < 0 as isize { return -25 as isize }
+    let defaultBool: [u8; 1]
+    defaultBool[0] = 0 as u8; if field.defaultBool { defaultBool[0] = 1 as u8 }
+    if file_write_all(handle, slice(defaultBool)) < 0 as isize { return -26 as isize }
+    if noeDiskWriteString(handle, field.defaultText) < 0 as isize { return -27 as isize }
+    return noeDiskWriteString(handle, field.refTable)
+}
+
+function noeDiskReadField(handle: usize, field: *NoeFieldDef): isize {
+    let status: isize = 0 as isize
+    field.name = noeDiskReadString(handle, &status)
+    if status != 0 as isize { return status }
+    let kind: [u8; 4]
+    if file_read_exact(handle, slice(kind)) != 4 as isize { return -30 as isize }
+    field.kind = noeDiskGetU32(slice(kind), 0 as usize) as int
+    let flags: [u8; 4]
+    if file_read_exact(handle, slice(flags)) != 4 as isize { return -31 as isize }
+    if flags[0] > 1 as u8 || flags[1] > 1 as u8 || flags[2] > 1 as u8 || flags[3] > 1 as u8 { return -32 as isize }
+    field.required = flags[0] == 1 as u8
+    field.unique = flags[1] == 1 as u8
+    field.isKey = flags[2] == 1 as u8
+    field.auto = flags[3] == 1 as u8
+    let hasDefault: [u8; 1]
+    if file_read_exact(handle, slice(hasDefault)) != 1 as isize || hasDefault[0] > 1 as u8 { return -33 as isize }
+    field.hasDefault = hasDefault[0] == 1 as u8
+    let defaultInt: [u8; 8]
+    if file_read_exact(handle, slice(defaultInt)) != 8 as isize { return -34 as isize }
+    field.defaultInt = noeDiskGetI64(slice(defaultInt), 0 as usize)
+    let defaultBool: [u8; 1]
+    if file_read_exact(handle, slice(defaultBool)) != 1 as isize || defaultBool[0] > 1 as u8 { return -35 as isize }
+    field.defaultBool = defaultBool[0] == 1 as u8
+    field.defaultText = noeDiskReadString(handle, &status)
+    if status != 0 as isize { return status }
+    field.refTable = noeDiskReadString(handle, &status)
+    return status
+}
+
+function noeDiskValidName(name: string): bool {
+    let bytes: [u8; 4096]
+    let length: usize = stringToBytes(name, &bytes[0], 4096 as usize)
+    if length == 0 as usize || length != textLength(name) { return false }
+    let i: usize = 0 as usize
+    while i < length {
+        let b: u8 = bytes[i]
+        let first: bool = i == 0 as usize
+        if first {
+            if !((b >= 65 as u8 && b <= 90 as u8) || (b >= 97 as u8 && b <= 122 as u8) || b == 95 as u8) { return false }
+        } else if !((b >= 65 as u8 && b <= 90 as u8) || (b >= 97 as u8 && b <= 122 as u8) || (b >= 48 as u8 && b <= 57 as u8) || b == 95 as u8) { return false }
+        i = i + 1 as usize
+    }
+    return true
+}
+
+function noeDiskCatalogPath(store: *NoeDiskStore): string { return store.root + "/catalog" }
+function noeDiskRowsPath(store: *NoeDiskStore, id: u32): string { return store.root + "/tables/" + intToString(id as i64) + ".rows" }
+
+export function noeDiskStoreOpen(store: *NoeDiskStore, root: string): isize {
+    if store == null || root == "" { return -1 as isize }
+    let dirs: isize = fs_ensure_directory(root + "/tables")
+    if dirs < 0 as isize { return dirs }
+    store.root = root
+    return 0 as isize
+}
+
+// Returns the table id, or -1 if the name is not present. If fields is
+// supplied, it must have room for the table's full schema.
+export function noeDiskStoreFindTable(store: *NoeDiskStore, name: string, fields: []NoeFieldDef): isize {
+    if store == null || !noeDiskValidName(name) { return -1 as isize }
+    let h: isize = file_open_read(noeDiskCatalogPath(store))
+    if !file_handle_valid(h) { return -1 as isize }
+    let size: isize = file_size(h as usize)
+    if size < 8 as isize { file_close(h as usize) return -2 as isize }
+    let magic: [u8; 8]
+    if file_read_exact(h as usize, slice(magic)) != 8 as isize { file_close(h as usize) return -2 as isize }
+    if bytesToString(&magic[0], 8 as usize) != "NQDS0001" { file_close(h as usize) return -3 as isize }
+    let found: isize = -1 as isize
+    while file_position(h as usize) < size {
+        let idBytes: [u8; 4]
+        let countBytes: [u8; 4]
+        if file_read_exact(h as usize, slice(idBytes)) != 4 as isize || file_read_exact(h as usize, slice(countBytes)) != 4 as isize { file_close(h as usize) return -4 as isize }
+        let id: u32 = noeDiskGetU32(slice(idBytes), 0 as usize)
+        let count: usize = noeDiskGetU32(slice(countBytes), 0 as usize) as usize
+        let status: isize = 0 as isize
+        let tableName: string = noeDiskReadString(h as usize, &status)
+        if status != 0 as isize || count == 0 as usize { file_close(h as usize) return -5 as isize }
+        let matches: bool = tableName == name
+        if matches && len(fields) > 0 as usize && len(fields) < count { file_close(h as usize) return -6 as isize }
+        let i: usize = 0 as usize
+        while i < count {
+            if matches && len(fields) > i {
+                if noeDiskReadField(h as usize, &fields[i]) != 0 as isize { file_close(h as usize) return -7 as isize }
+            } else {
+                let ignored: NoeFieldDef
+                if noeDiskReadField(h as usize, &ignored) != 0 as isize { file_close(h as usize) return -7 as isize }
+            }
+            i = i + 1 as usize
+        }
+        if matches && len(fields) > count { fields[count].name = "" }
+        if matches { found = id as isize break }
+    }
+    file_close(h as usize)
+    return found
+}
+
+function noeDiskStoreNextId(store: *NoeDiskStore): isize {
+    let h: isize = file_open_read(noeDiskCatalogPath(store))
+    if !file_handle_valid(h) { return 0 as isize }
+    let size: isize = file_size(h as usize)
+    if size < 8 as isize { file_close(h as usize) return -1 as isize }
+    let magic: [u8; 8]
+    if file_read_exact(h as usize, slice(magic)) != 8 as isize { file_close(h as usize) return -1 as isize }
+    let next: u32 = 0 as u32
+    while file_position(h as usize) < size {
+        let idBytes: [u8; 4]
+        let countBytes: [u8; 4]
+        if file_read_exact(h as usize, slice(idBytes)) != 4 as isize || file_read_exact(h as usize, slice(countBytes)) != 4 as isize { file_close(h as usize) return -1 as isize }
+        let id: u32 = noeDiskGetU32(slice(idBytes), 0 as usize)
+        let count: usize = noeDiskGetU32(slice(countBytes), 0 as usize) as usize
+        let status: isize = 0 as isize
+        noeDiskReadString(h as usize, &status)
+        if status != 0 as isize { file_close(h as usize) return -1 as isize }
+        let i: usize = 0 as usize
+        while i < count {
+            let ignored: NoeFieldDef
+            if noeDiskReadField(h as usize, &ignored) != 0 as isize { file_close(h as usize) return -1 as isize }
+            i = i + 1 as usize
+        }
+        if id >= next as u32 { next = id + 1 as u32 }
+    }
+    file_close(h as usize)
+    return next as isize
+}
+
+export function noeDiskStoreCreateTable(store: *NoeDiskStore, name: string, fields: []NoeFieldDef): isize {
+    if store == null || !noeDiskValidName(name) || len(fields) == 0 as usize { return -1 as isize }
+    if noeDiskStoreFindTable(store, name, slice(&fields[0], 0 as usize)) >= 0 as isize { return -2 as isize }
+    let id: isize = noeDiskStoreNextId(store)
+    if id < 0 as isize { return id }
+    let path: string = noeDiskCatalogPath(store)
+    let exists: bool = fs_exists(path)
+    let h: isize = file_open_append(path)
+    if !file_handle_valid(h) { return -3 as isize }
+    if !exists {
+        let magic: [u8; 8] = [78 as u8,81 as u8,68 as u8,83 as u8,48 as u8,48 as u8,48 as u8,49 as u8]
+        if file_write_all(h as usize, slice(magic)) < 0 as isize { file_close(h as usize) return -4 as isize }
+    }
+    let idBytes: [u8; 4]
+    let countBytes: [u8; 4]
+    noeDiskPutU32(slice(idBytes), 0 as usize, id as u32)
+    noeDiskPutU32(slice(countBytes), 0 as usize, len(fields) as u32)
+    if file_write_all(h as usize, slice(idBytes)) < 0 as isize || file_write_all(h as usize, slice(countBytes)) < 0 as isize || noeDiskWriteString(h as usize, name) < 0 as isize { file_close(h as usize) return -5 as isize }
+    let i: usize = 0 as usize
+    while i < len(fields) {
+        if noeDiskWriteField(h as usize, &fields[i]) < 0 as isize { file_close(h as usize) return -6 as isize }
+        i = i + 1 as usize
+    }
+    let syncStatus: isize = file_sync(h as usize)
+    file_close(h as usize)
+    if syncStatus < 0 as isize { return syncStatus }
+    fs_directory_sync(store.root)
+    return id
+}
+
+export function noeDiskStoreTableCount(store: *NoeDiskStore): isize {
+    if store == null { return -1 as isize }
+    let h: isize = file_open_read(noeDiskCatalogPath(store))
+    if !file_handle_valid(h) { return 0 as isize }
+    let size: isize = file_size(h as usize)
+    if size < 8 as isize { file_close(h as usize) return -2 as isize }
+    let magic: [u8; 8]
+    if file_read_exact(h as usize, slice(magic)) != 8 as isize { file_close(h as usize) return -2 as isize }
+    let count: usize = 0 as usize
+    while file_position(h as usize) < size {
+        let idBytes: [u8; 4]
+        let fieldBytes: [u8; 4]
+        if file_read_exact(h as usize, slice(idBytes)) != 4 as isize || file_read_exact(h as usize, slice(fieldBytes)) != 4 as isize { file_close(h as usize) return -3 as isize }
+        let status: isize = 0 as isize
+        noeDiskReadString(h as usize, &status)
+        if status != 0 as isize { file_close(h as usize) return -3 as isize }
+        let fieldCount: usize = noeDiskGetU32(slice(fieldBytes), 0 as usize) as usize
+        let i: usize = 0 as usize
+        while i < fieldCount {
+            let ignored: NoeFieldDef
+            if noeDiskReadField(h as usize, &ignored) != 0 as isize { file_close(h as usize) return -3 as isize }
+            i = i + 1 as usize
+        }
+        count = count + 1 as usize
+    }
+    file_close(h as usize)
+    return count as isize
+}
+
+function noeDiskEncodeRow(fields: []NoeFieldDef, values: []NoeRowCell, output: []u8): isize {
+    if len(fields) == 0 as usize || len(fields) != len(values) || len(output) < 4 as usize { return -1 as isize }
+    let at: usize = 4 as usize
+    let i: usize = 0 as usize
+    while i < len(fields) {
+        if at > len(output) || len(output) - at < 6 as usize { return -2 as isize }
+        output[at] = fields[i].kind as u8
+        output[at + 1 as usize] = 0 as u8
+        if values[i].isNull { output[at + 1 as usize] = 1 as u8 }
+        let payloadLength: usize = 0 as usize
+        if !values[i].isNull {
+            if fields[i].kind == noeTypeText() { payloadLength = textLength(values[i].textVal) }
+            else if fields[i].kind == noeTypeBool() { payloadLength = 1 as usize }
+            else { payloadLength = 8 as usize }
+        }
+        if payloadLength > 4294967295 as usize || len(output) - at - 6 as usize < payloadLength { return -3 as isize }
+        if !noeDiskPutU32(output, at + 2 as usize, payloadLength as u32) { return -3 as isize }
+        at = at + 6 as usize
+        if !values[i].isNull {
+            if fields[i].kind == noeTypeText() {
+                let bytes: [u8; 4096]
+                let n: usize = stringToBytes(values[i].textVal, &bytes[0], 4096 as usize)
+                if n != payloadLength || at > len(output) || payloadLength > len(output) - at { return -4 as isize }
+                let j: usize = 0 as usize
+                while j < n { output[at + j] = bytes[j] j = j + 1 as usize }
+            } else if fields[i].kind == noeTypeBool() {
+                output[at] = 0 as u8
+                if values[i].boolVal { output[at] = 1 as u8 }
+            } else if !noeDiskPutI64(output, at, values[i].intVal) { return -4 as isize }
+            at = at + payloadLength
+        }
+        i = i + 1 as usize
+    }
+    if !noeDiskPutU32(output, 0 as usize, (at - 4 as usize) as u32) { return -5 as isize }
+    return at as isize
+}
+
+function noeDiskDecodeRow(fields: []NoeFieldDef, input: []u8, values: []NoeRowCell): isize {
+    if len(fields) == 0 as usize || len(values) < len(fields) || len(input) < 4 as usize { return -1 as isize }
+    let payload: usize = noeDiskGetU32(input, 0 as usize) as usize
+    if payload != len(input) - 4 as usize { return -2 as isize }
+    let at: usize = 4 as usize
+    let i: usize = 0 as usize
+    while i < len(fields) {
+        if at > len(input) || len(input) - at < 6 as usize { return -3 as isize }
+        let kind: int = input[at] as int
+        let nullTag: u8 = input[at + 1 as usize]
+        let length: usize = noeDiskGetU32(input, at + 2 as usize) as usize
+        at = at + 6 as usize
+        if kind != fields[i].kind || nullTag > 1 as u8 || length > len(input) - at { return -4 as isize }
+        values[i].isNull = nullTag == 1 as u8
+        values[i].intVal = 0 as i64
+        values[i].boolVal = false
+        values[i].textVal = ""
+        if values[i].isNull {
+            if length != 0 as usize { return -5 as isize }
+        } else if kind == noeTypeText() {
+            values[i].textVal = bytesToString(&input[at], length)
+        } else if kind == noeTypeBool() {
+            if length != 1 as usize || input[at] > 1 as u8 { return -6 as isize }
+            values[i].boolVal = input[at] == 1 as u8
+        } else {
+            if length != 8 as usize { return -7 as isize }
+            values[i].intVal = noeDiskGetI64(input, at)
+        }
+        at = at + length
+        i = i + 1 as usize
+    }
+    if at != len(input) { return -8 as isize }
+    return 0 as isize
+}
+
+function noeDiskOpenRows(store: *NoeDiskStore, id: isize, append: bool): isize {
+    let path: string = noeDiskRowsPath(store, id as u32)
+    let exists: bool = fs_exists(path)
+    let h: isize = -1 as isize
+    if append { h = file_open_append(path) } else { h = file_open_read(path) }
+    if !file_handle_valid(h) { return h }
+    if !exists {
+        let magic: [u8; 8] = [78 as u8,81 as u8,82 as u8,83 as u8,48 as u8,48 as u8,48 as u8,49 as u8]
+        if file_write_all(h as usize, slice(magic)) < 0 as isize { file_close(h as usize) return -40 as isize }
+    } else if !append {
+        let magic: [u8; 8]
+        if file_read_exact(h as usize, slice(magic)) != 8 as isize || bytesToString(&magic[0], 8 as usize) != "NQRS0001" { file_close(h as usize) return -41 as isize }
+    }
+    return h
+}
+
+export function noeDiskStoreInsert(store: *NoeDiskStore, table: string, values: []NoeRowCell): isize {
+    let fields: [NoeFieldDef; 256]
+    let id: isize = noeDiskStoreFindTable(store, table, slice(fields))
+    if id < 0 as isize || len(values) > 256 as usize { return -1 as isize }
+    let fieldCount: usize = 0 as usize
+    while fieldCount < 256 as usize && fields[fieldCount].name != "" { fieldCount = fieldCount + 1 as usize }
+    if fieldCount == 0 as usize || len(values) != fieldCount { return -2 as isize }
+    let encoded: [u8; 65536]
+    let encodedLength: isize = noeDiskEncodeRow(slice(fields, fieldCount), values, slice(encoded))
+    if encodedLength < 0 as isize { return encodedLength }
+    let h: isize = noeDiskOpenRows(store, id, true)
+    if !file_handle_valid(h) { return h }
+    let status: isize = file_write_all(h as usize, slice(&encoded[0], encodedLength as usize))
+    let syncStatus: isize = file_sync(h as usize)
+    file_close(h as usize)
+    if status < 0 as isize { return status }
+    if syncStatus < 0 as isize { return syncStatus }
+    return 0 as isize
+}
+
+export function noeDiskStoreRowCount(store: *NoeDiskStore, table: string): isize {
+    let fields: [NoeFieldDef; 256]
+    let id: isize = noeDiskStoreFindTable(store, table, slice(fields))
+    if id < 0 as isize { return id }
+    let h: isize = noeDiskOpenRows(store, id, false)
+    if !file_handle_valid(h) { return 0 as isize }
+    let size: isize = file_size(h as usize)
+    let count: usize = 0 as usize
+    while file_position(h as usize) < size {
+        let lengthBytes: [u8; 4]
+        if file_read_exact(h as usize, slice(lengthBytes)) != 4 as isize { file_close(h as usize) return -50 as isize }
+        let length: usize = noeDiskGetU32(slice(lengthBytes), 0 as usize) as usize
+        if length == 0 as usize || file_seek(h as usize, length as i64, file_seek_current()) < 0 as isize { file_close(h as usize) return -51 as isize }
+        count = count + 1 as usize
+    }
+    file_close(h as usize)
+    return count as isize
+}
+
+export function noeDiskStoreReadRow(store: *NoeDiskStore, table: string, rowIndex: usize, values: []NoeRowCell): isize {
+    let fields: [NoeFieldDef; 256]
+    let id: isize = noeDiskStoreFindTable(store, table, slice(fields))
+    if id < 0 as isize { return id }
+    let fieldCount: usize = 0 as usize
+    while fieldCount < 256 as usize && fields[fieldCount].name != "" { fieldCount = fieldCount + 1 as usize }
+    if fieldCount == 0 as usize || len(values) < fieldCount { return -52 as isize }
+    let h: isize = noeDiskOpenRows(store, id, false)
+    if !file_handle_valid(h) { return -53 as isize }
+    let size: isize = file_size(h as usize)
+    let index: usize = 0 as usize
+    let found: bool = false
+    while file_position(h as usize) < size {
+        let lengthBytes: [u8; 4]
+        if file_read_exact(h as usize, slice(lengthBytes)) != 4 as isize { file_close(h as usize) return -54 as isize }
+        let length: usize = noeDiskGetU32(slice(lengthBytes), 0 as usize) as usize
+        if length == 0 as usize || length > 65532 as usize { file_close(h as usize) return -55 as isize }
+        if index == rowIndex {
+            let encoded: [u8; 65536]
+            encoded[0] = lengthBytes[0]
+            encoded[1] = lengthBytes[1]
+            encoded[2] = lengthBytes[2]
+            encoded[3] = lengthBytes[3]
+            if file_read_exact(h as usize, slice(&encoded[4], length)) != length as isize { file_close(h as usize) return -56 as isize }
+            // The decoder expects the length prefix as part of the row frame.
+            let decoded: isize = noeDiskDecodeRow(slice(fields, fieldCount), slice(encoded, length + 4 as usize), values)
+            file_close(h as usize)
+            return decoded
+        }
+        if file_seek(h as usize, length as i64, file_seek_current()) < 0 as isize { file_close(h as usize) return -57 as isize }
+        index = index + 1 as usize
+    }
+    file_close(h as usize)
+    return -58 as isize
+}

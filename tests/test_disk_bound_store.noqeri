@@ -1,0 +1,77 @@
+import "../Database/noesql_disk_store.noqeri"
+import "../Database/noesql_engine.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+
+function assert_true(value: bool, message: string): void {
+    if !value {
+        print("FAIL: " + message)
+        let trap: *u8 = 0 as *u8
+        print(trap[0])
+    }
+}
+
+function main(): void {
+    let root: string = "tmp_disk_bound_store.noeql"
+    fs_remove_tree(root)
+    let store: NoeDiskStore
+    assert_true(noeDiskStoreOpen(&store, root) == 0 as isize, "open disk store")
+
+    let schema: [NoeFieldDef; 16]
+    let c: usize = 0 as usize
+    while c < 16 as usize {
+        schema[c].name = "c" + intToString(c as i64)
+        schema[c].kind = noeTypeInt()
+        schema[c].required = true
+        schema[c].unique = false
+        schema[c].isKey = c == 0 as usize
+        schema[c].auto = false
+        schema[c].hasDefault = false
+        schema[c].defaultInt = 0 as i64
+        schema[c].defaultText = ""
+        schema[c].defaultBool = false
+        schema[c].refTable = ""
+        c = c + 1 as usize
+    }
+
+    let table: usize = 0 as usize
+    while table < 16 as usize {
+        let name: string = "table_" + intToString(table as i64)
+        assert_true(noeDiskStoreCreateTable(&store, name, slice(schema)) == table as isize, "create table " + intToString(table as i64))
+        let row: [NoeRowCell; 16]
+        let r: usize = 0 as usize
+        while r < 512 as usize {
+            let col: usize = 0 as usize
+            while col < 16 as usize {
+                row[col].isNull = false
+                row[col].intVal = (table as i64) * 1000000 as i64 + (r as i64) * 100 as i64 + col as i64
+                col = col + 1 as usize
+            }
+            assert_true(noeDiskStoreInsert(&store, name, slice(row)) == 0 as isize, "insert row")
+            r = r + 1 as usize
+        }
+        assert_true(noeDiskStoreRowCount(&store, name) == 512 as isize, "row count is disk-derived")
+        let check: [NoeRowCell; 16]
+        assert_true(noeDiskStoreReadRow(&store, name, 511 as usize, slice(check)) == 0 as isize, "read final row from disk")
+        assert_true(check[0].intVal == (table as i64) * 1000000 as i64 + 51100 as i64, "final row value survives")
+        table = table + 1 as usize
+    }
+    // The requested boundary is 16 x 16 x 512.  Also cross the old fixed
+    // limits once to prove that table and row counts come from disk.
+    let extraRow: [NoeRowCell; 16]
+    let extraCol: usize = 0 as usize
+    while extraCol < 16 as usize {
+        extraRow[extraCol].isNull = false
+        extraRow[extraCol].intVal = 9000000 as i64 + extraCol as i64
+        extraCol = extraCol + 1 as usize
+    }
+    assert_true(noeDiskStoreInsert(&store, "table_0", slice(extraRow)) == 0 as isize, "insert row beyond legacy 512-row limit")
+    assert_true(noeDiskStoreRowCount(&store, "table_0") == 513 as isize, "row count exceeds legacy limit")
+    assert_true(noeDiskStoreCreateTable(&store, "table_16", slice(schema)) == 16 as isize, "create table beyond legacy 16-table limit")
+    assert_true(noeDiskStoreTableCount(&store) == 17 as isize, "table count is catalog-derived")
+    assert_true(fs_file_size(root + "/catalog") > 0 as isize, "catalog is on disk")
+    assert_true(fs_file_size(root + "/tables/15.rows") > 0 as isize, "rows are on disk")
+    fs_remove_tree(root)
+    print("PASS: disk-bound store supports 16 tables, 16 columns, and 512 rows per table")
+}
+
+main()

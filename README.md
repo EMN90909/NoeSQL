@@ -76,7 +76,7 @@ The engine implements relational storage, typed scalar values, constraints, tran
 | General SQL conformance and advanced optimizer | Incomplete |
 | Production remote security and single-binary release | Unqualified |
 
-The current relational engine is bounded (16 tables, 16 columns per table, 512 rows per table). These limits are not advertised as production scale.
+The legacy in-memory relational execution cache remains bounded (16 tables, 16 columns per table, 512 cached rows per table). New disk-bound storage primitives in `Database/noesql_disk_store.noqeri` keep table metadata in an append-only catalog and rows in per-table files, so table and row counts are derived from disk rather than fixed in-memory arrays. Reads use caller-owned row buffers and stream one row at a time. The native SQL/WAL integration is incremental; `tests/test_disk_bound_store.noqeri` qualifies the disk layer at 16 tables × 16 columns × 512 rows per table.
 
 ## Multi-model operations
 
