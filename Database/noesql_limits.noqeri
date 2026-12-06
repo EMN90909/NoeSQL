@@ -2,14 +2,14 @@ module noqeri.database.noesql.limits
 
 // Pure request-budget accounting: caller enforces this at every scan/row step.
 // Host must also enforce wall-clock deadlines, cancellation and allocations.
-record NoeBudget {
+struct NoeBudget {
     maxSteps: u64
     usedSteps: u64
     maxRows: usize
     usedRows: usize
     cancelled: bool
 }
-export function noeBudgetInit(out: *NoeBudget, maxSteps: u64, maxRows: usize): bool {
+export fn noeBudgetInit(out: *NoeBudget, maxSteps: u64, maxRows: usize): bool {
     if out == null || maxSteps == 0 as u64 || maxRows == 0 as usize { return false }
     out.maxSteps = maxSteps
     out.usedSteps = 0 as u64
@@ -18,7 +18,7 @@ export function noeBudgetInit(out: *NoeBudget, maxSteps: u64, maxRows: usize): b
     out.cancelled = false
     return true
 }
-export function noeBudgetConsume(out: *NoeBudget, steps: u64, rows: usize): bool {
+export fn noeBudgetConsume(out: *NoeBudget, steps: u64, rows: usize): bool {
     if out == null || out.cancelled { return false }
     if steps > out.maxSteps - out.usedSteps || rows > out.maxRows - out.usedRows { return false }
     out.usedSteps = out.usedSteps + steps

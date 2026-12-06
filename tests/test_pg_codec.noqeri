@@ -1,8 +1,8 @@
 import "../Database/noesql_pg.noqeri"
-function require(ok: bool, msg: string): void {
+fn require(ok: bool, msg: string): void {
     if !ok { print("FAIL: " + msg); let trap: *u8 = 0 as *u8; print(trap[0]) }
 }
-function main(): void {
+fn main(): void {
     let b: NoePgBuffer
     noePgReset(&b)
     noePgPut16(&b, 4660 as u32)

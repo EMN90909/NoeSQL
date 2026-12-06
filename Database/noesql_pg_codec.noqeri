@@ -1,58 +1,58 @@
 module noqeri.database.noesql.pg.codec
-extern function stringToBytes(s: string, dst: *u8, maxLen: usize): usize
-extern function bytesToString(src: *u8, len: usize): string
+extern fn stringToBytes(s: string, dst: *u8, maxLen: usize): usize
+extern fn bytesToString(src: *u8, len: usize): string
 
 // PostgreSQL v3 message primitives. All lengths are checked before access.
 // Keep network allocation independent of attacker-provided lengths.
-record NoePgBuffer {
+struct NoePgBuffer {
     data: [u8; 16384]
     used: usize
     pos: usize
     ok: bool
 }
-export function noePgReset(b: *NoePgBuffer): void {
+export fn noePgReset(b: *NoePgBuffer): void {
     b.used = 0 as usize
     b.pos = 0 as usize
     b.ok = true
 }
-export function noePgPut8(b: *NoePgBuffer, x: u8): void {
+export fn noePgPut8(b: *NoePgBuffer, x: u8): void {
     if !b.ok || b.used >= 16384 as usize { b.ok = false; return }
     b.data[b.used] = x
     b.used = b.used + 1 as usize
 }
-export function noePgPut16(b: *NoePgBuffer, x: u32): void {
+export fn noePgPut16(b: *NoePgBuffer, x: u32): void {
     if x > 65535 as u32 { b.ok = false; return }
     noePgPut8(b, (x / 256 as u32) as u8)
     noePgPut8(b, (x % 256 as u32) as u8)
 }
-export function noePgPut32(b: *NoePgBuffer, x: u32): void {
+export fn noePgPut32(b: *NoePgBuffer, x: u32): void {
     noePgPut8(b, (x / 16777216 as u32) as u8)
     noePgPut8(b, ((x / 65536 as u32) % 256 as u32) as u8)
     noePgPut8(b, ((x / 256 as u32) % 256 as u32) as u8)
     noePgPut8(b, (x % 256 as u32) as u8)
 }
-export function noePgGet8(b: *NoePgBuffer): u8 {
+export fn noePgGet8(b: *NoePgBuffer): u8 {
     if !b.ok || b.pos >= b.used || b.used > 16384 as usize { b.ok = false; return 0 as u8 }
-    let x: u8 = b.data[b.pos]
+    x: u8 := b.data[b.pos]
     b.pos = b.pos + 1 as usize
     return x
 }
-export function noePgGet16(b: *NoePgBuffer): u32 {
-    let a: u32 = noePgGet8(b) as u32
-    let c: u32 = noePgGet8(b) as u32
+export fn noePgGet16(b: *NoePgBuffer): u32 {
+    a: u32 := noePgGet8(b) as u32
+    c: u32 := noePgGet8(b) as u32
     return a * 256 as u32 + c
 }
-export function noePgGet32(b: *NoePgBuffer): u32 {
-    let a: u32 = noePgGet16(b)
-    let c: u32 = noePgGet16(b)
+export fn noePgGet32(b: *NoePgBuffer): u32 {
+    a: u32 := noePgGet16(b)
+    c: u32 := noePgGet16(b)
     return a * 65536 as u32 + c
 }
-export function noePgDone(b: *NoePgBuffer): bool { return b.ok && b.pos == b.used }
-export function noePgPutText(b: *NoePgBuffer, text: string, terminated: bool): void {
+export fn noePgDone(b: *NoePgBuffer): bool { return b.ok && b.pos == b.used }
+export fn noePgPutText(b: *NoePgBuffer, text: string, terminated: bool): void {
     let bytes: [u8; 1024]
-    let n: usize = textLength(text)
+    n: usize := textLength(text)
     if n > 1024 as usize || stringToBytes(text, &bytes[0], 1024 as usize) != n { b.ok = false; return }
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < n {
         if bytes[i] == 0 as u8 { b.ok = false; return }
         noePgPut8(b, bytes[i])
@@ -60,25 +60,25 @@ export function noePgPutText(b: *NoePgBuffer, text: string, terminated: bool): v
     }
     if terminated { noePgPut8(b, 0 as u8) }
 }
-export function noePgGetCString(b: *NoePgBuffer): string {
+export fn noePgGetCString(b: *NoePgBuffer): string {
     if !b.ok || b.used > 16384 as usize || b.pos >= b.used { b.ok = false; return "" }
-    let start: usize = b.pos
+    start: usize := b.pos
     while b.pos < b.used && b.data[b.pos] != 0 as u8 {
         if b.pos - start >= 1024 as usize { b.ok = false; return "" }
         b.pos = b.pos + 1 as usize
     }
     if b.pos == b.used { b.ok = false; return "" }
-    let n: usize = b.pos - start
+    n: usize := b.pos - start
     b.pos = b.pos + 1 as usize
     if n == 0 as usize { return "" }
     return bytesToString(&b.data[start], n)
 }
-export function noePgGetText(b: *NoePgBuffer, n: usize): string {
+export fn noePgGetText(b: *NoePgBuffer, n: usize): string {
     if !b.ok || b.used > 16384 as usize || b.pos > b.used || n > b.used - b.pos || n > 512 as usize {
         b.ok = false; return ""
     }
-    let start: usize = b.pos
-    let i: usize = 0 as usize
+    start: usize := b.pos
+    i: usize := 0 as usize
     while i < n {
         if b.data[start + i] == 0 as u8 { b.ok = false; return "" }
         i = i + 1 as usize
@@ -88,7 +88,7 @@ export function noePgGetText(b: *NoePgBuffer, n: usize): string {
     return bytesToString(&b.data[start], n)
 }
 // PostgreSQL DataRow NULL sentinel is signed int32 -1 (all ones).
-export function noePgPutValue(b: *NoePgBuffer, value: string, nullValue: bool): void {
+export fn noePgPutValue(b: *NoePgBuffer, value: string, nullValue: bool): void {
     if nullValue { noePgPut32(b, 4294967295 as u32); return }
     noePgPut32(b, textLength(value) as u32)
     noePgPutText(b, value, false)

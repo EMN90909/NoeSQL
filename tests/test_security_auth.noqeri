@@ -1,7 +1,7 @@
 import "../Database/noesql_auth.noqeri"
 import "../Database/noesql_engine.noqeri"
 
-function assert_true(cond: bool, msg: string): void {
+fn assert_true(cond: bool, msg: string): void {
     if !cond {
         print("ASSERTION FAILED: " + msg)
         let trap: *u8 = 0 as *u8
@@ -9,16 +9,16 @@ function assert_true(cond: bool, msg: string): void {
     }
 }
 
-function main(): void {
+fn main(): void {
     print("=== Testing Authentication, RBAC Authorization & Multi-Tenant Security ===")
 
-    let tenant1: u64 = 1001 as u64
-    let tenant2: u64 = 2002 as u64
+    tenant1: u64 := 1001 as u64
+    tenant2: u64 := 2002 as u64
 
     // Initialize secured database state
     let db: NoeDatabaseState
     noeEngineInit(&db, "secure_vault")
-    let tIdx: isize = noeCreateTable(&db, "accounts")
+    tIdx: isize := noeCreateTable(&db, "accounts")
     assert_true(tIdx >= 0 as isize, "create accounts table")
     noeAddField(&db, tIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
     noeAddField(&db, tIdx as usize, "owner", noeTypeText(), true, false, false, false, "")
@@ -50,7 +50,7 @@ function main(): void {
     reader.roles = noeRoleRead()
 
     // 3. Writer Principal in Tenant 1 with Combined Roles (Read + Insert + Update)
-    let writerRoles: u32 = noeRoleCombine(noeRoleRead(), noeRoleInsert())
+    writerRoles: u32 := noeRoleCombine(noeRoleRead(), noeRoleInsert())
     writerRoles = noeRoleCombine(writerRoles, noeRoleUpdate())
 
     let writer: NoePrincipal
@@ -86,19 +86,19 @@ function main(): void {
     testRow[2].intVal = 5000 as i64
 
     // Test A: Unauthenticated guest cannot insert
-    let guestIns: isize = noeSecuredInsertRow(&db, &guest, tenant1, tIdx as usize, slice(testRow))
+    guestIns: isize := noeSecuredInsertRow(&db, &guest, tenant1, tIdx as usize, slice(testRow))
     assert_true(guestIns == -401 as isize, "guest INSERT fails with 401 Unauthorized")
 
     // Test B: Read-only principal cannot insert
-    let readerIns: isize = noeSecuredInsertRow(&db, &reader, tenant1, tIdx as usize, slice(testRow))
+    readerIns: isize := noeSecuredInsertRow(&db, &reader, tenant1, tIdx as usize, slice(testRow))
     assert_true(readerIns == -403 as isize, "reader INSERT fails with 403 Forbidden")
 
     // Test C: Writer in tenant 1 cannot insert into tenant 2
-    let crossTenantIns: isize = noeSecuredInsertRow(&db, &writer, tenant2, tIdx as usize, slice(testRow))
+    crossTenantIns: isize := noeSecuredInsertRow(&db, &writer, tenant2, tIdx as usize, slice(testRow))
     assert_true(crossTenantIns == -403 as isize, "writer cross-tenant INSERT blocked with 403")
 
     // Test D: Writer in tenant 1 can insert into tenant 1
-    let writerIns: isize = noeSecuredInsertRow(&db, &writer, tenant1, tIdx as usize, slice(testRow))
+    writerIns: isize := noeSecuredInsertRow(&db, &writer, tenant1, tIdx as usize, slice(testRow))
     assert_true(writerIns == 0 as isize, "writer INSERT in tenant 1 succeeds")
     assert_true(db.tables[tIdx as usize].rowCount == 1 as usize, "row exists in table")
 
@@ -115,20 +115,20 @@ function main(): void {
     let newBal: NoeRowCell
     newBal.isNull = false
     newBal.intVal = 9999 as i64
-    let readerUpd: isize = noeSecuredUpdateCell(&db, &reader, tenant1, tIdx as usize, 0 as usize, 2 as usize, newBal)
+    readerUpd: isize := noeSecuredUpdateCell(&db, &reader, tenant1, tIdx as usize, 0 as usize, 2 as usize, newBal)
     assert_true(readerUpd == -403 as isize, "reader UPDATE blocked with 403")
 
     // Test H: Writer can update cell in tenant 1
-    let writerUpd: isize = noeSecuredUpdateCell(&db, &writer, tenant1, tIdx as usize, 0 as usize, 2 as usize, newBal)
+    writerUpd: isize := noeSecuredUpdateCell(&db, &writer, tenant1, tIdx as usize, 0 as usize, 2 as usize, newBal)
     assert_true(writerUpd == 0 as isize, "writer UPDATE succeeds")
     assert_true(db.tables[tIdx as usize].cells[2].intVal == 9999 as i64, "balance updated to 9999")
 
     // Test I: Writer cannot delete row (lacks DELETE role)
-    let writerDel: isize = noeSecuredDeleteRow(&db, &writer, tenant1, tIdx as usize, 0 as usize)
+    writerDel: isize := noeSecuredDeleteRow(&db, &writer, tenant1, tIdx as usize, 0 as usize)
     assert_true(writerDel == -403 as isize, "writer DELETE blocked with 403 (lacks delete role)")
 
     // Test J: Tenant 1 Admin can delete row
-    let adminDel: isize = noeSecuredDeleteRow(&db, &adminT1, tenant1, tIdx as usize, 0 as usize)
+    adminDel: isize := noeSecuredDeleteRow(&db, &adminT1, tenant1, tIdx as usize, 0 as usize)
     assert_true(adminDel == 0 as isize, "admin DELETE succeeds")
     assert_true(db.tables[tIdx as usize].rowCount == 0 as usize, "table now empty after authorized delete")
 

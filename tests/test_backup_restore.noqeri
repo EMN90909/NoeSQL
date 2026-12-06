@@ -2,7 +2,7 @@ import "../Database/noesql_engine.noqeri"
 import "../../Noqeri/Lib/std/file.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
-function assert_true(cond: bool, msg: string): void {
+fn assert_true(cond: bool, msg: string): void {
     if !cond {
         print("ASSERTION FAILED: " + msg)
         let trap: *u8 = 0 as *u8
@@ -10,12 +10,12 @@ function assert_true(cond: bool, msg: string): void {
     }
 }
 
-function main(): void {
+fn main(): void {
     print("=== Testing Backup and Point-in-Time Recovery ===")
 
-    let primaryDbPath: string = "tmp_primary_db"
-    let backupDbPath: string = "tmp_backup_archive"
-    let restoredDbPath: string = "tmp_restored_db"
+    primaryDbPath: string := "tmp_primary_db"
+    backupDbPath: string := "tmp_backup_archive"
+    restoredDbPath: string := "tmp_restored_db"
 
     // Clean up paths
     fs_remove_tree(primaryDbPath)
@@ -27,7 +27,7 @@ function main(): void {
     let db: NoeDatabaseState
     noeEngineInit(&db, "prod_store")
 
-    let tIdx: isize = noeCreateTable(&db, "inventory")
+    tIdx: isize := noeCreateTable(&db, "inventory")
     assert_true(tIdx >= 0 as isize, "create inventory table")
     noeAddField(&db, tIdx as usize, "sku", noeTypeInt(), true, true, true, true, "")
     noeAddField(&db, tIdx as usize, "qty", noeTypeInt(), true, false, false, false, "")
@@ -50,7 +50,7 @@ function main(): void {
     assert_true(noeDbCheckV3(&db, primaryDbPath) == 0 as isize, "primary check ok")
 
     // 2. Perform database backup
-    let backupRes: isize = noeDbBackup(&db, primaryDbPath, backupDbPath)
+    backupRes: isize := noeDbBackup(&db, primaryDbPath, backupDbPath)
     assert_true(backupRes == 0 as isize, "backup generation snapshot created")
 
     // Verify backup archive has HEAD and generation pages
@@ -64,7 +64,7 @@ function main(): void {
 
     // 4. Point-in-time Restore from backup
     let restoredDb: NoeDatabaseState
-    let restoreRes: isize = noeDbRestore(&restoredDb, backupDbPath, restoredDbPath)
+    restoreRes: isize := noeDbRestore(&restoredDb, backupDbPath, restoredDbPath)
     assert_true(restoreRes == 0 as isize, "restoration from backup archive successful")
 
     // 5. Verify restored database

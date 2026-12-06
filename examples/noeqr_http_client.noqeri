@@ -7,7 +7,7 @@
 module examples.noeqr_http_client
 import "std/http/client"
 
-export function noesql_post_json(endpoint: string, jsonBody: string): string {
+export fn noesql_post_json(endpoint: string, jsonBody: string): string {
     let handle = http_client_json_post(endpoint, jsonBody, 30000 as i64)
     if handle < 0 as isize { return "" }
     let status = http_client_status(handle as usize)

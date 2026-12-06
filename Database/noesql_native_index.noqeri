@@ -6,18 +6,18 @@ import "noesql_pager_abi.noqeri"
 // must hold the pager handle, keep catalog/index/data page ids disjoint and
 // commit or rollback the index together with corresponding row mutations.
 // This API does not supply a SQL planner, B+tree or general native executor.
-export function noeIndexPageValid(page: u32): bool {
+export fn noeIndexPageValid(page: u32): bool {
     return page != 0 as u32 && noePagerBounds(page, noePagerPageBytes())
 }
-export function noeIndexPut(handle: usize, indexPage: u32, key: i64, rowPage: u32): isize {
+export fn noeIndexPut(handle: usize, indexPage: u32, key: i64, rowPage: u32): isize {
     if !noePagerValidHandle(handle) || !noeIndexPageValid(indexPage) || rowPage == indexPage || !noeIndexPageValid(rowPage) { return -1 as isize }
     return noesql_zig_index_insert(handle, indexPage, key, rowPage) as isize
 }
-export function noeIndexLookup(handle: usize, indexPage: u32, key: i64, rowPage: *u32): isize {
+export fn noeIndexLookup(handle: usize, indexPage: u32, key: i64, rowPage: *u32): isize {
     if !noePagerValidHandle(handle) || !noeIndexPageValid(indexPage) || rowPage == null { return -1 as isize }
     return noesql_zig_index_find(handle, indexPage, key, rowPage) as isize
 }
-export function noeIndexRemove(handle: usize, indexPage: u32, key: i64): isize {
+export fn noeIndexRemove(handle: usize, indexPage: u32, key: i64): isize {
     if !noePagerValidHandle(handle) || !noeIndexPageValid(indexPage) { return -1 as isize }
     return noesql_zig_index_delete(handle, indexPage, key) as isize
 }

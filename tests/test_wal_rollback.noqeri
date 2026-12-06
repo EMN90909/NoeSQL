@@ -1,7 +1,7 @@
 import "../Database/noesql_wal_engine.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
-function assert_true(cond: bool, msg: string): void {
+fn assert_true(cond: bool, msg: string): void {
     if !cond {
         print("FATAL ERROR: " + msg)
         let trap: *u8 = 0 as *u8
@@ -9,14 +9,14 @@ function assert_true(cond: bool, msg: string): void {
     }
 }
 
-function main(): void {
+fn main(): void {
     print("=== Testing Real Transaction Rollback (In-Memory & Index Reversion) ===")
-    let dbPath: string = "tmp_test_rollback.noeql"
+    dbPath: string := "tmp_test_rollback.noeql"
     fs_remove_tree(dbPath)
     fs_remove(dbPath + ".lck")
 
     let engine: NoeWalEngine
-    let openRes: isize = noeWalEngineOpen(&engine, dbPath)
+    openRes: isize := noeWalEngineOpen(&engine, dbPath)
     assert_true(openRes == 0 as isize, "open engine")
 
     // 1. Create table and commit
@@ -31,7 +31,7 @@ function main(): void {
     noeWalEngineExecute(&engine, &tx2, "items add { val: 100 }")
     noeWalEngineCommit(&engine, &tx2)
 
-    let tIdx: isize = noeFindTable(&engine.db, "items")
+    tIdx: isize := noeFindTable(&engine.db, "items")
     assert_true(tIdx >= 0 as isize, "find table items")
     let t: *NoeTableData = &engine.db.tables[tIdx as usize]
     assert_true(t.rowCount == 1 as usize, "row count is 1 after commit")
@@ -44,11 +44,11 @@ function main(): void {
 
     // Before rollback, rows exist in memory:
     assert_true(t.rowCount == 3 as usize, "row count is 3 mid-transaction")
-    let hitMid: isize = noeBTreeSearch(&engine.primaryIndex, 2 as i64)
+    hitMid: isize := noeBTreeSearch(&engine.primaryIndex, 2 as i64)
     assert_true(hitMid >= 0 as isize, "index has uncommitted key before rollback")
 
     // Now execute ROLLBACK!
-    let rbRes: isize = noeWalEngineRollback(&engine, &tx3)
+    rbRes: isize := noeWalEngineRollback(&engine, &tx3)
     assert_true(rbRes == 0 as isize, "rollback returns 0")
 
     // After rollback: row count MUST be restored to 1!
@@ -58,9 +58,9 @@ function main(): void {
     assert_true(cell0.intVal == 100 as i64, "row 0 remains val 100")
 
     // Index MUST NOT have rolled-back keys!
-    let hitPost1: isize = noeBTreeSearch(&engine.primaryIndex, 2 as i64)
+    hitPost1: isize := noeBTreeSearch(&engine.primaryIndex, 2 as i64)
     assert_true(hitPost1 < 0 as isize, "index no longer has rolled-back key 2")
-    let hitPost2: isize = noeBTreeSearch(&engine.primaryIndex, 3 as i64)
+    hitPost2: isize := noeBTreeSearch(&engine.primaryIndex, 3 as i64)
     assert_true(hitPost2 < 0 as isize, "index no longer has rolled-back key 3")
 
     // 4. Verify new transaction commits successfully after rollback
@@ -78,10 +78,10 @@ function main(): void {
     file_close(engine.lockFd)
 
     let coldEngine: NoeWalEngine
-    let coldOpen: isize = noeWalEngineOpen(&coldEngine, dbPath)
+    coldOpen: isize := noeWalEngineOpen(&coldEngine, dbPath)
     assert_true(coldOpen == 0 as isize, "cold open")
 
-    let tColdIdx: isize = noeFindTable(&coldEngine.db, "items")
+    tColdIdx: isize := noeFindTable(&coldEngine.db, "items")
     let tCold: *NoeTableData = &coldEngine.db.tables[tColdIdx as usize]
     assert_true(tCold.rowCount == 2 as usize, "cold recovered row count is 2")
     let r0: *NoeRowCell = &tCold.cells[0 * 16 as usize + 1 as usize]

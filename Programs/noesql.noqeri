@@ -3,7 +3,7 @@ import "../Database/noesql_wal_engine.noqeri"
 import "../../Noqeri/Lib/std/file.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
-function assert_true(cond: bool, msg: string): void {
+fn assert_true(cond: bool, msg: string): void {
     if !cond {
         print("FATAL ERROR: " + msg)
         let trap: *u8 = 0 as *u8
@@ -11,20 +11,20 @@ function assert_true(cond: bool, msg: string): void {
     }
 }
 
-function main(): void {
+fn main(): void {
     print("================================================================")
     print("  NoeSQL Database Engine (Pure Noqeri Native Execution)")
     print("  Engine Version: " + noeEngineVersion())
     print("  Runtime Architecture: Zero Rust / Zero Zig / Pure .noqeri")
     print("================================================================\n")
 
-    let dbPath: string = "production.noeql"
+    dbPath: string := "production.noeql"
 
     // If database already exists on disk, perform genuine cold reopen
     let db: NoeDatabaseState
     if fs_exists(dbPath + "/HEAD") {
         print("[*] Existing database detected. Performing cold reopening from disk...")
-        let openStatus: isize = noeDbOpenV3(&db, dbPath)
+        openStatus: isize := noeDbOpenV3(&db, dbPath)
         print("openStatus: " + intToString(openStatus as i64))
         assert_true(openStatus == 0 as isize, "cold reopen existing database")
         print("  Reopened generation " + intToString(db.generation as i64) + " with " + intToString(db.tableCount as i64) + " tables.")
@@ -32,12 +32,12 @@ function main(): void {
         print("[1/7] Initializing relational schema...")
         noeEngineInit(&db, "main")
 
-        let deptIdx: isize = noeCreateTable(&db, "departments")
+        deptIdx: isize := noeCreateTable(&db, "departments")
         assert_true(deptIdx >= 0 as isize, "create departments table")
         noeAddField(&db, deptIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
         noeAddField(&db, deptIdx as usize, "name", noeTypeText(), true, true, false, false, "")
 
-        let userIdx: isize = noeCreateTable(&db, "users")
+        userIdx: isize := noeCreateTable(&db, "users")
         assert_true(userIdx >= 0 as isize, "create users table")
         noeAddField(&db, userIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
         noeAddField(&db, userIdx as usize, "username", noeTypeText(), true, true, false, false, "")
@@ -77,7 +77,7 @@ function main(): void {
         print("  Inserted departments and users with verified foreign-key constraints.")
 
         print("[3/7] Persisting database generation to disk (fsync + atomic commit)...")
-        let saveRes: isize = noeDbSaveV3(&db, dbPath)
+        saveRes: isize := noeDbSaveV3(&db, dbPath)
         assert_true(saveRes == 0 as isize, "v3 durable commit")
         print("  Committed generation snapshot to " + dbPath)
     }
@@ -87,7 +87,7 @@ function main(): void {
     // ------------------------------------------------------------------------
     print("[4/7] Verifying genuine cold reopen (disk-to-memory reconstruction)...")
     let coldDb: NoeDatabaseState
-    let coldStatus: isize = noeDbOpenV3(&coldDb, dbPath)
+    coldStatus: isize := noeDbOpenV3(&coldDb, dbPath)
     print("coldStatus: " + intToString(coldStatus as i64))
     assert_true(coldStatus == 0 as isize, "disk-to-memory reconstruction succeeded")
     assert_true(coldDb.tableCount == 2 as usize, "reconstructed 2 tables")
@@ -109,7 +109,7 @@ function main(): void {
     // Step 5: Relational Foreign Key Constraint Verification
     // ------------------------------------------------------------------------
     print("[5/7] Verifying relational delete protection on reconstructed data...")
-    let delDept1: isize = noeDeleteRow(&coldDb, 0 as usize, 0 as usize)
+    delDept1: isize := noeDeleteRow(&coldDb, 0 as usize, 0 as usize)
     assert_true(delDept1 == -208 as isize, "delete of referenced department blocked by foreign key constraint")
     print("  Verified: Foreign key prevented orphaned references on delete.")
 
@@ -117,8 +117,8 @@ function main(): void {
     // Step 6: Backup and Point-in-Time Recovery
     // ------------------------------------------------------------------------
     print("[6/7] Verifying backup and point-in-time recovery...")
-    let backupDir: string = "production.backup"
-    let restoreDir: string = "production.restored"
+    backupDir: string := "production.backup"
+    restoreDir: string := "production.restored"
     fs_remove_tree(backupDir)
     fs_remove_tree(restoreDir)
 
@@ -141,14 +141,14 @@ function main(): void {
     // Step 7: Client-Server WAL Engine & B-Tree Groundwork
     // ------------------------------------------------------------------------
     print("[7/7] Verifying Client-Server WAL Engine, sequential sync & B-Tree indexing...")
-    let walDbPath: string = "production.wal.noeql"
+    walDbPath: string := "production.wal.noeql"
     fs_remove_tree(walDbPath)
     fs_remove(walDbPath + ".lck")
 
     let walEngine: NoeWalEngine
     assert_true(noeWalEngineOpen(&walEngine, walDbPath) == 0 as isize, "open wal engine")
 
-    let wTbl: isize = noeCreateTable(&walEngine.db, "orders")
+    wTbl: isize := noeCreateTable(&walEngine.db, "orders")
     assert_true(wTbl >= 0 as isize, "create orders table")
     noeAddField(&walEngine.db, wTbl as usize, "id", noeTypeInt(), true, true, true, true, "")
     noeAddField(&walEngine.db, wTbl as usize, "amount", noeTypeInt(), true, false, false, false, "")

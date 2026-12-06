@@ -6,10 +6,10 @@ import "noesql_ir.noqeri"
 // column-count u16, payload-length u32. Each column is a type tag u8,
 // null marker u8, payload byte count u32, then an 8-byte little-endian
 // scalar or raw UTF-8 bytes. Decoding checks all offsets before reads.
-function noeRowPut(bytes: []u8, at: usize, count: usize, number: u64): bool {
+fn noeRowPut(bytes: []u8, at: usize, count: usize, number: u64): bool {
     if at > len(bytes) || count > len(bytes) - at { return false }
-    let value: u64 = number
-    let i: usize = 0 as usize
+    value: u64 := number
+    i: usize := 0 as usize
     while i < count {
         bytes[at + i] = (value % 256 as u64) as u8
         value = value / 256 as u64
@@ -17,24 +17,24 @@ function noeRowPut(bytes: []u8, at: usize, count: usize, number: u64): bool {
     }
     return value == 0 as u64
 }
-function noeRowGet(bytes: []u8, at: usize, count: usize): u64 {
-    let total: u64 = 0 as u64
-    let i: usize = count
+fn noeRowGet(bytes: []u8, at: usize, count: usize): u64 {
+    total: u64 := 0 as u64
+    i: usize := count
     while i > 0 as usize {
         i = i - 1 as usize
         total = total * 256 as u64 + bytes[at + i] as u64
     }
     return total
 }
-export function noeRowEncode(columns: []NoeColumn, values: []NoeValue, textPool: []u8, version: u32, output: []u8): isize {
+export fn noeRowEncode(columns: []NoeColumn, values: []NoeValue, textPool: []u8, version: u32, output: []u8): isize {
     if version == 0 as u32 || len(columns) == 0 as usize || len(columns) > 256 as usize || len(values) != len(columns) || len(output) < 14 as usize { return -1 as isize }
-    let at: usize = 14 as usize
-    let i: usize = 0 as usize
+    at: usize := 14 as usize
+    i: usize := 0 as usize
     while i < len(columns) {
         let v: *NoeValue = &values[i]
         if !noeValueValid(v, columns[i].kind, textPool) { return -2 as isize }
         if v.isNull && (columns[i].required || columns[i].primary) { return -3 as isize }
-        let length: usize = 8 as usize
+        length: usize := 8 as usize
         if v.isNull { length = 0 as usize }
         else if v.kind == noeTypeText() { length = v.textLength }
         if length > 4294967295 as usize || at > len(output) || len(output) - at < 6 as usize || length > len(output) - at - 6 as usize { return -4 as isize }
@@ -45,7 +45,7 @@ export function noeRowEncode(columns: []NoeColumn, values: []NoeValue, textPool:
         at = at + 6 as usize
         if !v.isNull {
             if v.kind == noeTypeText() {
-                let j: usize = 0 as usize
+                j: usize := 0 as usize
                 while j < length { output[at + j] = textPool[v.textStart + j] j = j + 1 as usize }
             } else {
                 if !noeRowPut(output, at, 8 as usize, v.number as u64) { return -6 as isize }
@@ -66,22 +66,22 @@ export function noeRowEncode(columns: []NoeColumn, values: []NoeValue, textPool:
 }
 // Byte-pool is caller-owned and may be separate from the row input. Decoded
 // text starts/lengths are offsets into that pool, not unsafe source pointers.
-export function noeRowDecode(input: []u8, columns: []NoeColumn, expectedVersion: u32, values: []NoeValue, pool: []u8, used: *usize): isize {
+export fn noeRowDecode(input: []u8, columns: []NoeColumn, expectedVersion: u32, values: []NoeValue, pool: []u8, used: *usize): isize {
     if used == null || len(input) < 14 as usize || len(columns) == 0 as usize || len(columns) > 256 as usize || len(values) != len(columns) { return -1 as isize }
     if input[0] != 78 as u8 || input[1] != 82 as u8 || input[2] != 79 as u8 || input[3] != 87 as u8 { return -2 as isize }
     if noeRowGet(input, 4 as usize, 4 as usize) != expectedVersion as u64 || expectedVersion == 0 as u32 { return -3 as isize }
     if noeRowGet(input, 8 as usize, 2 as usize) != len(columns) as u64 { return -4 as isize }
-    let length: usize = noeRowGet(input, 10 as usize, 4 as usize) as usize
+    length: usize := noeRowGet(input, 10 as usize, 4 as usize) as usize
     if length > len(input) - 14 as usize { return -5 as isize }
-    let finish: usize = 14 as usize + length
-    let cursor: usize = 14 as usize
-    let poolAt: usize = 0 as usize
-    let i: usize = 0 as usize
+    finish: usize := 14 as usize + length
+    cursor: usize := 14 as usize
+    poolAt: usize := 0 as usize
+    i: usize := 0 as usize
     while i < len(columns) {
         if cursor > finish || finish - cursor < 6 as usize { return -6 as isize }
-        let kind: int = input[cursor] as int
-        let nullTag: u8 = input[cursor + 1 as usize]
-        let count: usize = noeRowGet(input, cursor + 2 as usize, 4 as usize) as usize
+        kind: int := input[cursor] as int
+        nullTag: u8 := input[cursor + 1 as usize]
+        count: usize := noeRowGet(input, cursor + 2 as usize, 4 as usize) as usize
         cursor = cursor + 6 as usize
         if kind != columns[i].kind || nullTag > 1 as u8 || count > finish - cursor { return -7 as isize }
         let v: NoeValue
@@ -96,7 +96,7 @@ export function noeRowDecode(input: []u8, columns: []NoeColumn, expectedVersion:
             if poolAt > len(pool) || count > len(pool) - poolAt { return -9 as isize }
             v.textStart = poolAt
             v.textLength = count
-            let j: usize = 0 as usize
+            j: usize := 0 as usize
             while j < count { pool[poolAt + j] = input[cursor + j] j = j + 1 as usize }
             poolAt = poolAt + count
         } else {

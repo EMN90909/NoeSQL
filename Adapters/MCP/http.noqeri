@@ -5,7 +5,7 @@ import "../../../Noqeri/Lib/std/tcp.noqeri"
 // Stateless Streamable HTTP subset: JSON POST responses; GET/SSE is optional
 // and returns 405. One request per connection. Only loopback is supported;
 // authenticated TLS reverse proxy deployment requires separate qualification.
-record NoeMcpHttpRequest {
+struct NoeMcpHttpRequest {
     method: string
     host: string
     origin: string
@@ -16,14 +16,14 @@ record NoeMcpHttpRequest {
     length: usize
     hasLength: bool
 }
-function noeMcpHttpLine(socket: usize, out: *string, total: *usize): bool {
+fn noeMcpHttpLine(socket: usize, out: *string, total: *usize): bool {
     let bytes: [u8; 2048]
     let one: [u8; 1]
-    let n: usize = 0 as usize
+    n: usize := 0 as usize
     while n < 2048 as usize && total[0] < 8192 as usize {
         if tcp_read(socket, slice(one)) != 1 as isize { return false }
         total[0] = total[0] + 1 as usize
-        let b: u8 = one[0]
+        b: u8 := one[0]
         if b == 10 as u8 {
             if n == 0 as usize || bytes[n - 1 as usize] != 13 as u8 { return false }
             out[0] = ""
@@ -36,13 +36,13 @@ function noeMcpHttpLine(socket: usize, out: *string, total: *usize): bool {
     }
     return false
 }
-function noeMcpHttpHeader(line: string, name: *string, value: *string): bool {
+fn noeMcpHttpHeader(line: string, name: *string, value: *string): bool {
     let bytes: [u8; 2048]
-    let n: usize = textLength(line)
+    n: usize := textLength(line)
     if n == 0 as usize || n > 2048 as usize || stringToBytes(line, &bytes[0], 2048 as usize) != n { return false }
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < n && bytes[i] != 58 as u8 {
-        let b: u8 = bytes[i]
+        b: u8 := bytes[i]
         if b >= 65 as u8 && b <= 90 as u8 { bytes[i] = b + 32 as u8 }
         else if (b < 97 as u8 || b > 122 as u8) && (b < 48 as u8 || b > 57 as u8) && b != 45 as u8 { return false }
         i = i + 1 as usize
@@ -51,15 +51,15 @@ function noeMcpHttpHeader(line: string, name: *string, value: *string): bool {
     name[0] = bytesToString(&bytes[0], i)
     i = i + 1 as usize
     while i < n && bytes[i] == 32 as u8 { i = i + 1 as usize }
-    let end: usize = n
+    end: usize := n
     while end > i && bytes[end - 1 as usize] == 32 as u8 { end = end - 1 as usize }
     value[0] = ""
     if end > i { value[0] = bytesToString(&bytes[i], end - i) }
     return true
 }
-function noeMcpHttpRead(socket: usize, req: *NoeMcpHttpRequest): bool {
-    let total: usize = 0 as usize
-    let line: string = ""
+fn noeMcpHttpRead(socket: usize, req: *NoeMcpHttpRequest): bool {
+    total: usize := 0 as usize
+    line: string := ""
     if !noeMcpHttpLine(socket, &line, &total) { return false }
     req.method = ""
     if line == "POST /mcp HTTP/1.1" { req.method = "POST" }
@@ -69,15 +69,15 @@ function noeMcpHttpRead(socket: usize, req: *NoeMcpHttpRequest): bool {
     req.host = ""; req.origin = ""; req.auth = ""; req.contentType = ""; req.accept = ""; req.version = ""
     req.hasLength = false; req.length = 0 as usize
     let seen: [string; 32]
-    let count: usize = 0 as usize
+    count: usize := 0 as usize
     while true {
         if !noeMcpHttpLine(socket, &line, &total) { return false }
         if line == "" { break }
         if count >= 32 as usize { return false }
-        let name: string = ""
-        let value: string = ""
+        name: string := ""
+        value: string := ""
         if !noeMcpHttpHeader(line, &name, &value) { return false }
-        let i: usize = 0 as usize
+        i: usize := 0 as usize
         while i < count {
             if seen[i] == name { return false }
             i = i + 1 as usize
@@ -92,7 +92,7 @@ function noeMcpHttpRead(socket: usize, req: *NoeMcpHttpRequest): bool {
         else if name == "transfer-encoding" || name == "content-encoding" || name == "expect" || name == "mcp-session-id" { return false }
         else if name == "content-length" {
             let bytes: [u8; 5]
-            let n: usize = textLength(value)
+            n: usize := textLength(value)
             if n == 0 as usize || n > 4 as usize || stringToBytes(value, &bytes[0], 5 as usize) != n { return false }
             i = 0 as usize
             while i < n {
@@ -106,18 +106,18 @@ function noeMcpHttpRead(socket: usize, req: *NoeMcpHttpRequest): bool {
     }
     return req.host != ""
 }
-function noeMcpHttpAuth(a: string, b: string): bool {
+fn noeMcpHttpAuth(a: string, b: string): bool {
     let aa: [u8; 520]
     let bb: [u8; 520]
-    let an: usize = textLength(a)
-    let bn: usize = textLength(b)
+    an: usize := textLength(a)
+    bn: usize := textLength(b)
     if an > 520 as usize || bn > 520 as usize { return false }
     if stringToBytes(a, &aa[0], 520 as usize) != an || stringToBytes(b, &bb[0], 520 as usize) != bn { return false }
-    let same: bool = an == bn
-    let i: usize = 0 as usize
+    same: bool := an == bn
+    i: usize := 0 as usize
     while i < 520 as usize {
-        let x: u8 = 0 as u8
-        let y: u8 = 0 as u8
+        x: u8 := 0 as u8
+        y: u8 := 0 as u8
         if i < an { x = aa[i] }
         if i < bn { y = bb[i] }
         if x != y { same = false }
@@ -125,10 +125,10 @@ function noeMcpHttpAuth(a: string, b: string): bool {
     }
     return same
 }
-function noeMcpHttpSend(socket: usize, status: string, body: string, extra: string): bool {
-    let head: string = "HTTP/1.1 " + status + "\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: application/json\r\nContent-Length: " + noeIntToString(textLength(body) as i64) + "\r\n" + extra + "\r\n"
+fn noeMcpHttpSend(socket: usize, status: string, body: string, extra: string): bool {
+    head: string := "HTTP/1.1 " + status + "\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: application/json\r\nContent-Length: " + noeIntToString(textLength(body) as i64) + "\r\n" + extra + "\r\n"
     let buffer: [u8; 65536]
-    let n: usize = textLength(head)
+    n: usize := textLength(head)
     if n > 65536 as usize || stringToBytes(head, &buffer[0], 65536 as usize) != n { return false }
     if tcp_write_all(socket, slice(&buffer[0], n)) != n as isize { return false }
     n = textLength(body)
@@ -136,7 +136,7 @@ function noeMcpHttpSend(socket: usize, status: string, body: string, extra: stri
     if n > 65536 as usize || stringToBytes(body, &buffer[0], 65536 as usize) != n { return false }
     return tcp_write_all(socket, slice(&buffer[0], n)) == n as isize
 }
-function noeMcpHttpClient(socket: usize, engine: *NoeWalEngine, policy: *NoeMcpPolicy, host: string, token: string): void {
+fn noeMcpHttpClient(socket: usize, engine: *NoeWalEngine, policy: *NoeMcpPolicy, host: string, token: string): void {
     let req: NoeMcpHttpRequest
     if !noeMcpHttpRead(socket, &req) {
         noeMcpHttpSend(socket, "400 Bad Request", "{\"error\":\"invalid request\"}", ""); return
@@ -163,28 +163,28 @@ function noeMcpHttpClient(socket: usize, engine: *NoeWalEngine, policy: *NoeMcpP
         noeMcpHttpSend(socket, "400 Bad Request", "", ""); return
     }
     let body: [u8; 8192]
-    let at: usize = 0 as usize
+    at: usize := 0 as usize
     while at < req.length {
-        let read: isize = tcp_read(socket, slice(&body[at], req.length - at))
+        read: isize := tcp_read(socket, slice(&body[at], req.length - at))
         if read <= 0 as isize || read as usize > req.length - at { return }
         at = at + read as usize
     }
     let session: NoeMcpSession
     noeMcpInit(&session, true)
-    let response: string = noeMcpDispatch(engine, policy, &session, bytesToString(&body[0], at))
+    response: string := noeMcpDispatch(engine, policy, &session, bytesToString(&body[0], at))
     if response == "" { noeMcpHttpSend(socket, "202 Accepted", "", ""); return }
     if textLength(response) > 65536 as usize {
         noeMcpHttpSend(socket, "500 Internal Server Error", "", ""); return
     }
     noeMcpHttpSend(socket, "200 OK", response, "")
 }
-export function noeMcpHttp(engine: *NoeWalEngine, policy: *NoeMcpPolicy, port: u32, token: string): isize {
+export fn noeMcpHttp(engine: *NoeWalEngine, policy: *NoeMcpPolicy, port: u32, token: string): isize {
     if textLength(token) < 32 as usize || textLength(token) > 512 as usize { return -1 as isize }
-    let listener: isize = tcp_listen("127.0.0.1", port, 16)
+    listener: isize := tcp_listen("127.0.0.1", port, 16)
     if listener < 0 as isize { return listener }
-    let host: string = "127.0.0.1:" + noeIntToString(port as i64)
+    host: string := "127.0.0.1:" + noeIntToString(port as i64)
     while engine.walOpen {
-        let client: isize = tcp_accept(listener as usize)
+        client: isize := tcp_accept(listener as usize)
         if client < 0 as isize { tcp_close(listener as usize); return client }
         noeMcpHttpClient(client as usize, engine, policy, host, token)
         tcp_close(client as usize)

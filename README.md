@@ -3,13 +3,14 @@
 A native Noqeri-authored database engine with two query languages: traditional SQL and **NoeQL**.
 
 **Development version:** v0.9.6 (PR #30)  
+**Implementation language:** Noqeri grammar 1.5 (compiler v0.1.5.6)  
 **Database extension:** `.noeql`  
 **License:** GPL-3.0-only  
 **Status:** Experimental. Native v0.9.6 qualification is incomplete; not a production PostgreSQL replacement.
 
 ## Quick start
 
-Build a compatible [Noqeri SDK](https://github.com/EMN90909/Noqeri) and ensure its standard library is available at `../Noqeri/Lib/std`. The examples below require that SDK. NoeSQL database code is authored in `.noqeri`; the compiler/runtime provides native operating-system services.
+Build the [Noqeri v0.1.5.6 SDK](https://github.com/EMN90909/Noqeri/tree/726c5b77452f89646aaf8f790e9dda05f4fe940e) and ensure its standard library is available at `../Noqeri/Lib/std`. The examples below require that SDK. NoeSQL database code is authored in `.noqeri`; the compiler/runtime provides native operating-system services.
 
 ```bash
 export NOQERI=/absolute/path/to/noqeri
@@ -148,6 +149,10 @@ scripts/        Local qualification runners
 Benchmarks/     Benchmark harnesses
 Doc/            Technical documentation and historical release evidence
 ```
+
+## Noqeri grammar 1.5
+
+The engine, adapters, programs, benchmarks and native tests use the compact `fn`, `struct` and typed `:=` spellings. Explicit types, uninitialized aggregate declarations, storage layouts and query literals are preserved. The SQL and NoeQL user-facing grammars are unchanged. CI pins the compiler source and runs a grammar smoke test before the existing native database suite. This migration is not a claim of native qualification or Stage-2 parity.
 
 ## Local qualification
 

@@ -10,21 +10,21 @@ import "../../Noqeri/Lib/std/fs.noqeri"
 // Commands: doctor, check, backup, restore, explain, query
 // 100% Pure Noqeri Native Execution
 
-function noeCliReadLine(path: string, targetLine: usize): string {
-    let h: isize = file_open_read(path)
+fn noeCliReadLine(path: string, targetLine: usize): string {
+    h: isize := file_open_read(path)
     if !file_handle_valid(h) { return "" }
-    let fSizeIs: isize = file_size(h as usize)
+    fSizeIs: isize := file_size(h as usize)
     if fSizeIs <= 0 as isize { file_close(h as usize); return "" }
     let buf: [u8; 4096]
-    let toRead: usize = fSizeIs as usize
+    toRead: usize := fSizeIs as usize
     if toRead > 4096 as usize { toRead = 4096 as usize }
-    let r: isize = file_read_exact(h as usize, slice(&buf[0], toRead))
+    r: isize := file_read_exact(h as usize, slice(&buf[0], toRead))
     file_close(h as usize)
     if r <= 0 as isize { return "" }
 
-    let lineIdx: usize = 0 as usize
-    let start: usize = 0 as usize
-    let i: usize = 0 as usize
+    lineIdx: usize := 0 as usize
+    start: usize := 0 as usize
+    i: usize := 0 as usize
     while i <= toRead {
         if i == toRead || buf[i] == 10 as u8 || buf[i] == 13 as u8 {
             if i > start {
@@ -45,24 +45,24 @@ function noeCliReadLine(path: string, targetLine: usize): string {
     return ""
 }
 
-export function noeCliWriteStatusFile(path: string, code: isize): void {
+export fn noeCliWriteStatusFile(path: string, code: isize): void {
     if path == "" { return }
-    let h: isize = file_open_replace(path)
+    h: isize := file_open_replace(path)
     if file_handle_valid(h) {
-        let s: string = noeIntToString(code as i64) + "\n"
+        s: string := noeIntToString(code as i64) + "\n"
         let buf: [u8; 64]
-        let sLen: usize = stringToBytes(s, &buf[0], 64 as usize)
+        sLen: usize := stringToBytes(s, &buf[0], 64 as usize)
         file_write_all(h as usize, slice(&buf[0], sLen))
         file_sync(h as usize)
         file_close(h as usize)
     }
 }
 
-function noeCliDefaultDatabase(): string {
+fn noeCliDefaultDatabase(): string {
     if fs_exists("production.noeql") { return "production.noeql" }
     return "production.noeql"
 }
-export function noeCliDoctor(dbPath: string): isize {
+export fn noeCliDoctor(dbPath: string): isize {
     if dbPath == "" { dbPath = noeCliDefaultDatabase() }
     print("================================================================")
     print("  NoeSQL Database Diagnostic Doctor")
@@ -80,12 +80,12 @@ export function noeCliDoctor(dbPath: string): isize {
     print("[+] Database directory accessible: " + dbPath)
 
     // Check HEAD file
-    let headPath: string = dbPath + "/HEAD"
+    headPath: string := dbPath + "/HEAD"
     if !fs_exists(headPath) {
         print("[-] CRITICAL: Missing HEAD file in " + dbPath)
         return -2 as isize
     }
-    let gen: u64 = noeReadActiveGeneration(dbPath)
+    gen: u64 := noeReadActiveGeneration(dbPath)
     if gen == 0 as u64 {
         print("[-] CRITICAL: Invalid active generation in HEAD")
         return -2 as isize
@@ -93,12 +93,12 @@ export function noeCliDoctor(dbPath: string): isize {
     print("[+] Active HEAD: Generation " + noeIntToString(gen as i64))
 
     // Check active snapshot generation file
-    let snapPath: string = dbPath + "/versions/generation-" + noeIntToString(gen as i64) + ".pages"
+    snapPath: string := dbPath + "/versions/generation-" + noeIntToString(gen as i64) + ".pages"
     if !fs_exists(snapPath) {
         print("[-] CRITICAL: Snapshot page file missing: " + snapPath)
         return -3 as isize
     }
-    let snapSize: isize = fs_file_size(snapPath)
+    snapSize: isize := fs_file_size(snapPath)
     if snapSize < 64 as isize {
         print("[-] CRITICAL: Snapshot page file truncated (< 64 bytes): " + snapPath)
         return -4 as isize
@@ -109,7 +109,7 @@ export function noeCliDoctor(dbPath: string): isize {
     // This computes and verifies the 32-byte SHA-256 checksum trailer and deserializes the catalog
     let testDb: NoeDatabaseState
     noeEngineInit(&testDb, "doctor_check")
-    let openStatus: isize = noeDbOpenV3(&testDb, dbPath)
+    openStatus: isize := noeDbOpenV3(&testDb, dbPath)
     if openStatus != 0 as isize {
         print("[-] CRITICAL: Snapshot open/integrity check failed (Status: " + noeIntToString(openStatus as i64) + ")")
         return openStatus
@@ -117,47 +117,47 @@ export function noeCliDoctor(dbPath: string): isize {
     print("[+] Snapshot SHA-256 Checksum: VERIFIED (100% Valid)")
     print("[+] Relational Catalog: " + noeIntToString(testDb.tableCount as i64) + " tables")
 
-    let t: usize = 0 as usize
+    t: usize := 0 as usize
     while t < testDb.tableCount {
         print("    -> Table '" + testDb.tables[t].name + "': " + noeIntToString(testDb.tables[t].rowCount as i64) + " rows, " + noeIntToString(testDb.tables[t].fieldCount as i64) + " columns")
         t = t + 1 as usize
     }
 
     // Check outcomes ledger with cryptographic record verification
-    let ledgerPath: string = dbPath + "/tx_outcomes.log"
+    ledgerPath: string := dbPath + "/tx_outcomes.log"
     if fs_exists(ledgerPath) {
-        let legSize: isize = fs_file_size(ledgerPath)
+        legSize: isize := fs_file_size(ledgerPath)
         if legSize < 32 as isize || (legSize as usize - 32 as usize) % 32 as usize != 0 as usize {
             print("[-] WARNING: Outcome ledger has non-standard size: " + noeIntToString(legSize as i64) + " bytes")
             return -5 as isize
         }
-        let legFd: isize = file_open_read(ledgerPath)
+        legFd: isize := file_open_read(ledgerPath)
         if !file_handle_valid(legFd) {
             print("[-] CRITICAL: Cannot read outcome ledger: " + ledgerPath)
             return -6 as isize
         }
         let legHdr: [u8; 32]
-        let rHdr: isize = file_read_exact(legFd as usize, slice(legHdr))
+        rHdr: isize := file_read_exact(legFd as usize, slice(legHdr))
         if rHdr != 32 as isize || legHdr[0] != 78 as u8 || legHdr[1] != 81 as u8 || legHdr[2] != 84 as u8 || legHdr[3] != 76 as u8 ||
            legHdr[4] != 48 as u8 || legHdr[5] != 48 as u8 || legHdr[6] != 48 as u8 || legHdr[7] != 50 as u8 {
             file_close(legFd as usize)
             print("[-] CRITICAL: Outcome ledger invalid header magic")
             return -7 as isize
         }
-        let legEntries: usize = (legSize as usize - 32 as usize) / 32 as usize
-        let eIdx: usize = 0 as usize
-        let corruptRecords: usize = 0 as usize
+        legEntries: usize := (legSize as usize - 32 as usize) / 32 as usize
+        eIdx: usize := 0 as usize
+        corruptRecords: usize := 0 as usize
         while eIdx < legEntries {
             let recBuf: [u8; 32]
-            let rRec: isize = file_read_exact(legFd as usize, slice(recBuf))
+            rRec: isize := file_read_exact(legFd as usize, slice(recBuf))
             if rRec != 32 as isize {
                 corruptRecords = corruptRecords + 1 as usize
                 break
             }
             let recSha: [u8; 32]
             noeWalComputeSha256(&recBuf[0], 16 as usize, &recSha[0], 32 as usize)
-            let cFail: bool = false
-            let si: usize = 0 as usize
+            cFail: bool := false
+            si: usize := 0 as usize
             while si < 16 as usize {
                 if recBuf[16 as usize + si] != recSha[si] { cFail = true }
                 si = si + 1 as usize
@@ -176,10 +176,10 @@ export function noeCliDoctor(dbPath: string): isize {
     }
 
     // Check WAL log
-    let walPath: string = dbPath + "/WAL.log"
-    let walActive: bool = false
+    walPath: string := dbPath + "/WAL.log"
+    walActive: bool := false
     if fs_exists(walPath) {
-        let walSize: isize = fs_file_size(walPath)
+        walSize: isize := fs_file_size(walPath)
         if walSize == 0 as isize {
             print("[+] Write-Ahead Log: CLEAN (0 bytes, fully checkpointed)")
         } else {
@@ -191,11 +191,11 @@ export function noeCliDoctor(dbPath: string): isize {
     }
 
     // Check Lock state
-    let lockPath: string = dbPath + "/WAL.lck"
+    lockPath: string := dbPath + "/WAL.lck"
     if fs_exists(lockPath) {
-        let lockFd: isize = file_open_create(lockPath)
+        lockFd: isize := file_open_create(lockPath)
         if file_handle_valid(lockFd) {
-            let tryLock: isize = file_lock(lockFd as usize, true)
+            tryLock: isize := file_lock(lockFd as usize, true)
             if tryLock == 0 as isize {
                 file_unlock(lockFd as usize)
                 file_close(lockFd as usize)
@@ -220,7 +220,7 @@ export function noeCliDoctor(dbPath: string): isize {
     return 0 as isize
 }
 
-export function noeCliCheck(dbPath: string): isize {
+export fn noeCliCheck(dbPath: string): isize {
     if dbPath == "" { dbPath = noeCliDefaultDatabase() }
     print("================================================================")
     print("  NoeSQL Relational Integrity & B+Tree Checker")
@@ -231,7 +231,7 @@ export function noeCliCheck(dbPath: string): isize {
         return -2 as isize
     }
     let engine: NoeWalEngine
-    let oRes: isize = noeWalEngineOpenCanonical(&engine, dbPath, false)
+    oRes: isize := noeWalEngineOpenCanonical(&engine, dbPath, false)
     if oRes != 0 as isize {
         print("[-] Check Failed: Could not open database (Status: " + noeIntToString(oRes as i64) + ")")
         return oRes
@@ -240,19 +240,19 @@ export function noeCliCheck(dbPath: string): isize {
     print("[+] Database Opened Cleanly (Generation: " + noeIntToString(engine.baseGeneration as i64) + ", LastTxId: " + noeIntToString(engine.lastTxId as i64) + ")")
     print("[+] Table Count: " + noeIntToString(engine.db.tableCount as i64))
 
-    let tIdx: usize = 0 as usize
+    tIdx: usize := 0 as usize
     while tIdx < engine.db.tableCount {
         let t: *NoeTableData = &engine.db.tables[tIdx]
         print("  Table [" + noeIntToString(tIdx as i64) + "] '" + t.name + "': " + noeIntToString(t.rowCount as i64) + " rows")
 
         // Verify primary key B+Tree if table has rows
         if tIdx == 0 as usize && t.rowCount > 0 as usize {
-            let r: usize = 0 as usize
-            let verifiedKeys: usize = 0 as usize
+            r: usize := 0 as usize
+            verifiedKeys: usize := 0 as usize
             while r < t.rowCount {
                 let cell: *NoeRowCell = &t.cells[r * 16 as usize + 0 as usize]
                 if !cell.isNull {
-                    let sRes: isize = noeBTreeSearch(&engine.primaryIndex, cell.intVal)
+                    sRes: isize := noeBTreeSearch(&engine.primaryIndex, cell.intVal)
                     if sRes < 0 as isize || (sRes as usize) != r {
                         print("[-] B+Tree Index Mismatch on row " + noeIntToString(r as i64) + " key " + noeIntToString(cell.intVal))
                         noeWalEngineClose(&engine)
@@ -266,24 +266,24 @@ export function noeCliCheck(dbPath: string): isize {
         }
 
         // Verify Foreign Key constraints for this table
-        let f: usize = 0 as usize
+        f: usize := 0 as usize
         while f < t.fieldCount {
             let field: *NoeFieldDef = &t.fields[f]
             if field.refTable != "" {
-                let refTIdx: isize = noeFindTable(&engine.db, field.refTable)
+                refTIdx: isize := noeFindTable(&engine.db, field.refTable)
                 if refTIdx < 0 as isize {
                     print("[-] Broken Foreign Key: Table '" + t.name + "' references non-existent table '" + field.refTable + "'")
                     noeWalEngineClose(&engine)
                     return -11 as isize
                 }
                 let refT: *NoeTableData = &engine.db.tables[refTIdx as usize]
-                let rk: usize = 0 as usize
+                rk: usize := 0 as usize
                 while rk < t.rowCount {
                     let c: *NoeRowCell = &t.cells[rk * 16 as usize + f]
                     if !c.isNull {
-                        let fkVal: i64 = c.intVal
-                        let foundRef: bool = false
-                        let tr: usize = 0 as usize
+                        fkVal: i64 := c.intVal
+                        foundRef: bool := false
+                        tr: usize := 0 as usize
                         while tr < refT.rowCount {
                             let pkCell: *NoeRowCell = &refT.cells[tr * 16 as usize + 0 as usize]
                             if !pkCell.isNull && pkCell.intVal == fkVal {
@@ -315,7 +315,7 @@ export function noeCliCheck(dbPath: string): isize {
     return 0 as isize
 }
 
-export function noeCliBackup(srcPath: string, targetPath: string): isize {
+export fn noeCliBackup(srcPath: string, targetPath: string): isize {
     if !noeDatabasePathCanonical(srcPath) || !noeDatabasePathCanonical(targetPath) {
         print("[-] Usage: noesql backup <sourceDb> <targetDb>")
         return -1 as isize
@@ -334,14 +334,14 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
     print("    Target: " + targetPath)
 
     let engine: NoeWalEngine
-    let oRes: isize = noeWalEngineOpenCanonical(&engine, srcPath, false)
+    oRes: isize := noeWalEngineOpenCanonical(&engine, srcPath, false)
     if oRes != 0 as isize {
         print("[-] Failed to open source database (Status: " + noeIntToString(oRes as i64) + ")")
         return oRes
     }
 
     // Flush checkpoint under lock and HOLD THE LOCK CONTINUOUSLY throughout the backup capture!
-    let cpRes: isize = noeWalEngineCheckpointLocked(&engine, true)
+    cpRes: isize := noeWalEngineCheckpointLocked(&engine, true)
     if cpRes != 0 as isize {
         print("[-] Failed to checkpoint source database (Status: " + noeIntToString(cpRes as i64) + ")")
         noeWalEngineClose(&engine)
@@ -349,7 +349,7 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
     }
 
     // Prepare staging directory for atomic publication
-    let stagingPath: string = targetPath + ".staging"
+    stagingPath: string := targetPath + ".staging"
     if fs_exists(stagingPath) {
         print("[-] Backup staging path already exists; refusing to remove it: " + stagingPath)
         file_unlock(engine.lockFd)
@@ -357,8 +357,8 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
         return -4 as isize
     }
 
-    let mk1: isize = fs_ensure_directory(stagingPath)
-    let mk2: isize = fs_ensure_directory(stagingPath + "/versions")
+    mk1: isize := fs_ensure_directory(stagingPath)
+    mk2: isize := fs_ensure_directory(stagingPath + "/versions")
     if mk1 < 0 as isize || mk2 < 0 as isize {
         print("[-] Failed to create backup directories")
         file_unlock(engine.lockFd)
@@ -367,11 +367,11 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
         return -4 as isize
     }
 
-    let currentGen: u64 = noeReadActiveGeneration(srcPath)
-    let genFileName: string = "/versions/generation-" + noeIntToString(currentGen as i64) + ".pages"
+    currentGen: u64 := noeReadActiveGeneration(srcPath)
+    genFileName: string := "/versions/generation-" + noeIntToString(currentGen as i64) + ".pages"
 
-    let cpHead: isize = fs_copy_file_replace(srcPath + "/HEAD", stagingPath + "/HEAD")
-    let cpPages: isize = fs_copy_file_replace(srcPath + genFileName, stagingPath + genFileName)
+    cpHead: isize := fs_copy_file_replace(srcPath + "/HEAD", stagingPath + "/HEAD")
+    cpPages: isize := fs_copy_file_replace(srcPath + genFileName, stagingPath + genFileName)
     if cpHead < 0 as isize || cpPages < 0 as isize {
         print("[-] Failed to copy snapshot files")
         file_unlock(engine.lockFd)
@@ -382,7 +382,7 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
 
     // Copy outcomes ledger if present
     if fs_exists(srcPath + "/tx_outcomes.log") {
-        let cpLeg: isize = fs_copy_file_replace(srcPath + "/tx_outcomes.log", stagingPath + "/tx_outcomes.log")
+        cpLeg: isize := fs_copy_file_replace(srcPath + "/tx_outcomes.log", stagingPath + "/tx_outcomes.log")
         if cpLeg < 0 as isize {
             print("[-] Failed to copy outcome ledger")
             file_unlock(engine.lockFd)
@@ -393,7 +393,7 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
     }
 
     // Initialize clean WAL in staging
-    let twHandle: isize = file_open_create(stagingPath + "/WAL.log")
+    twHandle: isize := file_open_create(stagingPath + "/WAL.log")
     if !file_handle_valid(twHandle) {
         print("[-] Failed to create empty WAL log in backup")
         file_unlock(engine.lockFd)
@@ -401,7 +401,7 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
         fs_remove_tree(stagingPath)
         return -7 as isize
     }
-    let fsWalRes: isize = file_sync(twHandle as usize)
+    fsWalRes: isize := file_sync(twHandle as usize)
     file_close(twHandle as usize)
     if fsWalRes < 0 as isize {
         print("[-] Failed to sync empty WAL log in backup")
@@ -411,8 +411,8 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
         return -71 as isize
     }
 
-    let s1: isize = fs_directory_sync(stagingPath + "/versions")
-    let s2: isize = fs_directory_sync(stagingPath)
+    s1: isize := fs_directory_sync(stagingPath + "/versions")
+    s2: isize := fs_directory_sync(stagingPath)
     if s1 < 0 as isize || s2 < 0 as isize {
         print("[-] Failed to sync backup directory")
         file_unlock(engine.lockFd)
@@ -422,7 +422,7 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
     }
 
     // Atomically publish completed backup
-    let renRes: isize = fs_rename(stagingPath, targetPath)
+    renRes: isize := fs_rename(stagingPath, targetPath)
     if renRes < 0 as isize {
         print("[-] Failed to publish backup atomically")
         file_unlock(engine.lockFd)
@@ -430,7 +430,7 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
         fs_remove_tree(stagingPath)
         return -9 as isize
     }
-    let sTgt: isize = noeWalSyncDirectory(targetPath)
+    sTgt: isize := noeWalSyncDirectory(targetPath)
     if sTgt < 0 as isize {
         print("[-] Failed to sync target backup directory")
         file_unlock(engine.lockFd)
@@ -446,7 +446,7 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
 
     // Verify backup target can be opened and passes checksum verification
     let verifyEngine: NoeWalEngine
-    let vRes: isize = noeWalEngineOpen(&verifyEngine, targetPath)
+    vRes: isize := noeWalEngineOpen(&verifyEngine, targetPath)
     if vRes != 0 as isize {
         print("[-] Backup verification failed on target (Status: " + noeIntToString(vRes as i64) + ")")
         fs_remove_tree(targetPath)
@@ -460,7 +460,7 @@ export function noeCliBackup(srcPath: string, targetPath: string): isize {
     return 0 as isize
 }
 
-export function noeCliRestore(backupPath: string, targetPath: string): isize {
+export fn noeCliRestore(backupPath: string, targetPath: string): isize {
     if !noeDatabasePathCanonical(backupPath) || !noeDatabasePathCanonical(targetPath) {
         print("[-] Usage: noesql restore <backupPath> <targetDb>")
         return -1 as isize
@@ -475,7 +475,7 @@ export function noeCliRestore(backupPath: string, targetPath: string): isize {
     }
 
     print("[*] Initiating verified restore...")
-    let bRes: isize = noeCliBackup(backupPath, targetPath)
+    bRes: isize := noeCliBackup(backupPath, targetPath)
     if bRes != 0 as isize {
         print("[-] Restore failed (Status: " + noeIntToString(bRes as i64) + ")")
         return bRes
@@ -484,7 +484,7 @@ export function noeCliRestore(backupPath: string, targetPath: string): isize {
     return 0 as isize
 }
 
-export function noeCliExplain(dbPath: string, stmt: string): isize {
+export fn noeCliExplain(dbPath: string, stmt: string): isize {
     if dbPath == "" || stmt == "" {
         print("[-] Usage: noesql explain <dbPath> '<statement>'")
         return -1 as isize
@@ -497,7 +497,7 @@ export function noeCliExplain(dbPath: string, stmt: string): isize {
     print("================================================================")
 
     let engine: NoeWalEngine
-    let oRes: isize = noeWalEngineOpenCanonical(&engine, dbPath, false)
+    oRes: isize := noeWalEngineOpenCanonical(&engine, dbPath, false)
     if oRes != 0 as isize {
         print("[-] EXPLAIN Failed: Could not open database (Status: " + noeIntToString(oRes as i64) + ")")
         return oRes
@@ -505,32 +505,32 @@ export function noeCliExplain(dbPath: string, stmt: string): isize {
 
     // Tokenize statement to extract target table, predicate column, and comparison value
     let buf: [u8; 1024]
-    let sLen: usize = stringToBytes(stmt, &buf[0], 1024 as usize)
-    let cur: usize = 0 as usize
+    sLen: usize := stringToBytes(stmt, &buf[0], 1024 as usize)
+    cur: usize := 0 as usize
 
-    let firstTok: string = noeParseToken(&buf[0], sLen, &cur)
-    let tblName: string = ""
-    let colName: string = ""
-    let condVal: string = ""
+    firstTok: string := noeParseToken(&buf[0], sLen, &cur)
+    tblName: string := ""
+    colName: string := ""
+    condVal: string := ""
 
     if firstTok == "SELECT" || firstTok == "select" {
         while cur < sLen {
-            let tok: string = noeParseToken(&buf[0], sLen, &cur)
+            tok: string := noeParseToken(&buf[0], sLen, &cur)
             if tok == "FROM" || tok == "from" {
                 tblName = noeParseToken(&buf[0], sLen, &cur)
             } else if tok == "WHERE" || tok == "where" {
                 colName = noeParseToken(&buf[0], sLen, &cur)
-                let op: string = noeParseToken(&buf[0], sLen, &cur)
+                op: string := noeParseToken(&buf[0], sLen, &cur)
                 condVal = noeParseToken(&buf[0], sLen, &cur)
                 break
             }
         }
     } else {
         tblName = firstTok
-        let nextTok: string = noeParseToken(&buf[0], sLen, &cur)
+        nextTok: string := noeParseToken(&buf[0], sLen, &cur)
         if nextTok == "where" || nextTok == "get" {
             colName = noeParseToken(&buf[0], sLen, &cur)
-            let op: string = noeParseToken(&buf[0], sLen, &cur)
+            op: string := noeParseToken(&buf[0], sLen, &cur)
             condVal = noeParseToken(&buf[0], sLen, &cur)
         }
     }
@@ -542,7 +542,7 @@ export function noeCliExplain(dbPath: string, stmt: string): isize {
     }
 
     // Verify table exists in actual catalog
-    let tIdx: isize = noeFindTable(&engine.db, tblName)
+    tIdx: isize := noeFindTable(&engine.db, tblName)
     if tIdx < 0 as isize {
         print("[-] EXPLAIN Failed: Referenced table '" + tblName + "' does not exist in schema catalog")
         noeWalEngineClose(&engine)
@@ -551,7 +551,7 @@ export function noeCliExplain(dbPath: string, stmt: string): isize {
     let t: *NoeTableData = &engine.db.tables[tIdx as usize]
 
     // If a filter column was specified, verify it exists in table schema
-    let colIdx: isize = -1 as isize
+    colIdx: isize := -1 as isize
     if colName != "" {
         colIdx = noeFindField(&engine.db, tIdx as usize, colName)
         if colIdx < 0 as isize {
@@ -562,7 +562,7 @@ export function noeCliExplain(dbPath: string, stmt: string): isize {
     }
 
     // Check whether this query executes via B+Tree index lookup vs full-table scan
-    let isIndexScan: bool = false
+    isIndexScan: bool := false
     if colIdx >= 0 as isize {
         let fDef: *NoeFieldDef = &t.fields[colIdx as usize]
         // Table 0 primary key is indexed by engine.primaryIndex (or fields with key/unique)
@@ -600,35 +600,35 @@ export function noeCliExplain(dbPath: string, stmt: string): isize {
     return 0 as isize
 }
 
-export function noeCliQuery(dbPath: string, stmt: string): isize {
+export fn noeCliQuery(dbPath: string, stmt: string): isize {
     if dbPath == "" || stmt == "" {
         print("[-] Usage: noesql query <dbPath> '<statement>'")
         return -1 as isize
     }
 
     let engine: NoeWalEngine
-    let oRes: isize = noeWalEngineOpenCanonical(&engine, dbPath, true)
+    oRes: isize := noeWalEngineOpenCanonical(&engine, dbPath, true)
     if oRes != 0 as isize {
         print("ERROR:open_failed:" + noeIntToString(oRes as i64))
         return oRes
     }
 
     if noeWalDualDialect(stmt) != 0 {
-        let enabled: isize = noeWalEngineEnableDual(&engine)
+        enabled: isize := noeWalEngineEnableDual(&engine)
         if enabled != 0 as isize {
             print("ERROR:dual_format_upgrade_failed:" + noeIntToString(enabled as i64))
             noeWalEngineClose(&engine)
             return enabled
         }
     }
-    let res: string = noeDaemonHandleRequest(&engine, stmt)
+    res: string := noeDaemonHandleRequest(&engine, stmt)
     print(res)
 
     noeWalEngineClose(&engine)
 
     // Check res for error or uncertain commit to propagate non-zero exit status
     let buf: [u8; 64]
-    let sLen: usize = stringToBytes(res, &buf[0], 64 as usize)
+    sLen: usize := stringToBytes(res, &buf[0], 64 as usize)
     if sLen >= 6 as usize && buf[0] == 69 as u8 && buf[1] == 82 as u8 && buf[2] == 82 as u8 &&
        buf[3] == 79 as u8 && buf[4] == 82 as u8 && buf[5] == 58 as u8 { // "ERROR:"
         return -1 as isize
@@ -643,13 +643,13 @@ export function noeCliQuery(dbPath: string, stmt: string): isize {
 
 // Explicit dialects avoid guessing whether a name is a SQL keyword.
 // Legacy 'query' remains unchanged.
-export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
+export fn noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
     if dialect == 2 {
-        let model: string = noeModelCompile(stmt)
+        model: string := noeModelCompile(stmt)
         if model != "" { return noeCliModel(dbPath, model) }
     }
     let plan: NoeDualPlan
-    let parsed: isize = noeDualCompile(stmt, dialect, &plan)
+    parsed: isize := noeDualCompile(stmt, dialect, &plan)
     if parsed < 0 as isize {
         print("ERROR:parse_failed:" + noeIntToString(parsed as i64))
         return parsed
@@ -663,21 +663,21 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
         return noeCliQuery(dbPath, "NOE1:" + stmt)
     }
     let engine: NoeWalEngine
-    let opened: isize = noeWalEngineOpenCanonical(&engine, dbPath, false)
+    opened: isize := noeWalEngineOpenCanonical(&engine, dbPath, false)
     if opened != 0 as isize { return opened }
     let result: NoeDualResult
-    let status: isize = noeWalEngineReadDual(&engine, stmt, dialect, &result)
+    status: isize := noeWalEngineReadDual(&engine, stmt, dialect, &result)
     if status == 0 as isize {
         let t: *NoeTableData = &engine.db.tables[result.tableIndex]
         print("ROWS:" + noeIntToString(result.rowCount as i64))
-        let r: usize = 0 as usize
+        r: usize := 0 as usize
         while r < result.rowCount {
             print("ROW:" + noeIntToString(r as i64))
-            let c: usize = 0 as usize
+            c: usize := 0 as usize
             while c < result.columnCount {
-                let col: usize = result.columns[c]
+                col: usize := result.columns[c]
                 let source: *NoeTableData = t
-                let row: usize = result.rows[r]
+                row: usize := result.rows[r]
                 if result.columnSources[c] == 1 {
                     source = &engine.db.tables[result.joinTableIndex]
                     row = result.joinRows[r]
@@ -686,7 +686,7 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
                 missing.isNull = true
                 let cell: *NoeRowCell = &missing
                 if row < source.rowCount { cell = &source.cells[row * 16 as usize + col] }
-                let value: string = "NULL"
+                value: string := "NULL"
                 if !cell.isNull {
                     if source.fields[col].kind == noeTypeInt() { value = noeIntToString(cell.intVal) }
                     else if source.fields[col].kind == noeTypeBool() {
@@ -697,17 +697,17 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
                 print(source.fields[col].name + ": " + value)
                 c = c + 1 as usize
             }
-            let ai: usize = 0 as usize
+            ai: usize := 0 as usize
             while ai < result.aggregateCount {
                 let cell: *NoeRowCell = noeDualAggregateCell(&result, r, ai)
-                let name: string = "count"
+                name: string := "count"
                 if result.aggregateOps[ai] == 2 { name = "sum" }
                 else if result.aggregateOps[ai] == 3 { name = "min" }
                 else if result.aggregateOps[ai] == 4 { name = "max" }
                 else if result.aggregateOps[ai] == 5 { name = "row_number" }
                 else if result.aggregateOps[ai] == 6 { name = "rank" }
                 else if result.aggregateOps[ai] == 7 { name = "dense_rank" }
-                let value: string = "NULL"
+                value: string := "NULL"
                 if !cell.isNull {
                     if result.aggregateKinds[ai] == noeTypeInt() { value = noeIntToString(cell.intVal) }
                     else if result.aggregateKinds[ai] == noeTypeBool() {
@@ -721,21 +721,21 @@ export function noeCliDual(dbPath: string, stmt: string, dialect: int): isize {
             r = r + 1 as usize
         }
     } else { print("ERROR:read_failed:" + noeIntToString(status as i64)) }
-    let closed: isize = noeWalEngineClose(&engine)
+    closed: isize := noeWalEngineClose(&engine)
     if status != 0 as isize { return status }
     return closed
 }
 
-function noeCliDialect(name: string): int {
+fn noeCliDialect(name: string): int {
     if name == "sql" { return 1 }
     if name == "noe" || name == "noeql" { return 2 }
     return 0
 }
-export function noeCliTranslate(from: string, to: string, source: string): isize {
-    let src: int = noeCliDialect(from)
-    let dst: int = noeCliDialect(to)
+export fn noeCliTranslate(from: string, to: string, source: string): isize {
+    src: int := noeCliDialect(from)
+    dst: int := noeCliDialect(to)
     if src == 0 || dst == 0 { return -300 as isize }
-    let rendered: string = noeDualTranslate(source, src, dst)
+    rendered: string := noeDualTranslate(source, src, dst)
     if rendered == "" {
         print("ERROR:unsupported_or_invalid_query")
         return -301 as isize
@@ -743,38 +743,38 @@ export function noeCliTranslate(from: string, to: string, source: string): isize
     print(rendered)
     return 0 as isize
 }
-export function noeCliModel(dbPath: string, request: string): isize {
+export fn noeCliModel(dbPath: string, request: string): isize {
     let json: NoeMcpJson
-    let root: usize = noeMcpParse(request, &json)
+    root: usize := noeMcpParse(request, &json)
     if root == 0 as usize || json.nodes[root].kind != 1 { return -321 as isize }
-    let model: string = noeJsonString(&json, root, "model")
-    let collection: string = noeJsonString(&json, root, "collection")
+    model: string := noeJsonString(&json, root, "model")
+    collection: string := noeJsonString(&json, root, "collection")
     if noeModelName(model, collection) == "" { return -321 as isize }
     let engine: NoeWalEngine
-    let status: isize = 0 as isize
+    status: isize := 0 as isize
     if noeModelIsMutation(noeJsonString(&json, root, "op")) { status = noeWalEngineOpenCanonical(&engine, dbPath, true) }
     else { status = noeWalEngineOpenCanonical(&engine, dbPath, false) }
     if status != 0 as isize { return status }
-    let result: string = ""
+    result: string := ""
     status = noeModelDispatch(&engine, request, &result)
     noeWalEngineClose(&engine)
     if status == 0 as isize { print(result) }
     else { print("ERROR:model:" + noeIntToString(status as i64)) }
     return status
 }
-export function noeCliDispatch(reqPath: string, statusPath: string): isize {
-    let cmd: string = noeCliReadLine(reqPath, 0 as usize)
+export fn noeCliDispatch(reqPath: string, statusPath: string): isize {
+    cmd: string := noeCliReadLine(reqPath, 0 as usize)
     if cmd == "" {
         print("NoeSQL CLI Runner: missing or empty request file " + reqPath)
         noeCliWriteStatusFile(statusPath, -1 as isize)
         return -1 as isize
     }
 
-    let arg1: string = noeCliReadLine(reqPath, 1 as usize)
-    let arg2: string = noeCliReadLine(reqPath, 2 as usize)
-    let arg3: string = noeCliReadLine(reqPath, 3 as usize)
+    arg1: string := noeCliReadLine(reqPath, 1 as usize)
+    arg2: string := noeCliReadLine(reqPath, 2 as usize)
+    arg3: string := noeCliReadLine(reqPath, 3 as usize)
 
-    let status: isize = 0 as isize
+    status: isize := 0 as isize
     if cmd == "doctor" {
         status = noeCliDoctor(arg1)
     } else if cmd == "check" {

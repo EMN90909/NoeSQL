@@ -2,7 +2,7 @@ import "../Database/noesql_zig_relational.noqeri"
 
 // Compiled native smoke fixture. Caller supplies a fresh private .noeql path.
 // CI compiles this through Noqeri Stage-0 AOT and links it to the Zig pager.
-export function noeZigRelationalSmoke(path: string): isize {
+export fn noeZigRelationalSmoke(path: string): isize {
     let ctx: NoeQueryContext
     ctx.abiVersion = noeApiVersion()
     ctx.schemaVersion = 1 as u32
@@ -62,7 +62,7 @@ export function noeZigRelationalSmoke(path: string): isize {
     request.projections = slice(projections)
     request.output = slice(output)
     request.result = &result
-    let status: isize = noeZigSingleRowExecute(&request)
+    status: isize := noeZigSingleRowExecute(&request)
     if status != 0 as isize || result.affected != 1 as usize { return -301 as isize }
 
     plan.operation = noePlanGet()

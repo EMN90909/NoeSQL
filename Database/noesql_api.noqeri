@@ -6,7 +6,7 @@ import "noesql_limits.noqeri"
 // Compiler/runtime contract v1. The caller MUST authenticate principal at
 // trusted host boundary. No raw query text, SQL interpolation, or unchecked
 // index reaches executor. This is a validation boundary, not a DB driver.
-record NoeQueryContext {
+struct NoeQueryContext {
     abiVersion: u32
     schemaVersion: u32
     tenant: u64
@@ -14,8 +14,8 @@ record NoeQueryContext {
     budget: NoeBudget
     maxReturnedRows: usize
 }
-export function noeApiVersion(): u32 { return 1 as u32 }
-export function noeApiValidate(ctx: *NoeQueryContext, plan: *NoeIrPlan, columns: []NoeColumn, bytes: []u8, projections: []usize): isize {
+export fn noeApiVersion(): u32 { return 1 as u32 }
+export fn noeApiValidate(ctx: *NoeQueryContext, plan: *NoeIrPlan, columns: []NoeColumn, bytes: []u8, projections: []usize): isize {
     if ctx == null || plan == null { return -80 as isize }
     if ctx.abiVersion != noeApiVersion() { return -81 as isize }
     if ctx.tenant == 0 as u64 || ctx.schemaVersion == 0 as u32 { return -82 as isize }

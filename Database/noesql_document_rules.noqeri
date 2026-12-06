@@ -4,18 +4,18 @@ import "noesql_json.noqeri"
 
 // Merge patch: recursive object merge, null member removes, arrays/scalars
 // replace. The document API requires the final root to be an object.
-function noeDocMerge(a: *NoeMcpJson, ai: usize, p: *NoeMcpJson, pi: usize): string {
+fn noeDocMerge(a: *NoeMcpJson, ai: usize, p: *NoeMcpJson, pi: usize): string {
     if pi == 0 as usize { return noeJsonRender(a, ai) }
     if p.nodes[pi].kind != 1 { return noeJsonRender(p, pi) }
-    let result: string = "{"
-    let first: bool = true
+    result: string := "{"
+    first: bool := true
     if ai != 0 as usize && a.nodes[ai].kind == 1 {
-        let c: usize = a.nodes[ai].first
+        c: usize := a.nodes[ai].first
         while c != 0 as usize {
-            let key: string = a.nodes[c].key
-            let q: usize = noeMcpMember(p,pi,key)
+            key: string := a.nodes[c].key
+            q: usize := noeMcpMember(p,pi,key)
             if q == 0 as usize || p.nodes[q].kind != 11 {
-                let v: string = noeDocMerge(a,c,p,q)
+                v: string := noeDocMerge(a,c,p,q)
                 if v == "" { return "" }
                 if !first { result = result + "," }
                 first = false
@@ -25,11 +25,11 @@ function noeDocMerge(a: *NoeMcpJson, ai: usize, p: *NoeMcpJson, pi: usize): stri
             c = a.nodes[c].next
         }
     }
-    let c: usize = p.nodes[pi].first
+    c: usize := p.nodes[pi].first
     while c != 0 as usize {
-        let key: string = p.nodes[c].key
+        key: string := p.nodes[c].key
         if noeMcpMember(a,ai,key) == 0 as usize && p.nodes[c].kind != 11 {
-            let v: string = noeDocMerge(a,0 as usize,p,c)
+            v: string := noeDocMerge(a,0 as usize,p,c)
             if v == "" { return "" }
             if !first { result = result + "," }
             first = false
@@ -40,42 +40,42 @@ function noeDocMerge(a: *NoeMcpJson, ai: usize, p: *NoeMcpJson, pi: usize): stri
     }
     return result + "}"
 }
-export function noeDocumentMerge(base: string, patch: string): string {
+export fn noeDocumentMerge(base: string, patch: string): string {
     let a: NoeMcpJson
     let p: NoeMcpJson
-    let ai: usize = noeMcpParse(base,&a)
-    let pi: usize = noeMcpParse(patch,&p)
+    ai: usize := noeMcpParse(base,&a)
+    pi: usize := noeMcpParse(patch,&p)
     if ai == 0 as usize || pi == 0 as usize || a.nodes[ai].kind != 1 || p.nodes[pi].kind != 1 { return "" }
     return noeDocMerge(&a,ai,&p,pi)
 }
 // Small schema dialect: required top-level fields mapped to primitive
 // type names, e.g. {"name":"string","age":"integer"}. Extra fields allowed.
-export function noeDocumentSchemaValid(schema: string): bool {
+export fn noeDocumentSchemaValid(schema: string): bool {
     let j: NoeMcpJson
-    let root: usize = noeMcpParse(schema,&j)
+    root: usize := noeMcpParse(schema,&j)
     if root == 0 as usize || j.nodes[root].kind != 1 || textLength(schema)>384 as usize { return false }
-    let c: usize = j.nodes[root].first
+    c: usize := j.nodes[root].first
     while c != 0 as usize {
-        let v: string = j.nodes[c].value
+        v: string := j.nodes[c].value
         if j.nodes[c].kind != 7 || (v != "string" && v != "integer" && v != "number" && v != "boolean" && v != "null" && v != "object" && v != "array") { return false }
         c = j.nodes[c].next
     }
     return true
 }
-export function noeDocumentConforms(schema: string, value: string): bool {
+export fn noeDocumentConforms(schema: string, value: string): bool {
     let a: NoeMcpJson
     let d: NoeMcpJson
-    let root: usize = noeMcpParse(schema,&a)
-    let doc: usize = noeMcpParse(value,&d)
+    root: usize := noeMcpParse(schema,&a)
+    doc: usize := noeMcpParse(value,&d)
     if root == 0 as usize || doc == 0 as usize || a.nodes[root].kind != 1 || d.nodes[doc].kind != 1 { return false }
-    let c: usize = a.nodes[root].first
+    c: usize := a.nodes[root].first
     while c != 0 as usize {
-        let field: usize = noeMcpMember(&d,doc,a.nodes[c].key)
+        field: usize := noeMcpMember(&d,doc,a.nodes[c].key)
         if field == 0 as usize { return false }
-        let k: int = d.nodes[field].kind
-        let v: string = a.nodes[c].value
+        k: int := d.nodes[field].kind
+        v: string := a.nodes[c].value
         if v == "integer" {
-            let n: i64 = 0 as i64
+            n: i64 := 0 as i64
             if k != 8 || !noeDualParseInteger(d.nodes[field].value,&n) { return false }
         } else if !((v == "string" && k == 7) || (v == "number" && k == 8) ||
             (v == "boolean" && (k == 9 || k == 10)) || (v == "null" && k == 11) ||

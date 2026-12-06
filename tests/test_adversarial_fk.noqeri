@@ -1,6 +1,6 @@
 import "../Database/noesql_engine.noqeri"
 
-function assert_true(cond: bool, msg: string): void {
+fn assert_true(cond: bool, msg: string): void {
     if !cond {
         print("ASSERTION FAILED: " + msg)
         let trap: *u8 = 0 as *u8
@@ -8,13 +8,13 @@ function assert_true(cond: bool, msg: string): void {
     }
 }
 
-function main(): void {
+fn main(): void {
     print("=== Testing Foreign Key Enforcement (Adversarial & Edge Cases) ===")
     let db: NoeDatabaseState
     noeEngineInit(&db, "fk_test")
 
     // 1. Create table 'departments' (id key auto, name text required)
-    let deptIdx: isize = noeCreateTable(&db, "departments")
+    deptIdx: isize := noeCreateTable(&db, "departments")
     assert_true(deptIdx >= 0 as isize, "create departments table")
     noeAddField(&db, deptIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
     noeAddField(&db, deptIdx as usize, "name", noeTypeText(), true, false, false, false, "")
@@ -24,7 +24,7 @@ function main(): void {
     // name: text required
     // dept_id: int ref departments
     // manager_id: int ref employees (SELF-REFERENCING!)
-    let empIdx: isize = noeCreateTable(&db, "employees")
+    empIdx: isize := noeCreateTable(&db, "employees")
     assert_true(empIdx >= 0 as isize, "create employees table")
     noeAddField(&db, empIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
     noeAddField(&db, empIdx as usize, "name", noeTypeText(), true, false, false, false, "")
@@ -52,7 +52,7 @@ function main(): void {
     badEmp[2].isNull = false
     badEmp[2].intVal = 999 as i64 // Missing dept!
     badEmp[3].isNull = true
-    let badRes: isize = noeInsertRow(&db, empIdx as usize, slice(badEmp))
+    badRes: isize := noeInsertRow(&db, empIdx as usize, slice(badEmp))
     assert_true(badRes == -205 as isize, "Insert referencing non-existent department must fail with NOE205")
 
     // Case B: Insert Root Manager (Alice, dept=1, manager=null)
@@ -78,12 +78,12 @@ function main(): void {
 
     // Case D: Adversarial Self-Referencing Delete
     // Attempt to delete Alice (id=1) while Bob (id=2) still references Alice!
-    let deleteAliceStatus: isize = noeDeleteRow(&db, empIdx as usize, 0 as usize)
+    deleteAliceStatus: isize := noeDeleteRow(&db, empIdx as usize, 0 as usize)
     assert_true(deleteAliceStatus == -208 as isize, "Deleting manager Alice must be BLOCKED by self-reference from Bob (NOE208)")
 
     // Case E: Adversarial Cross-Table Delete
     // Attempt to delete Department 1 (Engineering) while Alice and Bob still belong to it!
-    let deleteDeptStatus: isize = noeDeleteRow(&db, deptIdx as usize, 0 as usize)
+    deleteDeptStatus: isize := noeDeleteRow(&db, deptIdx as usize, 0 as usize)
     assert_true(deleteDeptStatus == -208 as isize, "Deleting Department 1 must be BLOCKED by foreign key reference from employees (NOE208)")
 
     // Case F: Delete dependent Bob first

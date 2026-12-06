@@ -9,11 +9,11 @@ import "noesql_isolation.noqeri"
 import "../../Noqeri/Lib/std/file.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
-extern function stringToBytes(s: string, dst: *u8, maxLen: usize): usize
-extern function bytesToString(src: *u8, len: usize): string
-extern function intToString(val: i64): string
+extern fn stringToBytes(s: string, dst: *u8, maxLen: usize): usize
+extern fn bytesToString(src: *u8, len: usize): string
+extern fn intToString(val: i64): string
 
-export function noeIntToString(val: i64): string {
+export fn noeIntToString(val: i64): string {
     return intToString(val)
 }
 
@@ -22,7 +22,7 @@ export function noeIntToString(val: i64): string {
 // Full relational schema, CRUD, foreign keys, query execution, and durable v3 persistence.
 // ============================================================================
 
-export function noeEngineVersion(): string {
+export fn noeEngineVersion(): string {
     return "0.9.6-pure-noqeri"
 }
 
@@ -30,20 +30,20 @@ export function noeEngineVersion(): string {
 // Low-Level Endian-Aware Binary Serialization Helpers
 // ----------------------------------------------------------------------------
 
-function noeWriteU8(h: usize, val: u8): isize {
+fn noeWriteU8(h: usize, val: u8): isize {
     let b: [u8; 1] = [val]
     return file_write_all(h, slice(b))
 }
 
-function noeReadU8(h: usize, outVal: *u8): isize {
+fn noeReadU8(h: usize, outVal: *u8): isize {
     let b: [u8; 1] = [0 as u8]
-    let n: isize = file_read_exact(h, slice(b))
+    n: isize := file_read_exact(h, slice(b))
     if n <= 0 as isize { return n }
     outVal[0] = b[0]
     return 1 as isize
 }
 
-function noeWriteU32(h: usize, val: u32): isize {
+fn noeWriteU32(h: usize, val: u32): isize {
     let b: [u8; 4] = [
         (val % 256 as u32) as u8,
         ((val / 256 as u32) % 256 as u32) as u8,
@@ -53,9 +53,9 @@ function noeWriteU32(h: usize, val: u32): isize {
     return file_write_all(h, slice(b))
 }
 
-function noeReadU32(h: usize, outVal: *u32): isize {
+fn noeReadU32(h: usize, outVal: *u32): isize {
     let b: [u8; 4] = [0 as u8, 0 as u8, 0 as u8, 0 as u8]
-    let n: isize = file_read_exact(h, slice(b))
+    n: isize := file_read_exact(h, slice(b))
     if n <= 0 as isize { return n }
     outVal[0] = (b[0] as u32) +
                 ((b[1] as u32) * 256 as u32) +
@@ -64,10 +64,10 @@ function noeReadU32(h: usize, outVal: *u32): isize {
     return 4 as isize
 }
 
-function noeWriteI64(h: usize, val: i64): isize {
-    let u: u64 = val as u64
+fn noeWriteI64(h: usize, val: i64): isize {
+    u: u64 := val as u64
     let b: [u8; 8]
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < 8 as usize {
         b[i] = (u % 256 as u64) as u8
         u = u / 256 as u64
@@ -76,13 +76,13 @@ function noeWriteI64(h: usize, val: i64): isize {
     return file_write_all(h, slice(b))
 }
 
-function noeReadI64(h: usize, outVal: *i64): isize {
+fn noeReadI64(h: usize, outVal: *i64): isize {
     let b: [u8; 8]
-    let n: isize = file_read_exact(h, slice(b))
+    n: isize := file_read_exact(h, slice(b))
     if n <= 0 as isize { return n }
-    let u: u64 = 0 as u64
-    let mult: u64 = 1 as u64
-    let i: usize = 0 as usize
+    u: u64 := 0 as u64
+    mult: u64 := 1 as u64
+    i: usize := 0 as usize
     while i < 8 as usize {
         u = u + (b[i] as u64) * mult
         mult = mult * 256 as u64
@@ -92,25 +92,25 @@ function noeReadI64(h: usize, outVal: *i64): isize {
     return 8 as isize
 }
 
-function noeWriteString(h: usize, str: string): isize {
+fn noeWriteString(h: usize, str: string): isize {
     let lenBytes: [u8; 512]
-    let strLen: usize = stringToBytes(str, &lenBytes[0], 512 as usize)
+    strLen: usize := stringToBytes(str, &lenBytes[0], 512 as usize)
     if textLength(str) > 512 as usize || strLen != textLength(str) { return -50 as isize }
-    let w32: isize = noeWriteU32(h, strLen as u32)
+    w32: isize := noeWriteU32(h, strLen as u32)
     if w32 < 0 as isize { return w32 }
     if strLen == 0 as usize { return 0 as isize }
     return file_write_all(h, slice(lenBytes, strLen))
 }
 
-function noeReadString(h: usize): string {
-    let st: isize = 0 as isize
+fn noeReadString(h: usize): string {
+    st: isize := 0 as isize
     return noeReadStringChecked(h, &st)
 }
 
-function noeReadStringChecked(h: usize, outStatus: *isize): string {
+fn noeReadStringChecked(h: usize, outStatus: *isize): string {
     outStatus[0] = 0 as isize
-    let lenU32: u32 = 0 as u32
-    let r32: isize = noeReadU32(h, &lenU32)
+    lenU32: u32 := 0 as u32
+    r32: isize := noeReadU32(h, &lenU32)
     if r32 < 0 as isize {
         outStatus[0] = r32
         return ""
@@ -127,7 +127,7 @@ function noeReadStringChecked(h: usize, outStatus: *isize): string {
         return ""
     }
     let buf: [u8; 512]
-    let n: isize = file_read_exact(h, slice(buf, lenU32 as usize))
+    n: isize := file_read_exact(h, slice(buf, lenU32 as usize))
     if n != lenU32 as isize {
         outStatus[0] = -50 as isize
         return ""
@@ -139,7 +139,7 @@ function noeReadStringChecked(h: usize, outStatus: *isize): string {
 // Schema and Data Representation
 // ----------------------------------------------------------------------------
 
-record NoeFieldDef {
+struct NoeFieldDef {
     name: string
     kind: int        // 1=int, 2=text, 3=bool, 4=float, 5=decimal
     required: bool
@@ -153,14 +153,14 @@ record NoeFieldDef {
     refTable: string
 }
 
-record NoeRowCell {
+struct NoeRowCell {
     isNull: bool
     intVal: i64
     textVal: string
     boolVal: bool
 }
 
-record NoeTableData {
+struct NoeTableData {
     name: string
     fieldCount: usize
     fields: [NoeFieldDef; 16]
@@ -170,13 +170,13 @@ record NoeTableData {
     cells: [NoeRowCell; 8192]
 }
 
-record NoeStoredView {
+struct NoeStoredView {
     name: string
     baseTable: string
     definition: string
 }
 // Stored SQL/DSL routines are bounded, typed, late-bound mutation templates.
-record NoeStoredProcedure {
+struct NoeStoredProcedure {
     name: string
     dialect: int
     argCount: usize
@@ -184,7 +184,7 @@ record NoeStoredProcedure {
     stepCount: usize
     steps: [string; 4]
 }
-record NoeDatabaseState {
+struct NoeDatabaseState {
     name: string
     tableCount: usize
     tables: [NoeTableData; 16]
@@ -203,7 +203,7 @@ record NoeDatabaseState {
 // Database Initialization & Table Management
 // ----------------------------------------------------------------------------
 
-export function noeEngineInit(db: *NoeDatabaseState, dbName: string): void {
+export fn noeEngineInit(db: *NoeDatabaseState, dbName: string): void {
     db.name = dbName
     db.tableCount = 0 as usize
     db.generation = 1 as u64
@@ -215,8 +215,8 @@ export function noeEngineInit(db: *NoeDatabaseState, dbName: string): void {
     db.lastTxId = 0 as u64
 }
 
-export function noeFindTable(db: *NoeDatabaseState, name: string): isize {
-    let i: usize = 0 as usize
+export fn noeFindTable(db: *NoeDatabaseState, name: string): isize {
+    i: usize := 0 as usize
     while i < db.tableCount {
         if db.tables[i].name == name {
             return i as isize
@@ -226,9 +226,9 @@ export function noeFindTable(db: *NoeDatabaseState, name: string): isize {
     return -1 as isize
 }
 
-export function noeFindField(db: *NoeDatabaseState, tableIdx: usize, fieldName: string): isize {
+export fn noeFindField(db: *NoeDatabaseState, tableIdx: usize, fieldName: string): isize {
     let t: *NoeTableData = &db.tables[tableIdx]
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < t.fieldCount {
         if t.fields[i].name == fieldName {
             return i as isize
@@ -238,30 +238,30 @@ export function noeFindField(db: *NoeDatabaseState, tableIdx: usize, fieldName: 
     return -1 as isize
 }
 
-export function noeFindView(db: *NoeDatabaseState, name: string): isize {
-    let i: usize = 0 as usize
+export fn noeFindView(db: *NoeDatabaseState, name: string): isize {
+    i: usize := 0 as usize
     while i < db.viewCount {
         if db.views[i].name == name { return i as isize }
         i = i + 1 as usize
     }
     return -1 as isize
 }
-export function noeFindProcedure(db: *NoeDatabaseState, name: string): isize {
-    let i: usize = 0 as usize
+export fn noeFindProcedure(db: *NoeDatabaseState, name: string): isize {
+    i: usize := 0 as usize
     while i < db.procedureCount {
         if db.procedures[i].name == name { return i as isize }
         i = i + 1 as usize
     }
     return -1 as isize
 }
-export function noeCreateTable(db: *NoeDatabaseState, name: string): isize {
+export fn noeCreateTable(db: *NoeDatabaseState, name: string): isize {
     if noeFindTable(db, name) >= 0 as isize || noeFindView(db, name) >= 0 as isize {
         return -1 as isize // Table already exists
     }
     if db.tableCount >= 16 as usize {
         return -2 as isize // Max tables reached
     }
-    let idx: usize = db.tableCount
+    idx: usize := db.tableCount
     db.tables[idx].name = name
     db.tables[idx].fieldCount = 0 as usize
     db.tables[idx].autoSequence = 1 as i64
@@ -270,12 +270,12 @@ export function noeCreateTable(db: *NoeDatabaseState, name: string): isize {
     return idx as isize
 }
 
-export function noeAddField(db: *NoeDatabaseState, tableIdx: usize, fieldName: string, kind: int, req: bool, unq: bool, key: bool, autoInc: bool, refTab: string): isize {
+export fn noeAddField(db: *NoeDatabaseState, tableIdx: usize, fieldName: string, kind: int, req: bool, unq: bool, key: bool, autoInc: bool, refTab: string): isize {
     let t: *NoeTableData = &db.tables[tableIdx]
     if t.fieldCount >= 16 as usize {
         return -1 as isize
     }
-    let fIdx: usize = t.fieldCount
+    fIdx: usize := t.fieldCount
     t.fields[fIdx].name = fieldName
     t.fields[fIdx].kind = kind
     t.fields[fIdx].required = req
@@ -291,17 +291,17 @@ export function noeAddField(db: *NoeDatabaseState, tableIdx: usize, fieldName: s
     return fIdx as isize
 }
 
-export function noeSetFieldDefaultInt(db: *NoeDatabaseState, tableIdx: usize, fieldIdx: usize, val: i64): void {
+export fn noeSetFieldDefaultInt(db: *NoeDatabaseState, tableIdx: usize, fieldIdx: usize, val: i64): void {
     db.tables[tableIdx].fields[fieldIdx].hasDefault = true
     db.tables[tableIdx].fields[fieldIdx].defaultInt = val
 }
 
-export function noeSetFieldDefaultBool(db: *NoeDatabaseState, tableIdx: usize, fieldIdx: usize, val: bool): void {
+export fn noeSetFieldDefaultBool(db: *NoeDatabaseState, tableIdx: usize, fieldIdx: usize, val: bool): void {
     db.tables[tableIdx].fields[fieldIdx].hasDefault = true
     db.tables[tableIdx].fields[fieldIdx].defaultBool = val
 }
 
-export function noeSetFieldDefaultText(db: *NoeDatabaseState, tableIdx: usize, fieldIdx: usize, val: string): void {
+export fn noeSetFieldDefaultText(db: *NoeDatabaseState, tableIdx: usize, fieldIdx: usize, val: string): void {
     db.tables[tableIdx].fields[fieldIdx].hasDefault = true
     db.tables[tableIdx].fields[fieldIdx].defaultText = val
 }
@@ -310,7 +310,7 @@ export function noeSetFieldDefaultText(db: *NoeDatabaseState, tableIdx: usize, f
 // Foreign Key Enforcement
 // ----------------------------------------------------------------------------
 
-export function noeValidateForeignKey(db: *NoeDatabaseState, tableIdx: usize, fieldIdx: usize, cell: *NoeRowCell): isize {
+export fn noeValidateForeignKey(db: *NoeDatabaseState, tableIdx: usize, fieldIdx: usize, cell: *NoeRowCell): isize {
     let t: *NoeTableData = &db.tables[tableIdx]
     let f: *NoeFieldDef = &t.fields[fieldIdx]
     if f.refTable == "" {
@@ -323,14 +323,14 @@ export function noeValidateForeignKey(db: *NoeDatabaseState, tableIdx: usize, fi
         return 0 as isize // Nullable FK allowed
     }
 
-    let targetIdx: isize = noeFindTable(db, f.refTable)
+    targetIdx: isize := noeFindTable(db, f.refTable)
     if targetIdx < 0 as isize {
         return -204 as isize // NOE204: unknown reference table
     }
 
     let target: *NoeTableData = &db.tables[targetIdx as usize]
-    let targetKeyCol: isize = -1 as isize
-    let i: usize = 0 as usize
+    targetKeyCol: isize := -1 as isize
+    i: usize := 0 as usize
     while i < target.fieldCount {
         if target.fields[i].isKey {
             targetKeyCol = i as isize
@@ -344,8 +344,8 @@ export function noeValidateForeignKey(db: *NoeDatabaseState, tableIdx: usize, fi
     }
 
     // Search target table for matching key value
-    let found: bool = false
-    let r: usize = 0 as usize
+    found: bool := false
+    r: usize := 0 as usize
     while r < target.rowCount {
         let targetCell: *NoeRowCell = &target.cells[r * 16 as usize + targetKeyCol as usize]
         if !targetCell.isNull && targetCell.intVal == cell.intVal {
@@ -361,16 +361,16 @@ export function noeValidateForeignKey(db: *NoeDatabaseState, tableIdx: usize, fi
     return 0 as isize
 }
 
-export function noeCheckDeleteBlockedByReference(db: *NoeDatabaseState, tableIdx: usize, primaryKeyVal: i64): isize {
-    let tableName: string = db.tables[tableIdx].name
+export fn noeCheckDeleteBlockedByReference(db: *NoeDatabaseState, tableIdx: usize, primaryKeyVal: i64): isize {
+    tableName: string := db.tables[tableIdx].name
 
-    let tIdx: usize = 0 as usize
+    tIdx: usize := 0 as usize
     while tIdx < db.tableCount {
         let other: *NoeTableData = &db.tables[tIdx]
-        let fIdx: usize = 0 as usize
+        fIdx: usize := 0 as usize
         while fIdx < other.fieldCount {
             if other.fields[fIdx].refTable == tableName {
-                let r: usize = 0 as usize
+                r: usize := 0 as usize
                 while r < other.rowCount {
                     let cell: *NoeRowCell = &other.cells[r * 16 as usize + fIdx]
                     if !cell.isNull && cell.intVal == primaryKeyVal {
@@ -390,9 +390,9 @@ export function noeCheckDeleteBlockedByReference(db: *NoeDatabaseState, tableIdx
 // Row Operations: Insert, Update, Delete
 // ----------------------------------------------------------------------------
 
-export function noeInsertRow(db: *NoeDatabaseState, tableIdx: usize, rowVals: []NoeRowCell): isize {
+export fn noeInsertRow(db: *NoeDatabaseState, tableIdx: usize, rowVals: []NoeRowCell): isize {
     let present: [bool; 16]
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < 16 as usize {
         present[i] = i < len(rowVals) && !rowVals[i].isNull
         i = i + 1 as usize
@@ -400,7 +400,7 @@ export function noeInsertRow(db: *NoeDatabaseState, tableIdx: usize, rowVals: []
     return noeInsertRowProvided(db, tableIdx, rowVals, slice(present))
 }
 // Explicit NULL is different from a missing value (which may use a default).
-export function noeInsertRowProvided(db: *NoeDatabaseState, tableIdx: usize, rowVals: []NoeRowCell, present: []bool): isize {
+export fn noeInsertRowProvided(db: *NoeDatabaseState, tableIdx: usize, rowVals: []NoeRowCell, present: []bool): isize {
     if db == null || tableIdx >= db.tableCount { return -1 as isize }
     let t: *NoeTableData = &db.tables[tableIdx]
     if t.fieldCount > len(present) { return -1 as isize }
@@ -408,11 +408,11 @@ export function noeInsertRowProvided(db: *NoeDatabaseState, tableIdx: usize, row
         return -101 as isize // Table capacity reached
     }
 
-    let rIdx: usize = t.rowCount
-    let nextSeq: i64 = t.autoSequence
+    rIdx: usize := t.rowCount
+    nextSeq: i64 := t.autoSequence
 
     // 1. Populate auto-increment and default values, and check constraints
-    let col: usize = 0 as usize
+    col: usize := 0 as usize
     while col < t.fieldCount {
         let f: *NoeFieldDef = &t.fields[col]
         let destCell: *NoeRowCell = &t.cells[rIdx * 16 as usize + col]
@@ -445,7 +445,7 @@ export function noeInsertRowProvided(db: *NoeDatabaseState, tableIdx: usize, row
 
         // Unique / Key constraint check
         if (f.unique || f.isKey) && !destCell.isNull {
-            let scanR: usize = 0 as usize
+            scanR: usize := 0 as usize
             while scanR < rIdx {
                 let existing: *NoeRowCell = &t.cells[scanR * 16 as usize + col]
                 if !existing.isNull {
@@ -464,7 +464,7 @@ export function noeInsertRowProvided(db: *NoeDatabaseState, tableIdx: usize, row
         }
 
         // Foreign key constraint check
-        let fkStatus: isize = noeValidateForeignKey(db, tableIdx, col, destCell)
+        fkStatus: isize := noeValidateForeignKey(db, tableIdx, col, destCell)
         if fkStatus < 0 as isize {
             return fkStatus
         }
@@ -477,15 +477,15 @@ export function noeInsertRowProvided(db: *NoeDatabaseState, tableIdx: usize, row
     return 0 as isize
 }
 
-export function noeDeleteRow(db: *NoeDatabaseState, tableIdx: usize, rowIdx: usize): isize {
+export fn noeDeleteRow(db: *NoeDatabaseState, tableIdx: usize, rowIdx: usize): isize {
     if db == null || tableIdx >= db.tableCount { return -1 as isize }
     let t: *NoeTableData = &db.tables[tableIdx]
     if rowIdx >= t.rowCount {
         return -1 as isize
     }
 
-    let keyCol: isize = -1 as isize
-    let i: usize = 0 as usize
+    keyCol: isize := -1 as isize
+    i: usize := 0 as usize
     while i < t.fieldCount {
         if t.fields[i].isKey {
             keyCol = i as isize
@@ -495,17 +495,17 @@ export function noeDeleteRow(db: *NoeDatabaseState, tableIdx: usize, rowIdx: usi
     }
 
     if keyCol >= 0 as isize {
-        let keyVal: i64 = t.cells[rowIdx * 16 as usize + keyCol as usize].intVal
-        let blockStatus: isize = noeCheckDeleteBlockedByReference(db, tableIdx, keyVal)
+        keyVal: i64 := t.cells[rowIdx * 16 as usize + keyCol as usize].intVal
+        blockStatus: isize := noeCheckDeleteBlockedByReference(db, tableIdx, keyVal)
         if blockStatus < 0 as isize {
             return blockStatus
         }
     }
 
     // Shift remaining rows down
-    let curr: usize = rowIdx
+    curr: usize := rowIdx
     while curr + 1 as usize < t.rowCount {
-        let c: usize = 0 as usize
+        c: usize := 0 as usize
         while c < 16 as usize {
             t.cells[curr * 16 as usize + c] = t.cells[(curr + 1 as usize) * 16 as usize + c]
             c = c + 1 as usize
@@ -520,17 +520,17 @@ export function noeDeleteRow(db: *NoeDatabaseState, tableIdx: usize, rowIdx: usi
 // v3 On-Disk Persistence: Genuine Binary Serialization & Cold Reopening
 // ----------------------------------------------------------------------------
 
-function noeReadActiveGeneration(dbPath: string): u64 {
-    let headPath: string = dbPath + "/HEAD"
-    let h: isize = file_open_read(headPath)
+fn noeReadActiveGeneration(dbPath: string): u64 {
+    headPath: string := dbPath + "/HEAD"
+    h: isize := file_open_read(headPath)
     if h < 0 as isize { return 0 as u64 }
     let buf: [u8; 32]
-    let n: isize = file_read_into(h as usize, slice(buf))
+    n: isize := file_read_into(h as usize, slice(buf))
     file_close(h as usize)
     if n <= 0 as isize { return 0 as u64 }
 
-    let gen: u64 = 0 as u64
-    let i: usize = 0 as usize
+    gen: u64 := 0 as u64
+    i: usize := 0 as usize
     while i < n as usize && buf[i] >= 48 as u8 && buf[i] <= 57 as u8 {
         gen = gen * (10 as u64) + ((buf[i] - 48 as u8) as u64)
         i = i + 1 as usize
@@ -538,37 +538,37 @@ function noeReadActiveGeneration(dbPath: string): u64 {
     return gen
 }
 
-export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
+export fn noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     // Fault injection check
     if fs_exists(dbPath + "/.noesql_testing_faults_enabled") && fs_exists(dbPath + "/FAULT_SNAPSHOT_SAVE_FAIL.flag") {
         return -25 as isize
     }
 
     // 1. Ensure database directories exist
-    let dirOk: isize = fs_ensure_directory(dbPath)
+    dirOk: isize := fs_ensure_directory(dbPath)
     if dirOk < 0 as isize { return dirOk }
-    let versionsDir: string = dbPath + "/versions"
-    let vDirOk: isize = fs_ensure_directory(versionsDir)
+    versionsDir: string := dbPath + "/versions"
+    vDirOk: isize := fs_ensure_directory(versionsDir)
     if vDirOk < 0 as isize { return vDirOk }
 
     // 2. Open and acquire cross-process advisory lock
-    let lockPath: string = dbPath + ".lck"
-    let lockHandle: isize = file_open_create(lockPath)
+    lockPath: string := dbPath + ".lck"
+    lockHandle: isize := file_open_create(lockPath)
     if lockHandle < 0 as isize { return lockHandle }
-    let lockOk: isize = file_lock(lockHandle as usize, true)
+    lockOk: isize := file_lock(lockHandle as usize, true)
     if lockOk < 0 as isize {
         file_close(lockHandle as usize)
         return -1001 as isize // Lock contention
     }
 
     // 3. Advance to new immutable generation
-    let currentGen: u64 = noeReadActiveGeneration(dbPath)
-    let nextGen: u64 = currentGen + (1 as u64)
+    currentGen: u64 := noeReadActiveGeneration(dbPath)
+    nextGen: u64 := currentGen + (1 as u64)
     db.generation = nextGen
 
     // Generation snapshot path: versions/generation-<gen>.pages
-    let genFile: string = versionsDir + "/generation-" + intToString(nextGen as i64) + ".pages"
-    let genHandle: isize = file_open_replace(genFile)
+    genFile: string := versionsDir + "/generation-" + intToString(nextGen as i64) + ".pages"
+    genHandle: isize := file_open_replace(genFile)
     if genHandle < 0 as isize {
         file_unlock(lockHandle as usize)
         file_close(lockHandle as usize)
@@ -582,7 +582,7 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     // NQDB0006 adds a view catalog after the table payload.
     // NQDB0007 appends the procedure catalog after the view catalog.
     if db.dualFormat { magic[7] = 55 as u8 }
-    let wMagic: isize = file_write_all(genHandle as usize, slice(magic))
+    wMagic: isize := file_write_all(genHandle as usize, slice(magic))
     if wMagic < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return wMagic }
     if noeWriteI64(genHandle as usize, nextGen as i64) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -20 as isize }
     if noeWriteU32(genHandle as usize, db.tableCount as u32) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -21 as isize }
@@ -593,7 +593,7 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     if noeWriteU32(genHandle as usize, db.viewCount as u32) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -23 as isize }
 
     // 5. Serialize Tables, Field Definitions, and Actual Rows
-    let tIdx: usize = 0 as usize
+    tIdx: usize := 0 as usize
     while tIdx < db.tableCount {
         let t: *NoeTableData = &db.tables[tIdx]
         if noeWriteString(genHandle as usize, t.name) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -30 as isize }
@@ -602,34 +602,34 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
         if noeWriteU32(genHandle as usize, t.rowCount as u32) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -33 as isize }
 
         // Serialize fields
-        let fIdx: usize = 0 as usize
+        fIdx: usize := 0 as usize
         while fIdx < t.fieldCount {
             let f: *NoeFieldDef = &t.fields[fIdx]
             if noeWriteString(genHandle as usize, f.name) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -34 as isize }
             if noeWriteU32(genHandle as usize, f.kind as u32) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -35 as isize }
-            let reqB: u8 = 0 as u8
+            reqB: u8 := 0 as u8
             if f.required { reqB = 1 as u8 }
             if noeWriteU8(genHandle as usize, reqB) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -36 as isize }
 
-            let unqB: u8 = 0 as u8
+            unqB: u8 := 0 as u8
             if f.unique { unqB = 1 as u8 }
             if noeWriteU8(genHandle as usize, unqB) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -37 as isize }
 
-            let keyB: u8 = 0 as u8
+            keyB: u8 := 0 as u8
             if f.isKey { keyB = 1 as u8 }
             if noeWriteU8(genHandle as usize, keyB) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -38 as isize }
 
-            let autoB: u8 = 0 as u8
+            autoB: u8 := 0 as u8
             if f.auto { autoB = 1 as u8 }
             if noeWriteU8(genHandle as usize, autoB) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -39 as isize }
 
-            let defB: u8 = 0 as u8
+            defB: u8 := 0 as u8
             if f.hasDefault { defB = 1 as u8 }
             if noeWriteU8(genHandle as usize, defB) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -40 as isize }
 
             if noeWriteI64(genHandle as usize, f.defaultInt) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -41 as isize }
 
-            let defBoolB: u8 = 0 as u8
+            defBoolB: u8 := 0 as u8
             if f.defaultBool { defBoolB = 1 as u8 }
             if noeWriteU8(genHandle as usize, defBoolB) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -42 as isize }
 
@@ -645,21 +645,21 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
         }
 
         // Serialize rows & cells
-        let rIdx: usize = 0 as usize
+        rIdx: usize := 0 as usize
         while rIdx < t.rowCount {
-            let cIdx: usize = 0 as usize
+            cIdx: usize := 0 as usize
             while cIdx < t.fieldCount {
                 let cell: *NoeRowCell = &t.cells[rIdx * 16 as usize + cIdx]
-                let nullB: u8 = 0 as u8
+                nullB: u8 := 0 as u8
                 if cell.isNull { nullB = 1 as u8 }
                 if noeWriteU8(genHandle as usize, nullB) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -44 as isize }
 
                 if !cell.isNull {
-                    let kind: int = t.fields[cIdx].kind
+                    kind: int := t.fields[cIdx].kind
                     if kind == noeTypeInt() {
                         if noeWriteI64(genHandle as usize, cell.intVal) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -45 as isize }
                     } else if kind == noeTypeBool() {
-                        let bVal: u8 = 0 as u8
+                        bVal: u8 := 0 as u8
                         if cell.boolVal { bVal = 1 as u8 }
                         if noeWriteU8(genHandle as usize, bVal) < 0 as isize { file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -46 as isize }
                     } else if kind == noeTypeText() {
@@ -673,7 +673,7 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
         tIdx = tIdx + 1 as usize
     }
 
-    let vIdx: usize = 0 as usize
+    vIdx: usize := 0 as usize
     while vIdx < db.viewCount {
         let view: *NoeStoredView = &db.views[vIdx]
         if noeWriteString(genHandle as usize, view.name) < 0 as isize || noeWriteString(genHandle as usize, view.baseTable) < 0 as isize || noeWriteString(genHandle as usize, view.definition) < 0 as isize {
@@ -688,7 +688,7 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
         if noeWriteU32(genHandle as usize, db.procedureCount as u32) < 0 as isize {
             file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -43 as isize
         }
-        let pi: usize = 0 as usize
+        pi: usize := 0 as usize
         while pi < db.procedureCount {
             let proc: *NoeStoredProcedure = &db.procedures[pi]
             if proc.argCount > 16 as usize || proc.stepCount == 0 as usize || proc.stepCount > 4 as usize ||
@@ -698,7 +698,7 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
                 noeWriteU32(genHandle as usize, proc.argCount as u32) < 0 as isize {
                 file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -43 as isize
             }
-            let ai: usize = 0 as usize
+            ai: usize := 0 as usize
             while ai < proc.argCount {
                 if noeWriteU32(genHandle as usize, proc.argKinds[ai] as u32) < 0 as isize {
                     file_close(genHandle as usize); file_unlock(lockHandle as usize); file_close(lockHandle as usize); return -43 as isize
@@ -719,7 +719,7 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
         }
     }
     // 6. Fsync and compute authentic SHA-256 checksum over entire snapshot payload
-    let syncPages: isize = file_sync(genHandle as usize)
+    syncPages: isize := file_sync(genHandle as usize)
     file_close(genHandle as usize)
     if syncPages < 0 as isize {
         file_unlock(lockHandle as usize)
@@ -727,29 +727,29 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
         return syncPages
     }
 
-    let snapReadHandle: isize = file_open_read(genFile)
+    snapReadHandle: isize := file_open_read(genFile)
     if snapReadHandle < 0 as isize {
         file_unlock(lockHandle as usize)
         file_close(lockHandle as usize)
         return snapReadHandle
     }
-    let snapSizeIs: isize = file_size(snapReadHandle as usize)
+    snapSizeIs: isize := file_size(snapReadHandle as usize)
     if snapSizeIs < 0 as isize {
         file_close(snapReadHandle as usize)
         file_unlock(lockHandle as usize)
         file_close(lockHandle as usize)
         return snapSizeIs
     }
-    let snapSize: usize = snapSizeIs as usize
+    snapSize: usize := snapSizeIs as usize
     let snapDigest: [u8; 32]
-    let sdi: usize = 0 as usize
+    sdi: usize := 0 as usize
     while sdi < 32 as usize { snapDigest[sdi] = 0 as u8 sdi = sdi + 1 as usize }
     let readChunk: [u8; 2048]
-    let hashedOff: usize = 0 as usize
+    hashedOff: usize := 0 as usize
     while hashedOff < snapSize {
-        let toRead: usize = snapSize - hashedOff
+        toRead: usize := snapSize - hashedOff
         if toRead > 2048 as usize { toRead = 2048 as usize }
-        let nRead: isize = file_read_exact(snapReadHandle as usize, slice(&readChunk[0], toRead))
+        nRead: isize := file_read_exact(snapReadHandle as usize, slice(&readChunk[0], toRead))
         if nRead < 0 as isize {
             file_close(snapReadHandle as usize)
             file_unlock(lockHandle as usize)
@@ -762,20 +762,20 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     file_close(snapReadHandle as usize)
 
     // Append 32-byte SHA-256 checksum trailer
-    let snapAppHandle: isize = file_open_append(genFile)
+    snapAppHandle: isize := file_open_append(genFile)
     if snapAppHandle < 0 as isize {
         file_unlock(lockHandle as usize)
         file_close(lockHandle as usize)
         return snapAppHandle
     }
-    let wChk: isize = file_write_all(snapAppHandle as usize, slice(snapDigest))
+    wChk: isize := file_write_all(snapAppHandle as usize, slice(snapDigest))
     if wChk < 0 as isize {
         file_close(snapAppHandle as usize)
         file_unlock(lockHandle as usize)
         file_close(lockHandle as usize)
         return -49 as isize
     }
-    let syncTrailer: isize = file_sync(snapAppHandle as usize)
+    syncTrailer: isize := file_sync(snapAppHandle as usize)
     file_close(snapAppHandle as usize)
     if syncTrailer < 0 as isize {
         file_unlock(lockHandle as usize)
@@ -784,7 +784,7 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     }
 
     // Fsync versions directory to persist generation file creation
-    let vSync: isize = fs_directory_sync(versionsDir)
+    vSync: isize := fs_directory_sync(versionsDir)
     if vSync < 0 as isize {
         file_unlock(lockHandle as usize)
         file_close(lockHandle as usize)
@@ -792,18 +792,18 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     }
 
     // 7. Atomic HEAD commit: write to HEAD.tmp, fsync, then atomic rename
-    let headTmp: string = dbPath + "/HEAD.tmp"
-    let headFinal: string = dbPath + "/HEAD"
-    let headHandle: isize = file_open_replace(headTmp)
+    headTmp: string := dbPath + "/HEAD.tmp"
+    headFinal: string := dbPath + "/HEAD"
+    headHandle: isize := file_open_replace(headTmp)
     if headHandle < 0 as isize {
         file_unlock(lockHandle as usize)
         file_close(lockHandle as usize)
         return headHandle
     }
-    let genStr: string = intToString(nextGen as i64) + "\n"
+    genStr: string := intToString(nextGen as i64) + "\n"
     let genBuf: [u8; 64]
-    let genBytes: usize = stringToBytes(genStr, &genBuf[0], 64 as usize)
-    let wHead: isize = file_write_all(headHandle as usize, slice(genBuf, genBytes))
+    genBytes: usize := stringToBytes(genStr, &genBuf[0], 64 as usize)
+    wHead: isize := file_write_all(headHandle as usize, slice(genBuf, genBytes))
     if wHead < 0 as isize {
         file_close(headHandle as usize)
         file_unlock(lockHandle as usize)
@@ -816,7 +816,7 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
         file_close(lockHandle as usize)
         return -26 as isize // Injected HEAD sync failure
     }
-    let syncHead: isize = file_sync(headHandle as usize)
+    syncHead: isize := file_sync(headHandle as usize)
     file_close(headHandle as usize)
     if syncHead < 0 as isize {
         file_unlock(lockHandle as usize)
@@ -825,7 +825,7 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     }
 
     // Atomic replace rename without pre-removing destination
-    let mvOk: isize = fs_move_replace(headTmp, headFinal)
+    mvOk: isize := fs_move_replace(headTmp, headFinal)
     if mvOk < 0 as isize {
         file_unlock(lockHandle as usize)
         file_close(lockHandle as usize)
@@ -833,7 +833,7 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     }
 
     // 8. Directory synchronization
-    let dSync: isize = fs_directory_sync(dbPath)
+    dSync: isize := fs_directory_sync(dbPath)
     if dSync < 0 as isize {
         file_unlock(lockHandle as usize)
         file_close(lockHandle as usize)
@@ -848,28 +848,28 @@ export function noeDbSaveV3(db: *NoeDatabaseState, dbPath: string): isize {
     return 0 as isize
 }
 
-export function noeDbCheckV3(db: *NoeDatabaseState, dbPath: string): isize {
-    let currentGen: u64 = noeReadActiveGeneration(dbPath)
+export fn noeDbCheckV3(db: *NoeDatabaseState, dbPath: string): isize {
+    currentGen: u64 := noeReadActiveGeneration(dbPath)
     if currentGen == 0 as u64 {
         return -1 as isize // Missing or invalid HEAD
     }
 
-    let genFile: string = dbPath + "/versions/generation-" + intToString(currentGen as i64) + ".pages"
+    genFile: string := dbPath + "/versions/generation-" + intToString(currentGen as i64) + ".pages"
     if !fs_exists(genFile) {
         return -2 as isize // Missing generation pages file
     }
 
-    let h: isize = file_open_read(genFile)
+    h: isize := file_open_read(genFile)
     if h < 0 as isize { return -3 as isize }
 
-    let fSizeIs: isize = file_size(h as usize)
+    fSizeIs: isize := file_size(h as usize)
     if fSizeIs < 64 as isize {
         file_close(h as usize)
         return -83 as isize // Undersized file: missing mandatory 32-byte checksum trailer for NQDB0003
     }
 
     let buf: [u8; 8]
-    let n: isize = file_read_exact(h as usize, slice(buf))
+    n: isize := file_read_exact(h as usize, slice(buf))
     file_close(h as usize)
     if n != 8 as isize { return -4 as isize }
 
@@ -885,22 +885,22 @@ export function noeDbCheckV3(db: *NoeDatabaseState, dbPath: string): isize {
 // Cold Reopening: Full Disk-to-Memory Reconstruction
 // ----------------------------------------------------------------------------
 
-export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
-    let check: isize = noeDbCheckV3(db, dbPath)
+export fn noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
+    check: isize := noeDbCheckV3(db, dbPath)
     if check < 0 as isize { return check }
 
-    let currentGen: u64 = noeReadActiveGeneration(dbPath)
-    let genFile: string = dbPath + "/versions/generation-" + intToString(currentGen as i64) + ".pages"
-    let h: isize = file_open_read(genFile)
+    currentGen: u64 := noeReadActiveGeneration(dbPath)
+    genFile: string := dbPath + "/versions/generation-" + intToString(currentGen as i64) + ".pages"
+    h: isize := file_open_read(genFile)
     if h < 0 as isize { return h }
 
-    let fSizeIs: isize = file_size(h as usize)
+    fSizeIs: isize := file_size(h as usize)
     if fSizeIs < 64 as isize {
         file_close(h as usize)
         return -83 as isize // Undersized file: missing mandatory 32-byte checksum trailer for NQDB0003
     }
-    let fSize: usize = fSizeIs as usize
-    let payloadSize: usize = fSize - 32 as usize
+    fSize: usize := fSizeIs as usize
+    payloadSize: usize := fSize - 32 as usize
 
         // Read stored 32-byte checksum from the end of the file
         if file_seek(h as usize, payloadSize as i64, 0) < 0 as isize {
@@ -908,7 +908,7 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
             return -84 as isize
         }
         let storedDigest: [u8; 32]
-        let rStored: isize = file_read_exact(h as usize, slice(storedDigest))
+        rStored: isize := file_read_exact(h as usize, slice(storedDigest))
         if rStored < 0 as isize {
             file_close(h as usize)
             return -84 as isize
@@ -917,14 +917,14 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         // Rewind and compute authentic rolling SHA-256 over payload
         file_seek(h as usize, 0 as i64, 0)
         let compDigest: [u8; 32]
-        let cdi: usize = 0 as usize
+        cdi: usize := 0 as usize
         while cdi < 32 as usize { compDigest[cdi] = 0 as u8 cdi = cdi + 1 as usize }
         let vChunk: [u8; 2048]
-        let vOff: usize = 0 as usize
+        vOff: usize := 0 as usize
         while vOff < payloadSize {
-            let vToRead: usize = payloadSize - vOff
+            vToRead: usize := payloadSize - vOff
             if vToRead > 2048 as usize { vToRead = 2048 as usize }
-            let rV: isize = file_read_exact(h as usize, slice(&vChunk[0], vToRead))
+            rV: isize := file_read_exact(h as usize, slice(&vChunk[0], vToRead))
             if rV < 0 as isize {
                 file_close(h as usize)
                 return -85 as isize
@@ -934,8 +934,8 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         }
 
         // Verify computed checksum matches stored checksum
-        let chkFail: bool = false
-        let mi: usize = 0 as usize
+        chkFail: bool := false
+        mi: usize := 0 as usize
         while mi < 32 as usize {
             if compDigest[mi] != storedDigest[mi] { chkFail = true }
             mi = mi + 1 as usize
@@ -950,7 +950,7 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
 
     // Skip magic (8 bytes)
     let magicBuf: [u8; 8]
-    let rMagic: isize = file_read_exact(h as usize, slice(magicBuf))
+    rMagic: isize := file_read_exact(h as usize, slice(magicBuf))
     if rMagic < 0 as isize {
         file_close(h as usize)
         return -60 as isize // Failed to read magic
@@ -958,19 +958,19 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
 
     db.snapshotFormat = (magicBuf[7] - 48 as u8) as int
     db.dualFormat = db.snapshotFormat >= 4
-    let hasTextDefaults: bool = db.snapshotFormat >= 5
+    hasTextDefaults: bool := db.snapshotFormat >= 5
     db.viewCount = 0 as usize
     db.procedureCount = 0 as usize
-    let genI64: i64 = 0 as i64
-    let rGen: isize = noeReadI64(h as usize, &genI64)
+    genI64: i64 := 0 as i64
+    rGen: isize := noeReadI64(h as usize, &genI64)
     if rGen < 0 as isize {
         file_close(h as usize)
         return -61 as isize // Failed to read generation
     }
     db.generation = genI64 as u64
 
-    let tableCountU32: u32 = 0 as u32
-    let rTc: isize = noeReadU32(h as usize, &tableCountU32)
+    tableCountU32: u32 := 0 as u32
+    rTc: isize := noeReadU32(h as usize, &tableCountU32)
     if rTc < 0 as isize {
         file_close(h as usize)
         return -62 as isize // Failed to read table count
@@ -983,16 +983,16 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
     db.inTransaction = false
 
     // Read lastTxId (8 bytes) + 4 bytes padding
-    let lastTxI64: i64 = 0 as i64
-    let rTx: isize = noeReadI64(h as usize, &lastTxI64)
+    lastTxI64: i64 := 0 as i64
+    rTx: isize := noeReadI64(h as usize, &lastTxI64)
     if rTx < 0 as isize {
         file_close(h as usize)
         return -63 as isize // Failed to read lastTxId
     }
     db.lastTxId = lastTxI64 as u64
 
-    let padU32: u32 = 0 as u32
-    let rPad: isize = noeReadU32(h as usize, &padU32)
+    padU32: u32 := 0 as u32
+    rPad: isize := noeReadU32(h as usize, &padU32)
     if rPad < 0 as isize {
         file_close(h as usize)
         return -64 as isize // Failed to read padding
@@ -1003,18 +1003,18 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         return -64 as isize
     }
     // Deserialize each table
-    let tIdx: usize = 0 as usize
+    tIdx: usize := 0 as usize
     while tIdx < db.tableCount {
         let t: *NoeTableData = &db.tables[tIdx]
-        let rNameSt: isize = 0 as isize
+        rNameSt: isize := 0 as isize
         t.name = noeReadStringChecked(h as usize, &rNameSt)
         if rNameSt < 0 as isize {
             file_close(h as usize)
             return -65 as isize // Failed to read table name
         }
 
-        let fieldCountU32: u32 = 0 as u32
-        let rFc: isize = noeReadU32(h as usize, &fieldCountU32)
+        fieldCountU32: u32 := 0 as u32
+        rFc: isize := noeReadU32(h as usize, &fieldCountU32)
         if rFc < 0 as isize {
             file_close(h as usize)
             return -66 as isize // Failed to read field count
@@ -1025,16 +1025,16 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         }
         t.fieldCount = fieldCountU32 as usize
 
-        let autoSeqI64: i64 = 0 as i64
-        let rSeq: isize = noeReadI64(h as usize, &autoSeqI64)
+        autoSeqI64: i64 := 0 as i64
+        rSeq: isize := noeReadI64(h as usize, &autoSeqI64)
         if rSeq < 0 as isize {
             file_close(h as usize)
             return -67 as isize // Failed to read auto sequence
         }
         t.autoSequence = autoSeqI64
 
-        let rowCountU32: u32 = 0 as u32
-        let rRc: isize = noeReadU32(h as usize, &rowCountU32)
+        rowCountU32: u32 := 0 as u32
+        rRc: isize := noeReadU32(h as usize, &rowCountU32)
         if rRc < 0 as isize {
             file_close(h as usize)
             return -68 as isize // Failed to read row count
@@ -1046,59 +1046,59 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         t.rowCount = rowCountU32 as usize
 
         // Deserialize fields
-        let fIdx: usize = 0 as usize
+        fIdx: usize := 0 as usize
         while fIdx < t.fieldCount {
             let f: *NoeFieldDef = &t.fields[fIdx]
-            let rFnameSt: isize = 0 as isize
+            rFnameSt: isize := 0 as isize
             f.name = noeReadStringChecked(h as usize, &rFnameSt)
             if rFnameSt < 0 as isize { file_close(h as usize) return -69 as isize }
 
-            let kindU32: u32 = 0 as u32
-            let rKind: isize = noeReadU32(h as usize, &kindU32)
+            kindU32: u32 := 0 as u32
+            rKind: isize := noeReadU32(h as usize, &kindU32)
             if rKind < 0 as isize { file_close(h as usize) return -70 as isize }
             f.kind = kindU32 as int
 
-            let reqU8: u8 = 0 as u8
-            let rReq: isize = noeReadU8(h as usize, &reqU8)
+            reqU8: u8 := 0 as u8
+            rReq: isize := noeReadU8(h as usize, &reqU8)
             if rReq < 0 as isize { file_close(h as usize) return -71 as isize }
             f.required = (reqU8 != 0 as u8)
 
-            let unqU8: u8 = 0 as u8
-            let rUnq: isize = noeReadU8(h as usize, &unqU8)
+            unqU8: u8 := 0 as u8
+            rUnq: isize := noeReadU8(h as usize, &unqU8)
             if rUnq < 0 as isize { file_close(h as usize) return -72 as isize }
             f.unique = (unqU8 != 0 as u8)
 
-            let keyU8: u8 = 0 as u8
-            let rKey: isize = noeReadU8(h as usize, &keyU8)
+            keyU8: u8 := 0 as u8
+            rKey: isize := noeReadU8(h as usize, &keyU8)
             if rKey < 0 as isize { file_close(h as usize) return -73 as isize }
             f.isKey = (keyU8 != 0 as u8)
 
-            let autoU8: u8 = 0 as u8
-            let rAuto: isize = noeReadU8(h as usize, &autoU8)
+            autoU8: u8 := 0 as u8
+            rAuto: isize := noeReadU8(h as usize, &autoU8)
             if rAuto < 0 as isize { file_close(h as usize) return -74 as isize }
             f.auto = (autoU8 != 0 as u8)
 
-            let hasDefU8: u8 = 0 as u8
-            let rHasDef: isize = noeReadU8(h as usize, &hasDefU8)
+            hasDefU8: u8 := 0 as u8
+            rHasDef: isize := noeReadU8(h as usize, &hasDefU8)
             if rHasDef < 0 as isize { file_close(h as usize) return -75 as isize }
             f.hasDefault = (hasDefU8 != 0 as u8)
 
-            let defIntI64: i64 = 0 as i64
-            let rDefInt: isize = noeReadI64(h as usize, &defIntI64)
+            defIntI64: i64 := 0 as i64
+            rDefInt: isize := noeReadI64(h as usize, &defIntI64)
             if rDefInt < 0 as isize { file_close(h as usize) return -76 as isize }
             f.defaultInt = defIntI64
 
-            let defBoolU8: u8 = 0 as u8
-            let rDefBool: isize = noeReadU8(h as usize, &defBoolU8)
+            defBoolU8: u8 := 0 as u8
+            rDefBool: isize := noeReadU8(h as usize, &defBoolU8)
             if rDefBool < 0 as isize { file_close(h as usize) return -77 as isize }
             f.defaultBool = (defBoolU8 != 0 as u8)
 
-            let rRefSt: isize = 0 as isize
+            rRefSt: isize := 0 as isize
             f.refTable = noeReadStringChecked(h as usize, &rRefSt)
             if rRefSt < 0 as isize { file_close(h as usize) return -78 as isize }
             f.defaultText = ""
             if hasTextDefaults {
-                let rDefault: isize = 0 as isize
+                rDefault: isize := 0 as isize
                 f.defaultText = noeReadStringChecked(h as usize, &rDefault)
                 if rDefault < 0 as isize { file_close(h as usize); return -78 as isize }
             } else if f.hasDefault && f.kind == noeTypeText() {
@@ -1112,34 +1112,34 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         }
 
         // Deserialize rows and cells
-        let rIdx: usize = 0 as usize
+        rIdx: usize := 0 as usize
         while rIdx < t.rowCount {
-            let cIdx: usize = 0 as usize
+            cIdx: usize := 0 as usize
             while cIdx < t.fieldCount {
                 let cell: *NoeRowCell = &t.cells[rIdx * 16 as usize + cIdx]
-                let isNullU8: u8 = 0 as u8
-                let rNull: isize = noeReadU8(h as usize, &isNullU8)
+                isNullU8: u8 := 0 as u8
+                rNull: isize := noeReadU8(h as usize, &isNullU8)
                 if rNull < 0 as isize { file_close(h as usize) return -79 as isize }
                 cell.isNull = (isNullU8 != 0 as u8)
 
                 if !cell.isNull {
-                    let kind: int = t.fields[cIdx].kind
+                    kind: int := t.fields[cIdx].kind
                     if kind == noeTypeInt() {
-                        let iVal: i64 = 0 as i64
-                        let rI: isize = noeReadI64(h as usize, &iVal)
+                        iVal: i64 := 0 as i64
+                        rI: isize := noeReadI64(h as usize, &iVal)
                         if rI < 0 as isize { file_close(h as usize) return -80 as isize }
                         cell.intVal = iVal
                         cell.textVal = ""
                         cell.boolVal = false
                     } else if kind == noeTypeBool() {
-                        let bVal: u8 = 0 as u8
-                        let rB: isize = noeReadU8(h as usize, &bVal)
+                        bVal: u8 := 0 as u8
+                        rB: isize := noeReadU8(h as usize, &bVal)
                         if rB < 0 as isize { file_close(h as usize) return -81 as isize }
                         cell.boolVal = (bVal != 0 as u8)
                         cell.intVal = 0 as i64
                         cell.textVal = ""
                     } else if kind == noeTypeText() {
-                        let rTextSt: isize = 0 as isize
+                        rTextSt: isize := 0 as isize
                         cell.textVal = noeReadStringChecked(h as usize, &rTextSt)
                         if rTextSt < 0 as isize { file_close(h as usize) return -82 as isize }
                         cell.intVal = 0 as i64
@@ -1157,16 +1157,16 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         tIdx = tIdx + 1 as usize
     }
 
-    let vIdx: usize = 0 as usize
+    vIdx: usize := 0 as usize
     while vIdx < padU32 as usize {
-        let st: isize = 0 as isize
-        let name: string = noeReadStringChecked(h as usize, &st)
+        st: isize := 0 as isize
+        name: string := noeReadStringChecked(h as usize, &st)
         if st < 0 as isize || name == "" || noeFindTable(db, name) >= 0 as isize || noeFindView(db, name) >= 0 as isize {
             file_close(h as usize); return -78 as isize
         }
-        let base: string = noeReadStringChecked(h as usize, &st)
+        base: string := noeReadStringChecked(h as usize, &st)
         if st < 0 as isize || noeFindTable(db, base) < 0 as isize { file_close(h as usize); return -78 as isize }
-        let definition: string = noeReadStringChecked(h as usize, &st)
+        definition: string := noeReadStringChecked(h as usize, &st)
         if st < 0 as isize || definition == "" { file_close(h as usize); return -78 as isize }
         db.views[vIdx].name = name
         db.views[vIdx].baseTable = base
@@ -1175,27 +1175,27 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
         vIdx = vIdx + 1 as usize
     }
     if db.snapshotFormat >= 7 {
-        let nproc: u32 = 0 as u32
+        nproc: u32 := 0 as u32
         if noeReadU32(h as usize, &nproc) < 0 as isize || nproc > 16 as u32 { file_close(h as usize); return -78 as isize }
         while db.procedureCount < nproc as usize {
             let proc: *NoeStoredProcedure = &db.procedures[db.procedureCount]
-            let st: isize = 0 as isize
+            st: isize := 0 as isize
             proc.name = noeReadStringChecked(h as usize, &st)
             if st < 0 as isize || proc.name == "" || noeFindProcedure(db, proc.name) >= 0 as isize { file_close(h as usize); return -78 as isize }
-            let dialect: u32 = 0 as u32
-            let argc: u32 = 0 as u32
+            dialect: u32 := 0 as u32
+            argc: u32 := 0 as u32
             if noeReadU32(h as usize, &dialect) < 0 as isize || (dialect != 1 as u32 && dialect != 2 as u32) ||
                 noeReadU32(h as usize, &argc) < 0 as isize || argc > 16 as u32 { file_close(h as usize); return -78 as isize }
             proc.dialect = dialect as int
             proc.argCount = argc as usize
-            let ai: usize = 0 as usize
+            ai: usize := 0 as usize
             while ai < proc.argCount {
-                let kind: u32 = 0 as u32
+                kind: u32 := 0 as u32
                 if noeReadU32(h as usize, &kind) < 0 as isize || (kind as int != noeTypeInt() && kind as int != noeTypeText() && kind as int != noeTypeBool()) { file_close(h as usize); return -78 as isize }
                 proc.argKinds[ai] = kind as int
                 ai = ai + 1 as usize
             }
-            let steps: u32 = 0 as u32
+            steps: u32 := 0 as u32
             if noeReadU32(h as usize, &steps) < 0 as isize || steps == 0 as u32 || steps > 4 as u32 { file_close(h as usize); return -78 as isize }
             proc.stepCount = steps as usize
             ai = 0 as usize
@@ -1216,35 +1216,35 @@ export function noeDbOpenV3(db: *NoeDatabaseState, dbPath: string): isize {
 // Backup and Restore (Point-in-Time Recovery)
 // ----------------------------------------------------------------------------
 
-export function noeDbBackup(db: *NoeDatabaseState, srcPath: string, backupPath: string): isize {
-    let check: isize = noeDbCheckV3(db, srcPath)
+export fn noeDbBackup(db: *NoeDatabaseState, srcPath: string, backupPath: string): isize {
+    check: isize := noeDbCheckV3(db, srcPath)
     if check < 0 as isize {
         return check // Source database corrupted or incomplete
     }
-    let mk1: isize = fs_ensure_directory(backupPath)
-    let mk2: isize = fs_ensure_directory(backupPath + "/versions")
+    mk1: isize := fs_ensure_directory(backupPath)
+    mk2: isize := fs_ensure_directory(backupPath + "/versions")
     if mk1 < 0 as isize || mk2 < 0 as isize { return -1 as isize }
 
-    let currentGen: u64 = noeReadActiveGeneration(srcPath)
-    let genFileName: string = "/versions/generation-" + intToString(currentGen as i64) + ".pages"
+    currentGen: u64 := noeReadActiveGeneration(srcPath)
+    genFileName: string := "/versions/generation-" + intToString(currentGen as i64) + ".pages"
 
     // Copy active HEAD and its corresponding generation pages
-    let cpHead: isize = fs_copy_file_replace(srcPath + "/HEAD", backupPath + "/HEAD")
-    let cpPages: isize = fs_copy_file_replace(srcPath + genFileName, backupPath + genFileName)
+    cpHead: isize := fs_copy_file_replace(srcPath + "/HEAD", backupPath + "/HEAD")
+    cpPages: isize := fs_copy_file_replace(srcPath + genFileName, backupPath + genFileName)
     if cpHead < 0 as isize || cpPages < 0 as isize { return -2 as isize }
 
-    let sV: isize = fs_directory_sync(backupPath + "/versions")
-    let sB: isize = fs_directory_sync(backupPath)
+    sV: isize := fs_directory_sync(backupPath + "/versions")
+    sB: isize := fs_directory_sync(backupPath)
     if sV < 0 as isize || sB < 0 as isize { return -3 as isize }
     return 0 as isize
 }
 
-export function noeDbRestore(db: *NoeDatabaseState, backupPath: string, targetPath: string): isize {
-    let check: isize = noeDbCheckV3(db, backupPath)
+export fn noeDbRestore(db: *NoeDatabaseState, backupPath: string, targetPath: string): isize {
+    check: isize := noeDbCheckV3(db, backupPath)
     if check < 0 as isize {
         return check // Backup is invalid
     }
-    let copyOk: isize = noeDbBackup(db, backupPath, targetPath)
+    copyOk: isize := noeDbBackup(db, backupPath, targetPath)
     if copyOk < 0 as isize { return copyOk }
 
     // Reconstruct target database into memory to guarantee restoration parity
@@ -1255,16 +1255,16 @@ export function noeDbRestore(db: *NoeDatabaseState, backupPath: string, targetPa
 // Statement Tokenizer and Statement Dispatcher
 // ----------------------------------------------------------------------------
 
-function noeIsSpace(c: u8): bool {
+fn noeIsSpace(c: u8): bool {
     return c == 32 as u8 || c == 9 as u8 || c == 10 as u8 || c == 13 as u8
 }
 
-function noeParseToken(buf: *u8, len: usize, cur: *usize): string {
+fn noeParseToken(buf: *u8, len: usize, cur: *usize): string {
     while cur[0] < len && noeIsSpace(buf[cur[0]]) {
         cur[0] = cur[0] + 1 as usize
     }
     if cur[0] >= len { return "" }
-    let c: u8 = buf[cur[0]]
+    c: u8 := buf[cur[0]]
 
     // Skip // comments
     if c == 47 as u8 && cur[0] + 1 as usize < len && buf[cur[0] + 1 as usize] == 47 as u8 {
@@ -1277,11 +1277,11 @@ function noeParseToken(buf: *u8, len: usize, cur: *usize): string {
     if c == 34 as u8 {
         // Quoted string literal
         cur[0] = cur[0] + 1 as usize
-        let start: usize = cur[0]
+        start: usize := cur[0]
         while cur[0] < len && buf[cur[0]] != 34 as u8 {
             cur[0] = cur[0] + 1 as usize
         }
-        let tokLen: usize = cur[0] - start
+        tokLen: usize := cur[0] - start
         if cur[0] < len && buf[cur[0]] == 34 as u8 {
             cur[0] = cur[0] + 1 as usize
         }
@@ -1289,13 +1289,13 @@ function noeParseToken(buf: *u8, len: usize, cur: *usize): string {
     }
 
     if c == 123 as u8 || c == 125 as u8 || c == 58 as u8 || c == 44 as u8 || c == 40 as u8 || c == 41 as u8 || c == 59 as u8 {
-        let start: usize = cur[0]
+        start: usize := cur[0]
         cur[0] = cur[0] + 1 as usize
         return bytesToString(&buf[start], 1 as usize)
     }
 
     if c == 61 as u8 {
-        let start: usize = cur[0]
+        start: usize := cur[0]
         cur[0] = cur[0] + 1 as usize
         if cur[0] < len && buf[cur[0]] == 61 as u8 {
             cur[0] = cur[0] + 1 as usize
@@ -1304,7 +1304,7 @@ function noeParseToken(buf: *u8, len: usize, cur: *usize): string {
         return "="
     }
 
-    let start: usize = cur[0]
+    start: usize := cur[0]
     while cur[0] < len && !noeIsSpace(buf[cur[0]]) && buf[cur[0]] != 34 as u8 &&
           buf[cur[0]] != 123 as u8 && buf[cur[0]] != 125 as u8 && buf[cur[0]] != 58 as u8 &&
           buf[cur[0]] != 44 as u8 && buf[cur[0]] != 61 as u8 && buf[cur[0]] != 40 as u8 &&
@@ -1314,18 +1314,18 @@ function noeParseToken(buf: *u8, len: usize, cur: *usize): string {
     return bytesToString(&buf[start], cur[0] - start)
 }
 
-export function noeParseI64(str: string): i64 {
+export fn noeParseI64(str: string): i64 {
     let buf: [u8; 32]
-    let n: usize = stringToBytes(str, &buf[0], 32 as usize)
+    n: usize := stringToBytes(str, &buf[0], 32 as usize)
     if n == 0 as usize { return 0 as i64 }
-    let sign: i64 = 1 as i64
-    let start: usize = 0 as usize
+    sign: i64 := 1 as i64
+    start: usize := 0 as usize
     if buf[0] == 45 as u8 {
         sign = -1 as i64
         start = 1 as usize
     }
-    let res: i64 = 0 as i64
-    let i: usize = start
+    res: i64 := 0 as i64
+    i: usize := start
     while i < n {
         if buf[i] >= 48 as u8 && buf[i] <= 57 as u8 {
             res = res * (10 as i64) + ((buf[i] - 48 as u8) as i64)
@@ -1337,34 +1337,34 @@ export function noeParseI64(str: string): i64 {
     return res * sign
 }
 
-export function noeReservedModelName(name: string): bool {
+export fn noeReservedModelName(name: string): bool {
     let b: [u8; 3]
     if textLength(name) < 3 as usize { return false }
     stringToBytes(name, &b[0], 3 as usize)
     return b[0] == 110 as u8 && b[1] == 109 as u8 && b[2] == 95 as u8
 }
 // Use the legacy parser's own tokenization, not a substring search.
-export function noeLegacyModelTarget(line: string): bool {
+export fn noeLegacyModelTarget(line: string): bool {
     let b: [u8; 1024]
-    let n: usize = textLength(line)
+    n: usize := textLength(line)
     if n > 1024 as usize || stringToBytes(line,&b[0],1024 as usize) != n { return true }
-    let cur: usize = 0 as usize
-    let first: string = noeParseToken(&b[0],n,&cur)
+    cur: usize := 0 as usize
+    first: string := noeParseToken(&b[0],n,&cur)
     if first == "table" { return noeReservedModelName(noeParseToken(&b[0],n,&cur)) }
     return noeReservedModelName(first)
 }
-export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize {
+export fn noeExecuteStatement(db: *NoeDatabaseState, line: string): isize {
     if textLength(line) > 1024 as usize { return -115 as isize }
     let buf: [u8; 1024]
-    let lineLen: usize = stringToBytes(line, &buf[0], 1024 as usize)
+    lineLen: usize := stringToBytes(line, &buf[0], 1024 as usize)
     if lineLen == 0 as usize { return 0 as isize }
 
-    let cur: usize = 0 as usize
-    let firstTok: string = noeParseToken(&buf[0], lineLen, &cur)
+    cur: usize := 0 as usize
+    firstTok: string := noeParseToken(&buf[0], lineLen, &cur)
     if firstTok == "" || firstTok == ";" { return 0 as isize }
 
     if firstTok == "db" {
-        let dbName: string = noeParseToken(&buf[0], lineLen, &cur)
+        dbName: string := noeParseToken(&buf[0], lineLen, &cur)
         if dbName != "" {
             db.name = dbName
         }
@@ -1372,32 +1372,32 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
     }
 
     if firstTok == "table" {
-        let tblName: string = noeParseToken(&buf[0], lineLen, &cur)
+        tblName: string := noeParseToken(&buf[0], lineLen, &cur)
         if tblName == "" { return -1 as isize }
-        let tIdx: isize = noeCreateTable(db, tblName)
+        tIdx: isize := noeCreateTable(db, tblName)
         if tIdx < 0 as isize { return tIdx }
 
-        let openBrace: string = noeParseToken(&buf[0], lineLen, &cur)
+        openBrace: string := noeParseToken(&buf[0], lineLen, &cur)
         while cur < lineLen {
-            let fName: string = noeParseToken(&buf[0], lineLen, &cur)
+            fName: string := noeParseToken(&buf[0], lineLen, &cur)
             if fName == "" || fName == "}" { break }
             if fName == "," { continue }
-            let colon: string = noeParseToken(&buf[0], lineLen, &cur)
-            let fType: string = noeParseToken(&buf[0], lineLen, &cur)
-            let kind: int = noeTypeInt()
+            colon: string := noeParseToken(&buf[0], lineLen, &cur)
+            fType: string := noeParseToken(&buf[0], lineLen, &cur)
+            kind: int := noeTypeInt()
             if fType == "text" { kind = noeTypeText() }
             else if fType == "bool" { kind = noeTypeBool() }
 
-            let req: bool = false
-            let unq: bool = false
-            let isK: bool = false
-            let isA: bool = false
-            let hasD: bool = false
-            let dInt: i64 = 0 as i64
-            let dBool: bool = false
+            req: bool := false
+            unq: bool := false
+            isK: bool := false
+            isA: bool := false
+            hasD: bool := false
+            dInt: i64 := 0 as i64
+            dBool: bool := false
 
             while cur < lineLen {
-                let modTok: string = noeParseToken(&buf[0], lineLen, &cur)
+                modTok: string := noeParseToken(&buf[0], lineLen, &cur)
                 if modTok == "" || modTok == "," || modTok == "}" {
                     if modTok == "}" { cur = lineLen }
                     break
@@ -1407,7 +1407,7 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
                 else if modTok == "key" { isK = true; req = true }
                 else if modTok == "auto" { isA = true; req = true }
                 else if modTok == "=" {
-                    let defVal: string = noeParseToken(&buf[0], lineLen, &cur)
+                    defVal: string := noeParseToken(&buf[0], lineLen, &cur)
                     hasD = true
                     if kind == noeTypeInt() { dInt = noeParseI64(defVal) }
                     else if kind == noeTypeBool() { dBool = (defVal == "true") }
@@ -1415,7 +1415,7 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
             }
             noeAddField(db, tIdx as usize, fName, kind, req, unq, isK, isA, "")
             if hasD {
-                let fCount: usize = db.tables[tIdx as usize].fieldCount
+                fCount: usize := db.tables[tIdx as usize].fieldCount
                 db.tables[tIdx as usize].fields[fCount - 1 as usize].hasDefault = true
                 db.tables[tIdx as usize].fields[fCount - 1 as usize].defaultInt = dInt
                 db.tables[tIdx as usize].fields[fCount - 1 as usize].defaultBool = dBool
@@ -1429,17 +1429,17 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
     }
 
     // Otherwise, firstTok is table name
-    let tIdx: isize = noeFindTable(db, firstTok)
+    tIdx: isize := noeFindTable(db, firstTok)
     if tIdx < 0 as isize {
         return -1 as isize // Unknown table
     }
     let t: *NoeTableData = &db.tables[tIdx as usize]
 
-    let actionTok: string = noeParseToken(&buf[0], lineLen, &cur)
+    actionTok: string := noeParseToken(&buf[0], lineLen, &cur)
     if actionTok == "add" {
-        let openBrace: string = noeParseToken(&buf[0], lineLen, &cur)
+        openBrace: string := noeParseToken(&buf[0], lineLen, &cur)
         let rowCells: [NoeRowCell; 16]
-        let c: usize = 0 as usize
+        c: usize := 0 as usize
         while c < t.fieldCount {
             rowCells[c].isNull = true
             rowCells[c].intVal = 0 as i64
@@ -1454,14 +1454,14 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
         }
 
         while cur < lineLen {
-            let colName: string = noeParseToken(&buf[0], lineLen, &cur)
+            colName: string := noeParseToken(&buf[0], lineLen, &cur)
             if colName == "" || colName == "}" { break }
             if colName == "," { continue }
-            let sep: string = noeParseToken(&buf[0], lineLen, &cur)
-            let valStr: string = noeParseToken(&buf[0], lineLen, &cur)
+            sep: string := noeParseToken(&buf[0], lineLen, &cur)
+            valStr: string := noeParseToken(&buf[0], lineLen, &cur)
 
-            let colIdx: isize = -1 as isize
-            let f: usize = 0 as usize
+            colIdx: isize := -1 as isize
+            f: usize := 0 as usize
             while f < t.fieldCount {
                 if t.fields[f].name == colName {
                     colIdx = f as isize
@@ -1472,7 +1472,7 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
 
             if colIdx >= 0 as isize {
                 rowCells[colIdx as usize].isNull = false
-                let k: int = t.fields[colIdx as usize].kind
+                k: int := t.fields[colIdx as usize].kind
                 if k == noeTypeInt() {
                     rowCells[colIdx as usize].intVal = noeParseI64(valStr)
                 } else if k == noeTypeBool() {
@@ -1490,13 +1490,13 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
     }
 
     if actionTok == "where" {
-        let condCol: string = noeParseToken(&buf[0], lineLen, &cur)
-        let opEq: string = noeParseToken(&buf[0], lineLen, &cur)
-        let condVal: string = noeParseToken(&buf[0], lineLen, &cur)
-        let nextVerb: string = noeParseToken(&buf[0], lineLen, &cur)
+        condCol: string := noeParseToken(&buf[0], lineLen, &cur)
+        opEq: string := noeParseToken(&buf[0], lineLen, &cur)
+        condVal: string := noeParseToken(&buf[0], lineLen, &cur)
+        nextVerb: string := noeParseToken(&buf[0], lineLen, &cur)
 
-        let colIdx: isize = -1 as isize
-        let f: usize = 0 as usize
+        colIdx: isize := -1 as isize
+        f: usize := 0 as usize
         while f < t.fieldCount {
             if t.fields[f].name == condCol {
                 colIdx = f as isize
@@ -1508,10 +1508,10 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
 
         if nextVerb == "delete" {
             if opEq != "==" { return -1 as isize }
-            let r: usize = 0 as usize
+            r: usize := 0 as usize
             while r < t.rowCount {
                 let cell: *NoeRowCell = &t.cells[r * 16 as usize + colIdx as usize]
-                let matchCond: bool = false
+                matchCond: bool := false
                 if !cell.isNull {
                     if t.fields[colIdx as usize].kind == noeTypeInt() && cell.intVal == noeParseI64(condVal) {
                         matchCond = true
@@ -1520,7 +1520,7 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
                     }
                 }
                 if matchCond {
-                    let delRes: isize = noeDeleteRow(db, tIdx as usize, r)
+                    delRes: isize := noeDeleteRow(db, tIdx as usize, r)
                     if delRes < 0 as isize { return delRes }
                 } else {
                     r = r + 1 as usize
@@ -1530,12 +1530,12 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
         }
 
         if nextVerb == "set" {
-            let setCol: string = noeParseToken(&buf[0], lineLen, &cur)
-            let eqTok: string = noeParseToken(&buf[0], lineLen, &cur)
-            let setVal: string = noeParseToken(&buf[0], lineLen, &cur)
+            setCol: string := noeParseToken(&buf[0], lineLen, &cur)
+            eqTok: string := noeParseToken(&buf[0], lineLen, &cur)
+            setVal: string := noeParseToken(&buf[0], lineLen, &cur)
 
-            let setIdx: isize = -1 as isize
-            let sf: usize = 0 as usize
+            setIdx: isize := -1 as isize
+            sf: usize := 0 as usize
             while sf < t.fieldCount {
                 if t.fields[sf].name == setCol {
                     setIdx = sf as isize
@@ -1551,7 +1551,7 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
             replacement.intVal = 0 as i64
             replacement.boolVal = false
             replacement.textVal = ""
-            let kind: int = t.fields[setIdx as usize].kind
+            kind: int := t.fields[setIdx as usize].kind
             if kind == noeTypeInt() { replacement.intVal = noeParseI64(setVal) }
             else if kind == noeTypeBool() {
                 if setVal != "true" && setVal != "false" { return -1 as isize }
@@ -1559,18 +1559,18 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
             } else if kind == noeTypeText() { replacement.textVal = setVal }
             else { return -1 as isize }
             let matched: [usize; 512]
-            let n: usize = 0 as usize
-            let r: usize = 0 as usize
+            n: usize := 0 as usize
+            r: usize := 0 as usize
             while r < t.rowCount {
                 let cell: *NoeRowCell = &t.cells[r * 16 as usize + colIdx as usize]
-                let matchCond: bool = false
+                matchCond: bool := false
                 if !cell.isNull {
                     if t.fields[colIdx as usize].kind == noeTypeInt() && cell.intVal == noeParseI64(condVal) { matchCond = true }
                     else if t.fields[colIdx as usize].kind == noeTypeText() && cell.textVal == condVal { matchCond = true }
                     else if t.fields[colIdx as usize].kind == noeTypeBool() && ((condVal == "true" && cell.boolVal) || (condVal == "false" && !cell.boolVal)) { matchCond = true }
                 }
                 if matchCond {
-                    let checked: isize = noeValidateCellUpdate(db, tIdx as usize, r, setIdx as usize, &replacement)
+                    checked: isize := noeValidateCellUpdate(db, tIdx as usize, r, setIdx as usize, &replacement)
                     if checked < 0 as isize { return checked }
                     if n >= 512 as usize { return -1 as isize }
                     matched[n] = r
@@ -1595,7 +1595,7 @@ export function noeExecuteStatement(db: *NoeDatabaseState, line: string): isize 
 // RBAC Security & Multi-Tenant Authorized CRUD Execution
 // ----------------------------------------------------------------------------
 
-export function noeExecuteSecured(db: *NoeDatabaseState, principal: *NoePrincipal, opType: int, scope: u64): isize {
+export fn noeExecuteSecured(db: *NoeDatabaseState, principal: *NoePrincipal, opType: int, scope: u64): isize {
     if !noeAuthenticated(principal) {
         return -401 as isize // Unauthorized / unauthenticated
     }
@@ -1605,20 +1605,20 @@ export function noeExecuteSecured(db: *NoeDatabaseState, principal: *NoePrincipa
     return 0 as isize
 }
 
-export function noeSecuredInsertRow(db: *NoeDatabaseState, principal: *NoePrincipal, scope: u64, tableIdx: usize, row: []NoeRowCell): isize {
-    let authRes: isize = noeExecuteSecured(db, principal, 2, scope)
+export fn noeSecuredInsertRow(db: *NoeDatabaseState, principal: *NoePrincipal, scope: u64, tableIdx: usize, row: []NoeRowCell): isize {
+    authRes: isize := noeExecuteSecured(db, principal, 2, scope)
     if authRes < 0 as isize { return authRes }
     return noeInsertRow(db, tableIdx, row)
 }
 
-export function noeSecuredDeleteRow(db: *NoeDatabaseState, principal: *NoePrincipal, scope: u64, tableIdx: usize, rowIdx: usize): isize {
-    let authRes: isize = noeExecuteSecured(db, principal, 4, scope)
+export fn noeSecuredDeleteRow(db: *NoeDatabaseState, principal: *NoePrincipal, scope: u64, tableIdx: usize, rowIdx: usize): isize {
+    authRes: isize := noeExecuteSecured(db, principal, 4, scope)
     if authRes < 0 as isize { return authRes }
     return noeDeleteRow(db, tableIdx, rowIdx)
 }
 
-export function noeSecuredSelectCell(db: *NoeDatabaseState, principal: *NoePrincipal, scope: u64, tableIdx: usize, rowIdx: usize, colIdx: usize): *NoeRowCell {
-    let authRes: isize = noeExecuteSecured(db, principal, 1, scope)
+export fn noeSecuredSelectCell(db: *NoeDatabaseState, principal: *NoePrincipal, scope: u64, tableIdx: usize, rowIdx: usize, colIdx: usize): *NoeRowCell {
+    authRes: isize := noeExecuteSecured(db, principal, 1, scope)
     if authRes < 0 as isize { return null }
     if tableIdx >= db.tableCount || rowIdx >= db.tables[tableIdx].rowCount || colIdx >= db.tables[tableIdx].fieldCount {
         return null
@@ -1627,7 +1627,7 @@ export function noeSecuredSelectCell(db: *NoeDatabaseState, principal: *NoePrinc
 }
 
 // Preflight a single cell replacement before mutating any visible row.
-export function noeValidateCellUpdate(db: *NoeDatabaseState, tableIdx: usize, rowIdx: usize, colIdx: usize, val: *NoeRowCell): isize {
+export fn noeValidateCellUpdate(db: *NoeDatabaseState, tableIdx: usize, rowIdx: usize, colIdx: usize, val: *NoeRowCell): isize {
     if db == null || val == null || tableIdx >= db.tableCount { return -1 as isize }
     let t: *NoeTableData = &db.tables[tableIdx]
     if rowIdx >= t.rowCount || colIdx >= t.fieldCount { return -1 as isize }
@@ -1635,10 +1635,10 @@ export function noeValidateCellUpdate(db: *NoeDatabaseState, tableIdx: usize, ro
     if f.isKey || f.auto { return -304 as isize }
     if f.required && val.isNull { return -202 as isize }
     if !val.isNull && f.kind == noeTypeText() && textLength(val.textVal) > 512 as usize { return -303 as isize }
-    let fk: isize = noeValidateForeignKey(db, tableIdx, colIdx, val)
+    fk: isize := noeValidateForeignKey(db, tableIdx, colIdx, val)
     if fk < 0 as isize { return fk }
     if f.unique && !val.isNull {
-        let r: usize = 0 as usize
+        r: usize := 0 as usize
         while r < t.rowCount {
             let existing: *NoeRowCell = &t.cells[r * 16 as usize + colIdx]
             if r != rowIdx && !existing.isNull {
@@ -1652,13 +1652,13 @@ export function noeValidateCellUpdate(db: *NoeDatabaseState, tableIdx: usize, ro
     return 0 as isize
 }
 
-export function noeSecuredUpdateCell(db: *NoeDatabaseState, principal: *NoePrincipal, scope: u64, tableIdx: usize, rowIdx: usize, colIdx: usize, val: NoeRowCell): isize {
-    let authRes: isize = noeExecuteSecured(db, principal, 3, scope)
+export fn noeSecuredUpdateCell(db: *NoeDatabaseState, principal: *NoePrincipal, scope: u64, tableIdx: usize, rowIdx: usize, colIdx: usize, val: NoeRowCell): isize {
+    authRes: isize := noeExecuteSecured(db, principal, 3, scope)
     if authRes < 0 as isize { return authRes }
     if tableIdx >= db.tableCount || rowIdx >= db.tables[tableIdx].rowCount || colIdx >= db.tables[tableIdx].fieldCount {
         return -1 as isize
     }
-    let checked: isize = noeValidateCellUpdate(db, tableIdx, rowIdx, colIdx, &val)
+    checked: isize := noeValidateCellUpdate(db, tableIdx, rowIdx, colIdx, &val)
     if checked < 0 as isize { return checked }
     db.tables[tableIdx].cells[rowIdx * 16 as usize + colIdx] = val
     return 0 as isize

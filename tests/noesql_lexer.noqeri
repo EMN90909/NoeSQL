@@ -1,5 +1,5 @@
 import "../Database/noesql_lexer.noqeri"
-function require(ok: bool): void {
+fn require(ok: bool): void {
     if !ok {
         let invalid: *u8 = 0 as *u8
         print(invalid[0])

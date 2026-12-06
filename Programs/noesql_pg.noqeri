@@ -1,18 +1,18 @@
 import "../Database/noesql_pg.noqeri"
 import "../../Noqeri/Lib/std/env.noqeri"
 
-function main(): void {
+fn main(): void {
     if !env_bool("NOESQL_PG_ALLOW_LOCAL", false) {
         print("ERROR: set NOESQL_PG_ALLOW_LOCAL=1 to opt in to a local development listener")
         return
     }
-    let path: string = env_get("NOESQL_DB_PATH")
-    let port: i64 = 0 as i64
+    path: string := env_get("NOESQL_DB_PATH")
+    port: i64 := 0 as i64
     if !noeDualParseInteger(env_get_or("NOESQL_PG_PORT", "55432"), &port) || port <= 0 as i64 || port > 65535 as i64 {
         print("ERROR: invalid NOESQL_PG_PORT")
         return
     }
-    let status: isize = noePgServe(path, port as u32, env_get_or("NOESQL_PG_USER", "noesql"),
+    status: isize := noePgServe(path, port as u32, env_get_or("NOESQL_PG_USER", "noesql"),
         env_get_or("NOESQL_PG_DATABASE", "noesql"), env_get("NOESQL_PG_PASSWORD"))
     if status != 0 as isize {
         print("ERROR: PostgreSQL listener failed: " + noeIntToString(status as i64))

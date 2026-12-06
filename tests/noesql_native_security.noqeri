@@ -2,7 +2,7 @@ import "../Database/noesql_isolation.noqeri"
 import "../Database/noesql_auth.noqeri"
 import "../Database/noesql_limits.noqeri"
 
-function require(ok: bool): void {
+fn require(ok: bool): void {
     if !ok {
         let fail: *u8 = 0 as *u8
         print(fail[0])
