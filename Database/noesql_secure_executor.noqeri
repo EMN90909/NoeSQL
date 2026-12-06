@@ -6,14 +6,14 @@ import "noesql_limits.noqeri"
 // Authorized entry point for the bounded NoeSQL executor. Keeping execution
 // state behind a single request pointer makes this path compatible with the
 // current x86-64 AOT backend while preventing argument-order ABI drift.
-record NoeAuthorizedExecutionRequest {
+struct NoeAuthorizedExecutionRequest {
     principal: *NoePrincipal
     scope: u64
     budget: *NoeBudget
     execution: *NoeExecutionRequest
 }
 
-export function noeExecuteAuthorized(req: *NoeAuthorizedExecutionRequest): isize {
+export fn noeExecuteAuthorized(req: *NoeAuthorizedExecutionRequest): isize {
     if req == null || req.execution == null || req.execution.plan == null || req.budget == null {
         return -30 as isize
     }

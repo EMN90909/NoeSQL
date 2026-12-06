@@ -3,9 +3,9 @@ import "../Adapters/MCP/http.noqeri"
 import "../../Noqeri/Lib/std/env.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
-function main(): void {
-    let path: string = env_get("NOESQL_DB_PATH")
-    let mode: string = env_get_or("NOESQL_MCP_TRANSPORT", "stdio")
+fn main(): void {
+    path: string := env_get("NOESQL_DB_PATH")
+    mode: string := env_get_or("NOESQL_MCP_TRANSPORT", "stdio")
     // Never accept a database path from JSON-RPC. Operator must select an
     // existing database; do not silently create a database for an AI client.
     if path == "" || !fs_exists(path + "/HEAD") { return }
@@ -13,8 +13,8 @@ function main(): void {
     noeMcpReadOnlyPolicy(&policy)
     policy.allowQuery = !env_bool("NOESQL_MCP_DISABLE_QUERY", false)
     policy.allowSchema = !env_bool("NOESQL_MCP_DISABLE_SCHEMA", false)
-    let port: i64 = 0 as i64
-    let token: string = ""
+    port: i64 := 0 as i64
+    token: string := ""
     if mode == "http" {
         if !env_bool("NOESQL_MCP_ALLOW_LOCAL_HTTP", false) { return }
         if !noeDualParseInteger(env_get_or("NOESQL_MCP_PORT", "8765"), &port) || port < 1 as i64 || port > 65535 as i64 { return }

@@ -1,0 +1,23 @@
+// Verify compact grammar 1.5 using the same runtime as the database suite.
+struct GrammarProbe {
+    value: int
+}
+fn grammar_double(value: int): int = value * 2
+fn grammar_check(ok: bool): void {
+    if !ok {
+        print("FAIL: Noqeri grammar 1.5")
+        let trap: *u8 = 0 as *u8
+        print(trap[0])
+    }
+}
+fn main(): void {
+    let probe: GrammarProbe
+    total: int := 0
+    for i in 1..=3 {
+        total = total + i
+    }
+    probe.value = grammar_double(total)
+    grammar_check(probe.value == 12)
+    print("PASS: Noqeri grammar 1.5")
+}
+main()

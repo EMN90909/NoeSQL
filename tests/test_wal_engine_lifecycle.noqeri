@@ -1,6 +1,6 @@
 import "../Database/noesql_wal_engine.noqeri"
 
-function assert_true(cond: bool, msg: string): void {
+fn assert_true(cond: bool, msg: string): void {
     if !cond {
         print("FATAL ERROR: " + msg)
         let trap: *u8 = 0 as *u8
@@ -8,21 +8,21 @@ function assert_true(cond: bool, msg: string): void {
     }
 }
 
-function main(): void {
+fn main(): void {
     print("=== Testing NoeSQL Multi-Process Daemon & Client-Server WAL Storage Engine ===")
 
-    let dbPath: string = "/tmp/test_wal_engine.noeql"
+    dbPath: string := "/tmp/test_wal_engine.noeql"
     fs_remove_tree(dbPath)
     fs_remove(dbPath + ".lck")
 
     // 1. Open engine and create base schema
     let engine: NoeWalEngine
-    let openRes: isize = noeWalEngineOpen(&engine, dbPath)
+    openRes: isize := noeWalEngineOpen(&engine, dbPath)
     assert_true(openRes == 0 as isize, "open wal engine")
     assert_true(fs_exists(dbPath + "/HEAD"), "HEAD exists")
     assert_true(fs_exists(dbPath + "/WAL.log"), "WAL.log exists")
 
-    let tIdx: isize = noeCreateTable(&engine.db, "inventory")
+    tIdx: isize := noeCreateTable(&engine.db, "inventory")
     assert_true(tIdx >= 0 as isize, "create table inventory")
     noeAddField(&engine.db, tIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
     noeAddField(&engine.db, tIdx as usize, "sku", noeTypeText(), true, false, false, false, "")
@@ -32,11 +32,11 @@ function main(): void {
     assert_true(noeWalEngineCheckpoint(&engine) == 0 as isize, "checkpoint schema")
 
     // 2. Perform 15 WAL transactions with genuine SHA-256 commit verification
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < 15 as usize {
         let tx: NoeWalTx
         assert_true(noeWalEngineBegin(&engine, &tx) == 0 as isize, "wal begin tx")
-        let stmt: string = "inventory add { sku: \"item_" + intToString(i as i64) + "\", qty: " + intToString((i * 10 as usize) as i64) + " }"
+        stmt: string := "inventory add { sku: \"item_" + intToString(i as i64) + "\", qty: " + intToString((i * 10 as usize) as i64) + " }"
         assert_true(noeWalEngineExecute(&engine, &tx, stmt) == 0 as isize, "wal execute tx")
         assert_true(noeWalEngineCommit(&engine, &tx) == 0 as isize, "wal commit tx")
         i = i + 1 as usize
@@ -45,7 +45,7 @@ function main(): void {
     assert_true(engine.db.tables[0].rowCount == 15 as usize, "15 rows inserted in memory")
 
     // 3. Test B-tree index lookup, update, and delete
-    let btreeRow: isize = noeBTreeSearch(&engine.primaryIndex, 5 as i64)
+    btreeRow: isize := noeBTreeSearch(&engine.primaryIndex, 5 as i64)
     assert_true(btreeRow >= 0 as isize, "btree index lookup succeeded")
     assert_true(noeBTreeUpdate(&engine.primaryIndex, 5 as i64, 42 as usize), "btree index update succeeded")
     assert_true(noeBTreeSearch(&engine.primaryIndex, 5 as i64) == 42 as isize, "btree index updated row returned")
@@ -60,7 +60,7 @@ function main(): void {
 
     // 5. Cold Reopen from disk: must verify cryptographic SHA-256 hashes and replay all 15 transactions!
     let recovered: NoeWalEngine
-    let recOpenRes: isize = noeWalEngineOpen(&recovered, dbPath)
+    recOpenRes: isize := noeWalEngineOpen(&recovered, dbPath)
     assert_true(recOpenRes == 0 as isize, "cold reopen with uncheckpointed WAL")
     assert_true(recovered.db.tableCount == 1 as usize, "table count 1")
     assert_true(recovered.db.tables[0].name == "inventory", "table name inventory")
@@ -77,7 +77,7 @@ function main(): void {
     // Append an uncommitted transaction (BEGIN + IMAGE with no COMMIT) to simulate a crash mid-write
     let tx16: NoeWalTx
     assert_true(noeWalEngineBegin(&recovered, &tx16) == 0 as isize, "begin tx 16")
-    let s16: string = "inventory add { sku: \"torn_item\", qty: -999 }"
+    s16: string := "inventory add { sku: \"torn_item\", qty: -999 }"
     assert_true(noeWalEngineExecute(&recovered, &tx16, s16) == 0 as isize, "exec tx 16")
     // Intentionally DO NOT commit! Hard close simulating SIGKILL before commit:
     file_close(recovered.walFd)

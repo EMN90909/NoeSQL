@@ -27,7 +27,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: EMN90909/Noqeri
-          ref: main
+          # Noqeri v0.1.5.6, grammar 1.5 (immutable compiler snapshot)
+          ref: 726c5b77452f89646aaf8f790e9dda05f4fe940e
           path: .ci-noqeri
 
       - name: Link Noqeri for Ecosystem Path Resolution

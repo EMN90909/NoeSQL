@@ -8,9 +8,9 @@ module noqeri.database.noesql.wal
 // directory fsync. Host services are for cryptographic hash and filesystem;
 // format and replay policy remain Noqeri-owned. No dynamic allocation.
 
-extern function noeHostSha256(source: *u8, length: usize, digest: *u8, capacity: usize): isize
+extern fn noeHostSha256(source: *u8, length: usize, digest: *u8, capacity: usize): isize
 
-record NoeWalFrame {
+struct NoeWalFrame {
     kind: int
     transaction: u64
     sequence: u32
@@ -19,7 +19,7 @@ record NoeWalFrame {
     end: usize
 }
 
-record NoeWalRecovery {
+struct NoeWalRecovery {
     status: int
     transaction: u64
     imageStart: usize
@@ -27,19 +27,19 @@ record NoeWalRecovery {
     frames: usize
 }
 
-export function noeWalHeaderSize(): usize { return 56 as usize }
-export function noeWalMaximumImage(): usize { return 16777216 as usize }
-export function noeWalBegin(): int { return 1 }
-export function noeWalImage(): int { return 2 }
-export function noeWalCommit(): int { return 3 }
-export function noeWalFoundCommit(): int { return 1 }
-export function noeWalUncommitted(): int { return 0 }
-export function noeWalCorrupt(): int { return -1 }
+export fn noeWalHeaderSize(): usize { return 56 as usize }
+export fn noeWalMaximumImage(): usize { return 16777216 as usize }
+export fn noeWalBegin(): int { return 1 }
+export fn noeWalImage(): int { return 2 }
+export fn noeWalCommit(): int { return 3 }
+export fn noeWalFoundCommit(): int { return 1 }
+export fn noeWalUncommitted(): int { return 0 }
+export fn noeWalCorrupt(): int { return -1 }
 
-export function noeWalChainHash(currentDigest: *u8, payload: *u8, payloadLen: usize, outDigest: *u8): isize {
+export fn noeWalChainHash(currentDigest: *u8, payload: *u8, payloadLen: usize, outDigest: *u8): isize {
     let buf: [u8; 4128]
     if payloadLen > 4096 as usize { return -1 as isize }
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < 32 as usize {
         buf[i] = currentDigest[i]
         i = i + 1 as usize
@@ -52,14 +52,14 @@ export function noeWalChainHash(currentDigest: *u8, payload: *u8, payloadLen: us
     return noeHostSha256(&buf[0], 32 as usize + payloadLen, outDigest, 32 as usize)
 }
 
-export function noeWalComputeSha256(source: *u8, length: usize, digest: *u8, capacity: usize): isize {
+export fn noeWalComputeSha256(source: *u8, length: usize, digest: *u8, capacity: usize): isize {
     return noeHostSha256(source, length, digest, capacity)
 }
 
-export function noeWalPutNumber(bytes: []u8, at: usize, count: usize, value: u64): bool {
+export fn noeWalPutNumber(bytes: []u8, at: usize, count: usize, value: u64): bool {
     if at > len(bytes) || count > len(bytes) - at { return false }
-    let n: u64 = value
-    let i: usize = 0 as usize
+    n: u64 := value
+    i: usize := 0 as usize
     while i < count {
         bytes[at + i] = (n % 256 as u64) as u8
         n = n / 256 as u64
@@ -68,9 +68,9 @@ export function noeWalPutNumber(bytes: []u8, at: usize, count: usize, value: u64
     return n == 0 as u64
 }
 
-export function noeWalGetNumber(bytes: []u8, at: usize, count: usize): u64 {
-    let n: u64 = 0 as u64
-    let i: usize = count
+export fn noeWalGetNumber(bytes: []u8, at: usize, count: usize): u64 {
+    n: u64 := 0 as u64
+    i: usize := count
     while i > 0 as usize {
         i = i - 1 as usize
         n = n * 256 as u64 + bytes[at + i] as u64
@@ -78,7 +78,7 @@ export function noeWalGetNumber(bytes: []u8, at: usize, count: usize): u64 {
     return n
 }
 
-export function noeWalEncodeFrame(target: []u8, scratch: []u8, kind: int, transaction: u64, sequence: u32, payload: []u8): isize {
+export fn noeWalEncodeFrame(target: []u8, scratch: []u8, kind: int, transaction: u64, sequence: u32, payload: []u8): isize {
     if kind < noeWalBegin() || kind > noeWalCommit() || transaction == 0 as u64 { return -1 as isize }
     if len(payload) > noeWalMaximumImage() || len(payload) > 4294967295 as usize { return -2 as isize }
     if len(target) < 56 as usize || len(payload) > len(target) - 56 as usize { return -3 as isize }
@@ -95,7 +95,7 @@ export function noeWalEncodeFrame(target: []u8, scratch: []u8, kind: int, transa
     if !noeWalPutNumber(target, 16 as usize, 4 as usize, sequence as u64) { return -5 as isize }
     if !noeWalPutNumber(target, 20 as usize, 4 as usize, len(payload) as u64) { return -5 as isize }
 
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < 24 as usize { scratch[i] = target[i] i = i + 1 as usize }
     i = 0 as usize
     while i < len(payload) {
@@ -108,24 +108,24 @@ export function noeWalEncodeFrame(target: []u8, scratch: []u8, kind: int, transa
 }
 
 // Return 1 for an incomplete, uncommitted tail; negative for corruption.
-export function noeWalDecodeFrame(source: []u8, offset: usize, scratch: []u8, out: *NoeWalFrame): isize {
+export fn noeWalDecodeFrame(source: []u8, offset: usize, scratch: []u8, out: *NoeWalFrame): isize {
     if out == null || offset > len(source) { return -1 as isize }
     if len(source) - offset < 56 as usize { return 1 as isize }
     if source[offset] != 78 as u8 || source[offset + 1 as usize] != 87 as u8 || source[offset + 2 as usize] != 65 as u8 || source[offset + 3 as usize] != 76 as u8 { return -2 as isize }
     if noeWalGetNumber(source, offset + 4 as usize, 2 as usize) != 1 as u64 || source[offset + 7 as usize] != 0 as u8 { return -3 as isize }
-    let size: usize = noeWalGetNumber(source, offset + 20 as usize, 4 as usize) as usize
+    size: usize := noeWalGetNumber(source, offset + 20 as usize, 4 as usize) as usize
     if size > noeWalMaximumImage() { return -4 as isize }
     if size > len(source) - offset - 56 as usize { return 1 as isize }
     if len(scratch) < 24 as usize || size > len(scratch) - 24 as usize { return -5 as isize }
 
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < 24 as usize { scratch[i] = source[offset + i] i = i + 1 as usize }
     i = 0 as usize
     while i < size { scratch[24 as usize + i] = source[offset + 56 as usize + i] i = i + 1 as usize }
     let hash: [u8; 32]
     if noeHostSha256(&scratch[0], 24 as usize + size, &hash[0], 32 as usize) != 0 as isize { return -6 as isize }
     i = 0 as usize
-    let mismatch: u8 = 0 as u8
+    mismatch: u8 := 0 as u8
     while i < 32 as usize {
         if hash[i] != source[offset + 24 as usize + i] { mismatch = 1 as u8 }
         i = i + 1 as usize
@@ -146,23 +146,23 @@ export function noeWalDecodeFrame(source: []u8, offset: usize, scratch: []u8, ou
 //   1: Successfully scanned and cryptographically verified a committed transaction.
 //   0: Clean end of log or uncommitted tail (writer interrupted before commit).
 //  <0: Corrupted frame or cryptographic hash mismatch.
-export function noeWalScanNext(source: []u8, fromOffset: usize, scratch: []u8, outTx: *u64, outImageStart: *usize, outImageLen: *usize, outNextOffset: *usize): int {
-    let currOffset: usize = fromOffset
+export fn noeWalScanNext(source: []u8, fromOffset: usize, scratch: []u8, outTx: *u64, outImageStart: *usize, outImageLen: *usize, outNextOffset: *usize): int {
+    currOffset: usize := fromOffset
     while currOffset < len(source) {
         // 1. Decode BEGIN frame
         let fBegin: NoeWalFrame
-        let stBegin: isize = noeWalDecodeFrame(source, currOffset, scratch, &fBegin)
+        stBegin: isize := noeWalDecodeFrame(source, currOffset, scratch, &fBegin)
         if stBegin == 1 as isize { return 0 } // incomplete tail
         if stBegin < 0 as isize { return stBegin as int }
         if fBegin.kind != noeWalBegin() || fBegin.sequence != 0 as u32 || fBegin.transaction == 0 as u64 {
             return -20
         }
-        let txId: u64 = fBegin.transaction
+        txId: u64 := fBegin.transaction
 
         // 2. Decode IMAGE frame
         if fBegin.end >= len(source) { return 0 }
         let fImage: NoeWalFrame
-        let stImage: isize = noeWalDecodeFrame(source, fBegin.end, scratch, &fImage)
+        stImage: isize := noeWalDecodeFrame(source, fBegin.end, scratch, &fImage)
         if stImage == 1 as isize { return 0 }
         if stImage < 0 as isize { return stImage as int }
 
@@ -179,7 +179,7 @@ export function noeWalScanNext(source: []u8, fromOffset: usize, scratch: []u8, o
         // 3. Decode COMMIT frame
         if fImage.end >= len(source) { return 0 }
         let fCommit: NoeWalFrame
-        let stCommit: isize = noeWalDecodeFrame(source, fImage.end, scratch, &fCommit)
+        stCommit: isize := noeWalDecodeFrame(source, fImage.end, scratch, &fCommit)
         if stCommit == 1 as isize { return 0 } // incomplete commit frame
         if stCommit < 0 as isize { return stCommit as int }
 
@@ -198,7 +198,7 @@ export function noeWalScanNext(source: []u8, fromOffset: usize, scratch: []u8, o
         if noeHostSha256(&source[fImage.payloadStart], fImage.payloadSize, &digest[0], 32 as usize) != 0 as isize {
             return -23
         }
-        let i: usize = 0 as usize
+        i: usize := 0 as usize
         while i < 32 as usize {
             if digest[i] != source[fCommit.payloadStart + i] {
                 return -24 // Commit digest mismatch: data corruption or counterfeit commit!
@@ -216,7 +216,7 @@ export function noeWalScanNext(source: []u8, fromOffset: usize, scratch: []u8, o
 }
 
 // Multi-transaction recovery verification
-export function noeWalRecover(source: []u8, scratch: []u8, out: *NoeWalRecovery): isize {
+export fn noeWalRecover(source: []u8, scratch: []u8, out: *NoeWalRecovery): isize {
     if out == null || len(source) > noeWalMaximumImage() + 232 as usize { return -1 as isize }
     out.status = noeWalUncommitted()
     out.transaction = 0 as u64
@@ -224,16 +224,16 @@ export function noeWalRecover(source: []u8, scratch: []u8, out: *NoeWalRecovery)
     out.imageLength = 0 as usize
     out.frames = 0 as usize
 
-    let offset: usize = 0 as usize
-    let txCount: usize = 0 as usize
+    offset: usize := 0 as usize
+    txCount: usize := 0 as usize
 
     while offset < len(source) {
-        let txId: u64 = 0 as u64
-        let imgStart: usize = 0 as usize
-        let imgLen: usize = 0 as usize
-        let nextOff: usize = 0 as usize
+        txId: u64 := 0 as u64
+        imgStart: usize := 0 as usize
+        imgLen: usize := 0 as usize
+        nextOff: usize := 0 as usize
 
-        let st: int = noeWalScanNext(source, offset, scratch, &txId, &imgStart, &imgLen, &nextOff)
+        st: int := noeWalScanNext(source, offset, scratch, &txId, &imgStart, &imgLen, &nextOff)
         if st == 1 {
             // Committed transaction verified
             txCount = txCount + 1 as usize

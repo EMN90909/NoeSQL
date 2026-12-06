@@ -2,7 +2,7 @@ import "../Database/noesql_engine.noqeri"
 import "../../Noqeri/Lib/std/file.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
-function assert_true(cond: bool, msg: string): void {
+fn assert_true(cond: bool, msg: string): void {
     if !cond {
         print("ASSERTION FAILED: " + msg)
         let trap: *u8 = 0 as *u8
@@ -10,10 +10,10 @@ function assert_true(cond: bool, msg: string): void {
     }
 }
 
-function main(): void {
+fn main(): void {
     print("=== Testing Power-loss Durability, fsync, and Cold Recovery ===")
 
-    let dbPath: string = "tmp_durability_test_db"
+    dbPath: string := "tmp_durability_test_db"
     fs_remove_tree(dbPath)
     fs_remove(dbPath + ".lck")
 
@@ -21,7 +21,7 @@ function main(): void {
     let db: NoeDatabaseState
     noeEngineInit(&db, "durability_test")
 
-    let tIdx: isize = noeCreateTable(&db, "accounts")
+    tIdx: isize := noeCreateTable(&db, "accounts")
     assert_true(tIdx >= 0 as isize, "create accounts table")
     noeAddField(&db, tIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
     noeAddField(&db, tIdx as usize, "balance", noeTypeInt(), true, false, false, false, "")
@@ -57,8 +57,8 @@ function main(): void {
 
     // SIMULATE POWER LOSS / PARTIAL COMMIT INTERRUPT:
     // Create an uncommitted partial HEAD.tmp representing a crash before atomic commit
-    let crashTmp: string = dbPath + "/HEAD.tmp"
-    let tmpH: isize = file_open_replace(crashTmp)
+    crashTmp: string := dbPath + "/HEAD.tmp"
+    tmpH: isize := file_open_replace(crashTmp)
     let garbage: [u8; 8] = [255 as u8, 255 as u8, 255 as u8, 255 as u8, 255 as u8, 255 as u8, 255 as u8, 255 as u8]
     file_write_all(tmpH as usize, slice(garbage))
     file_close(tmpH as usize)

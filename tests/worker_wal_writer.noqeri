@@ -1,42 +1,42 @@
 import "../Database/noesql_wal_engine.noqeri"
 import "../../Noqeri/Lib/std/env.noqeri"
 
-function main(): void {
-    let dbPath: string = "tmp_concurrent_wal_db"
+fn main(): void {
+    dbPath: string := "tmp_concurrent_wal_db"
 
     let engine: NoeWalEngine
-    let openRes: isize = noeWalEngineOpen(&engine, dbPath)
+    openRes: isize := noeWalEngineOpen(&engine, dbPath)
     if openRes != 0 as isize {
         print("OPEN_FAILED")
         return
     }
 
-    let tIdx: isize = noeFindTable(&engine.db, "events")
+    tIdx: isize := noeFindTable(&engine.db, "events")
     if tIdx < 0 as isize {
         tIdx = noeCreateTable(&engine.db, "events")
         noeAddField(&engine.db, tIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
         noeAddField(&engine.db, tIdx as usize, "data", noeTypeInt(), true, false, false, false, "")
     }
 
-    let wStr: string = env_get_or("WORKER_ID", "1")
-    let wId: i64 = noeParseI64(wStr)
+    wStr: string := env_get_or("WORKER_ID", "1")
+    wId: i64 := noeParseI64(wStr)
 
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < 5 as usize {
         let tx: NoeWalTx
-        let bRes: isize = noeWalEngineBegin(&engine, &tx)
+        bRes: isize := noeWalEngineBegin(&engine, &tx)
         if bRes != 0 as isize { print("BEGIN_FAILED") return }
 
-        let val: i64 = wId * 100 as i64 + (i as i64)
-        let stmt: string = "events add { data: " + intToString(val) + " }"
-        let eRes: isize = noeWalEngineExecute(&engine, &tx, stmt)
+        val: i64 := wId * 100 as i64 + (i as i64)
+        stmt: string := "events add { data: " + intToString(val) + " }"
+        eRes: isize := noeWalEngineExecute(&engine, &tx, stmt)
         if eRes != 0 as isize {
             noeWalEngineRollback(&engine, &tx)
             print("EXEC_FAILED")
             return
         }
 
-        let cRes: isize = noeWalEngineCommit(&engine, &tx)
+        cRes: isize := noeWalEngineCommit(&engine, &tx)
         if cRes != 0 as isize {
             print("COMMIT_FAILED")
             return

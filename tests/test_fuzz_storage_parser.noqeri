@@ -3,7 +3,7 @@ import "../Database/noesql_lexer.noqeri"
 import "../../Noqeri/Lib/std/file.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 
-function assert_true(cond: bool, msg: string): void {
+fn assert_true(cond: bool, msg: string): void {
     if !cond {
         print("ASSERTION FAILED: " + msg)
         let trap: *u8 = 0 as *u8
@@ -12,17 +12,17 @@ function assert_true(cond: bool, msg: string): void {
 }
 
 // Simple deterministic LCG random generator
-record LcgRng {
+struct LcgRng {
     seed: u64
 }
 
-function rngNext(rng: *LcgRng): u8 {
+fn rngNext(rng: *LcgRng): u8 {
     rng.seed = (rng.seed * (6364136223846793005 as u64) + (1442695040888963407 as u64))
-    let upper: u64 = rng.seed / (4294967296 as u64)
+    upper: u64 := rng.seed / (4294967296 as u64)
     return (upper % (256 as u64)) as u8
 }
 
-function main(): void {
+fn main(): void {
     print("=== Fuzz Testing Parser & Storage (Corrupted Mutations & Invariants) ===")
 
     let rng: LcgRng
@@ -33,10 +33,10 @@ function main(): void {
     // ------------------------------------------------------------------------
     print("Fuzzing lexer with randomized and adversarial byte streams...")
     let fuzzedBuf: [u8; 128]
-    let iter: usize = 0 as usize
+    iter: usize := 0 as usize
     while iter < 200 as usize {
-        let len: usize = (rngNext(&rng) % 120 as u8) as usize
-        let b: usize = 0 as usize
+        len: usize := (rngNext(&rng) % 120 as u8) as usize
+        b: usize := 0 as usize
         while b < len {
             fuzzedBuf[b] = rngNext(&rng)
             b = b + 1 as usize
@@ -46,9 +46,9 @@ function main(): void {
         let cur: NoeCursor
         noeCursorInit(&cur)
         let tok: NoeToken
-        let step: usize = 0 as usize
+        step: usize := 0 as usize
         while step < 100 as usize {
-            let kind: int = noeNextToken(slice(fuzzedBuf, len), &cur, &tok)
+            kind: int := noeNextToken(slice(fuzzedBuf, len), &cur, &tok)
             if kind == noeTokenEof() || kind == noeTokenInvalid() {
                 break
             }
@@ -62,13 +62,13 @@ function main(): void {
     // Part 2: Storage Fuzzing & Corruption Injection
     // ------------------------------------------------------------------------
     print("Fuzzing v3 storage format with byte mutations...")
-    let dbPath: string = "tmp_fuzz_db"
+    dbPath: string := "tmp_fuzz_db"
     fs_remove_tree(dbPath)
     fs_remove(dbPath + ".lck")
 
     let db: NoeDatabaseState
     noeEngineInit(&db, "fuzz_target")
-    let tIdx: isize = noeCreateTable(&db, "metrics")
+    tIdx: isize := noeCreateTable(&db, "metrics")
     noeAddField(&db, tIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
     noeAddField(&db, tIdx as usize, "val", noeTypeInt(), true, false, false, false, "")
 
@@ -83,8 +83,8 @@ function main(): void {
     assert_true(noeDbCheckV3(&db, dbPath) == 0 as isize, "clean base database validates")
 
     // Mutation 1: Corrupt Magic Bytes in generation pages file
-    let genFile: string = dbPath + "/versions/generation-1.pages"
-    let h: isize = file_open_replace(genFile)
+    genFile: string := dbPath + "/versions/generation-1.pages"
+    h: isize := file_open_replace(genFile)
     assert_true(h >= 0 as isize, "open gen file for corruption")
     // Write corrupted magic: "BADMAGIC"
     let badMagic: [u8; 8] = [66 as u8, 65 as u8, 68 as u8, 77 as u8, 65 as u8, 71 as u8, 73 as u8, 67 as u8]
@@ -92,7 +92,7 @@ function main(): void {
     file_close(h as usize)
 
     // noeDbCheckV3 and noeDbOpenV3 MUST reject this corruption
-    let checkCorruptMagic: isize = noeDbCheckV3(&db, dbPath)
+    checkCorruptMagic: isize := noeDbCheckV3(&db, dbPath)
     assert_true(checkCorruptMagic < 0 as isize, "corrupted magic bytes rejected by noeDbCheckV3")
     let coldDb: NoeDatabaseState
     assert_true(noeDbOpenV3(&coldDb, dbPath) < 0 as isize, "corrupted magic bytes rejected by noeDbOpenV3")
@@ -103,29 +103,29 @@ function main(): void {
     file_write_all(h as usize, slice(shortBuf))
     file_close(h as usize)
 
-    let checkTruncated: isize = noeDbCheckV3(&db, dbPath)
+    checkTruncated: isize := noeDbCheckV3(&db, dbPath)
     assert_true(checkTruncated < 0 as isize, "truncated pages file rejected by noeDbCheckV3")
     assert_true(noeDbOpenV3(&coldDb, dbPath) < 0 as isize, "truncated pages file rejected by noeDbOpenV3")
 
     // Mutation 3: Missing HEAD file
     fs_remove(dbPath + "/HEAD")
-    let checkMissingHead: isize = noeDbCheckV3(&db, dbPath)
+    checkMissingHead: isize := noeDbCheckV3(&db, dbPath)
     assert_true(checkMissingHead == -1 as isize, "missing HEAD fails closed with -1")
     assert_true(noeDbOpenV3(&coldDb, dbPath) == -1 as isize, "missing HEAD rejected by noeDbOpenV3")
 
     // Restore HEAD for Mutation 4: Missing generation pages file
-    let headH: isize = file_open_replace(dbPath + "/HEAD")
+    headH: isize := file_open_replace(dbPath + "/HEAD")
     let headGen: [u8; 2] = [49 as u8, 10 as u8]
     file_write_all(headH as usize, slice(headGen))
     file_close(headH as usize)
 
     fs_remove(genFile)
-    let checkMissingGen: isize = noeDbCheckV3(&db, dbPath)
+    checkMissingGen: isize := noeDbCheckV3(&db, dbPath)
     assert_true(checkMissingGen == -2 as isize, "missing generation pages fails closed with -2")
     assert_true(noeDbOpenV3(&coldDb, dbPath) == -2 as isize, "missing generation rejected by noeDbOpenV3")
 
     // Mutation 5: Corrupted table count (> 16) with valid checksum trailer
-    let corruptH: isize = file_open_replace(genFile)
+    corruptH: isize := file_open_replace(genFile)
     let badPayload: [u8; 32]
     // magic "NQDB0003"
     badPayload[0] = 78 as u8 badPayload[1] = 81 as u8 badPayload[2] = 68 as u8 badPayload[3] = 66 as u8
@@ -143,23 +143,23 @@ function main(): void {
     file_write_all(corruptH as usize, slice(badPayload))
 
     let badDigest: [u8; 32]
-    let bdi: usize = 0 as usize
+    bdi: usize := 0 as usize
     while bdi < 32 as usize { badDigest[bdi] = 0 as u8 bdi = bdi + 1 as usize }
     noeWalChainHash(&badDigest[0], &badPayload[0], 32 as usize, &badDigest[0])
     file_write_all(corruptH as usize, slice(badDigest))
     file_close(corruptH as usize)
 
-    let checkBadTableCount: isize = noeDbOpenV3(&coldDb, dbPath)
+    checkBadTableCount: isize := noeDbOpenV3(&coldDb, dbPath)
     assert_true(checkBadTableCount == -6 as isize, "corrupted table count rejected with -6 by noeDbOpenV3")
 
     // Mutation 6: Snapshot with missing checksum trailer (truncated to 32 bytes)
-    let truncH: isize = file_open_replace(genFile)
+    truncH: isize := file_open_replace(genFile)
     file_write_all(truncH as usize, slice(badPayload))
     file_close(truncH as usize)
 
-    let checkMissingTrailer: isize = noeDbCheckV3(&db, dbPath)
+    checkMissingTrailer: isize := noeDbCheckV3(&db, dbPath)
     assert_true(checkMissingTrailer == -83 as isize, "missing checksum trailer rejected with -83 by noeDbCheckV3")
-    let checkMissingTrailerOpen: isize = noeDbOpenV3(&coldDb, dbPath)
+    checkMissingTrailerOpen: isize := noeDbOpenV3(&coldDb, dbPath)
     assert_true(checkMissingTrailerOpen == -83 as isize, "missing checksum trailer rejected with -83 by noeDbOpenV3")
 
     // Clean up

@@ -15,7 +15,7 @@ module noqeri.database.noesql.stage2_bridge
 //   310                => set not found
 //   400                => delete success
 //   410                => delete not found
-export function noesqlStage2BoolRow(
+export fn noesqlStage2BoolRow(
     operation: int,
     present: int,
     currentId: int,

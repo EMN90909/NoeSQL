@@ -3,15 +3,15 @@ import "protocol.noqeri"
 import "../../../Noqeri/Lib/std/file.noqeri"
 
 // Newline-delimited JSON-RPC. Stdout carries only protocol frames.
-export function noeMcpStdio(engine: *NoeWalEngine, policy: *NoeMcpPolicy): isize {
+export fn noeMcpStdio(engine: *NoeWalEngine, policy: *NoeMcpPolicy): isize {
     let session: NoeMcpSession
     noeMcpInit(&session, false)
     let line: [u8; 8192]
     let output: [u8; 65536]
     let byte: [u8; 1]
-    let used: usize = 0 as usize
+    used: usize := 0 as usize
     while true {
-        let read: isize = file_read_into(0 as usize, slice(byte))
+        read: isize := file_read_into(0 as usize, slice(byte))
         if read == 0 as isize {
             if used != 0 as usize { return -2 as isize }
             return 0 as isize
@@ -22,12 +22,12 @@ export function noeMcpStdio(engine: *NoeWalEngine, policy: *NoeMcpPolicy): isize
             line[used] = byte[0]; used = used + 1 as usize
             continue
         }
-        let source: string = ""
+        source: string := ""
         if used > 0 as usize { source = bytesToString(&line[0], used) }
         used = 0 as usize
-        let response: string = noeMcpDispatch(engine, policy, &session, source)
+        response: string := noeMcpDispatch(engine, policy, &session, source)
         if response == "" { continue }
-        let n: usize = textLength(response)
+        n: usize := textLength(response)
         if n >= 65536 as usize || stringToBytes(response, &output[0], 65535 as usize) != n { return -4 as isize }
         output[n] = 10 as u8
         if file_write_all(1 as usize, slice(&output[0], n + 1 as usize)) != (n + 1 as usize) as isize { return -5 as isize }

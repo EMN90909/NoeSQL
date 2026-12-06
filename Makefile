@@ -1,4 +1,5 @@
-NOQERI ?= /home/antigravity/EMN90909/Noqeri/build/noqeri
+NOQERI ?= noqeri
+export NOQERI
 
 .PHONY: test test-mcp-local test-pg test-pg-local no-js no-c-family no-rust-zig clean run
 
@@ -9,7 +10,8 @@ test: no-js no-c-family no-rust-zig
 	@python3 tests/test_pg_cli.py || exit 1
 	@python3 tests/test_orm_sql_shapes.py || exit 1
 	@echo "=== Running NoeSQL Pure Noqeri Test Suite ==="
-	@for f in tests/noesql_lexer.noqeri \
+	@for f in tests/test_grammar_1_5.noqeri \
+	          tests/noesql_lexer.noqeri \
 	          tests/noesql_native_api.noqeri \
 	          tests/noesql_native_index.noqeri \
 	          tests/noesql_native_ir.noqeri \

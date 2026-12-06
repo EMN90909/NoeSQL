@@ -2,36 +2,36 @@
 // when a trusted compiler seed is available. It is not an AST/executor.
 module noqeri.database.noesql.lexer
 
-record NoeCursor {
+struct NoeCursor {
     offset: usize
     line: usize
     column: usize
 }
-record NoeToken {
+struct NoeToken {
     kind: int
     start: usize
     end: usize
     line: usize
     column: usize
 }
-export function noeTokenEof(): int { return 0 }
-export function noeTokenIdentifier(): int { return 1 }
-export function noeTokenInteger(): int { return 2 }
-export function noeTokenString(): int { return 3 }
-export function noeTokenOperator(): int { return 4 }
-export function noeTokenSeparator(): int { return 5 }
-export function noeTokenInvalid(): int { return 6 }
-export function noeCursorInit(cursor: *NoeCursor): void {
+export fn noeTokenEof(): int { return 0 }
+export fn noeTokenIdentifier(): int { return 1 }
+export fn noeTokenInteger(): int { return 2 }
+export fn noeTokenString(): int { return 3 }
+export fn noeTokenOperator(): int { return 4 }
+export fn noeTokenSeparator(): int { return 5 }
+export fn noeTokenInvalid(): int { return 6 }
+export fn noeCursorInit(cursor: *NoeCursor): void {
     cursor.offset = 0 as usize
     cursor.line = 1 as usize
     cursor.column = 1 as usize
 }
-function noeAlpha(c: u8): bool {
+fn noeAlpha(c: u8): bool {
     return (c >= 65 as u8 && c <= 90 as u8) || (c >= 97 as u8 && c <= 122 as u8) || c == 95 as u8
 }
-function noeDigit(c: u8): bool { return c >= 48 as u8 && c <= 57 as u8 }
-function noeContinue(c: u8): bool { return noeAlpha(c) || noeDigit(c) }
-function noeMove(source: []u8, cursor: *NoeCursor): void {
+fn noeDigit(c: u8): bool { return c >= 48 as u8 && c <= 57 as u8 }
+fn noeContinue(c: u8): bool { return noeAlpha(c) || noeDigit(c) }
+fn noeMove(source: []u8, cursor: *NoeCursor): void {
     if cursor.offset >= len(source) { return }
     if source[cursor.offset] == 10 as u8 {
         cursor.line = cursor.line + 1 as usize
@@ -39,16 +39,16 @@ function noeMove(source: []u8, cursor: *NoeCursor): void {
     } else { cursor.column = cursor.column + 1 as usize }
     cursor.offset = cursor.offset + 1 as usize
 }
-function noeWhitespace(source: []u8, cursor: *NoeCursor): bool {
+fn noeWhitespace(source: []u8, cursor: *NoeCursor): bool {
     while cursor.offset < len(source) {
-        let ch: u8 = source[cursor.offset]
+        ch: u8 := source[cursor.offset]
         if ch == 32 as u8 || ch == 9 as u8 || ch == 13 as u8 { noeMove(source, cursor) }
         else if ch == 47 as u8 && cursor.offset + 1 as usize < len(source) && source[cursor.offset + 1 as usize] == 47 as u8 {
             while cursor.offset < len(source) && source[cursor.offset] != 10 as u8 { noeMove(source, cursor) }
         } else if ch == 47 as u8 && cursor.offset + 1 as usize < len(source) && source[cursor.offset + 1 as usize] == 42 as u8 {
             noeMove(source, cursor)
             noeMove(source, cursor)
-            let terminated: bool = false
+            terminated: bool := false
             while cursor.offset + 1 as usize < len(source) {
                 if source[cursor.offset] == 42 as u8 && source[cursor.offset + 1 as usize] == 47 as u8 {
                     noeMove(source, cursor)
@@ -63,7 +63,7 @@ function noeWhitespace(source: []u8, cursor: *NoeCursor): bool {
     }
     return true
 }
-export function noeNextToken(source: []u8, cursor: *NoeCursor, token: *NoeToken): int {
+export fn noeNextToken(source: []u8, cursor: *NoeCursor, token: *NoeToken): int {
     if cursor == null || token == null { return noeTokenInvalid() }
     if !noeWhitespace(source, cursor) { return noeTokenInvalid() }
     token.start = cursor.offset
@@ -74,7 +74,7 @@ export function noeNextToken(source: []u8, cursor: *NoeCursor, token: *NoeToken)
         token.end = cursor.offset
         return token.kind
     }
-    let c: u8 = source[cursor.offset]
+    c: u8 := source[cursor.offset]
     if c == 10 as u8 || c == 59 as u8 {
         noeMove(source, cursor)
         token.kind = noeTokenSeparator()
@@ -86,9 +86,9 @@ export function noeNextToken(source: []u8, cursor: *NoeCursor, token: *NoeToken)
         token.kind = noeTokenInteger()
     } else if c == 34 as u8 {
         noeMove(source, cursor)
-        let closed: bool = false
+        closed: bool := false
         while cursor.offset < len(source) {
-            let here: u8 = source[cursor.offset]
+            here: u8 := source[cursor.offset]
             if here == 34 as u8 { noeMove(source, cursor) closed = true break }
             if here == 10 as u8 { break }
             if here == 92 as u8 {
@@ -102,7 +102,7 @@ export function noeNextToken(source: []u8, cursor: *NoeCursor, token: *NoeToken)
     } else {
         noeMove(source, cursor)
         if cursor.offset < len(source) {
-            let next: u8 = source[cursor.offset]
+            next: u8 := source[cursor.offset]
             if (c == 61 as u8 || c == 33 as u8 || c == 60 as u8 || c == 62 as u8) && next == 61 as u8 { noeMove(source, cursor) }
             else if (c == 38 as u8 && next == 38 as u8) || (c == 124 as u8 && next == 124 as u8) { noeMove(source, cursor) }
         }
@@ -113,13 +113,13 @@ export function noeNextToken(source: []u8, cursor: *NoeCursor, token: *NoeToken)
     token.end = cursor.offset
     return token.kind
 }
-export function noeTokensWellFormed(source: []u8): bool {
+export fn noeTokensWellFormed(source: []u8): bool {
     let cursor: NoeCursor
     noeCursorInit(&cursor)
     let token: NoeToken
-    let total: usize = 0 as usize
+    total: usize := 0 as usize
     while true {
-        let kind: int = noeNextToken(source, &cursor, &token)
+        kind: int := noeNextToken(source, &cursor, &token)
         if kind == noeTokenInvalid() { return false }
         if kind == noeTokenEof() { return true }
         total = total + 1 as usize

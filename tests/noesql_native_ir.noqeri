@@ -4,7 +4,7 @@ import "../Database/noesql_row.noqeri"
 
 // Native conformance fixture: compile and execute once a trusted Noqeri stage-0
 // is available. Not counted among local Node.js tests.
-function require(ok: bool): void {
+fn require(ok: bool): void {
     if !ok {
         let invalid: *u8 = 0 as *u8
         print(invalid[0])
@@ -60,7 +60,7 @@ request.output = slice(output)
 request.bytes = slice(bytes)
 request.version = 1 as u32
 request.result = &result
-let status: isize = noeExecute(&request)
+status: isize := noeExecute(&request)
 require(status == 0 as isize)
 require(result.rowCount == 1 as usize)
 request.rowCount = 1 as usize

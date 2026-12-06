@@ -1,13 +1,13 @@
 import "../Database/noesql_engine.noqeri"
 
-function main(): void {
-    let dbPath: string = "tmp_concurrent_db"
+fn main(): void {
+    dbPath: string := "tmp_concurrent_db"
 
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < 5 as usize {
         let db: NoeDatabaseState
-        let openRes: isize = noeDbOpenV3(&db, dbPath)
-        let tIdx: isize = -1 as isize
+        openRes: isize := noeDbOpenV3(&db, dbPath)
+        tIdx: isize := -1 as isize
 
         if openRes < 0 as isize {
             noeEngineInit(&db, "concurrent_test")
@@ -27,13 +27,13 @@ function main(): void {
         r[0].isNull = true // auto id
         r[1].isNull = false
         r[1].intVal = (100 as i64) + (i as i64)
-        let insOk: isize = noeInsertRow(&db, tIdx as usize, slice(r))
+        insOk: isize := noeInsertRow(&db, tIdx as usize, slice(r))
         if insOk < 0 as isize {
             print("INSERT_FAILED")
             return
         }
 
-        let saveOk: isize = noeDbSaveV3(&db, dbPath)
+        saveOk: isize := noeDbSaveV3(&db, dbPath)
         if saveOk < 0 as isize {
             print("SAVE_FAILED")
             return

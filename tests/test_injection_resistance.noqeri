@@ -1,6 +1,6 @@
 import "../Database/noesql_engine.noqeri"
 
-function assert_true(cond: bool, msg: string): void {
+fn assert_true(cond: bool, msg: string): void {
     if !cond {
         print("ASSERTION FAILED: " + msg)
         let trap: *u8 = 0 as *u8
@@ -8,31 +8,31 @@ function assert_true(cond: bool, msg: string): void {
     }
 }
 
-function main(): void {
+fn main(): void {
     print("=== Testing Query Injection Resistance (Bound Parameters & Literal Typing) ===")
 
     let db: NoeDatabaseState
     noeEngineInit(&db, "injection_test")
 
     // 1. Create table via statement execution
-    let ddlRes: isize = noeExecuteStatement(&db, "table users { id: int key auto, username: text required unique, role: text }")
+    ddlRes: isize := noeExecuteStatement(&db, "table users { id: int key auto, username: text required unique, role: text }")
     assert_true(ddlRes == 0 as isize, "DDL statement execution creates users table")
 
     // 2. Insert legitimate user via statement execution
-    let ins1: isize = noeExecuteStatement(&db, "users add { username: \"alice\", role: \"user\" }")
+    ins1: isize := noeExecuteStatement(&db, "users add { username: \"alice\", role: \"user\" }")
     assert_true(ins1 == 0 as isize, "insert alice via statement")
 
     // 3. Insert hostile SQL injection payloads via statement execution
     // Payload A: Classic tautology: ' OR '1'='1
-    let ins2: isize = noeExecuteStatement(&db, "users add { username: \"' OR '1'='1\", role: \"guest\" }")
+    ins2: isize := noeExecuteStatement(&db, "users add { username: \"' OR '1'='1\", role: \"guest\" }")
     assert_true(ins2 == 0 as isize, "insert tautology payload via statement")
 
     // Payload B: Stacked statement drop: '; DROP TABLE users; --
-    let ins3: isize = noeExecuteStatement(&db, "users add { username: \"hacker'; DROP TABLE users; --\", role: \"attacker\" }")
+    ins3: isize := noeExecuteStatement(&db, "users add { username: \"hacker'; DROP TABLE users; --\", role: \"attacker\" }")
     assert_true(ins3 == 0 as isize, "insert drop-table payload via statement")
 
     // Payload C: Union comment injection: admin' --
-    let ins4: isize = noeExecuteStatement(&db, "users add { username: \"admin' --\", role: \"probe\" }")
+    ins4: isize := noeExecuteStatement(&db, "users add { username: \"admin' --\", role: \"probe\" }")
     assert_true(ins4 == 0 as isize, "insert comment payload via statement")
 
     // 4. Verify table still exists and wasn't dropped by '; DROP TABLE users; --'
@@ -41,7 +41,7 @@ function main(): void {
 
     // 5. Query execution injection test: Targeted deletion using exact literal equality
     // Delete specifically the tautology row
-    let delRes: isize = noeExecuteStatement(&db, "users where username == \"' OR '1'='1\" delete")
+    delRes: isize := noeExecuteStatement(&db, "users where username == \"' OR '1'='1\" delete")
     assert_true(delRes == 0 as isize, "delete tautology row statement")
     assert_true(db.tables[0].rowCount == 3 as usize, "only the single tautology row was deleted")
 
@@ -51,7 +51,7 @@ function main(): void {
     assert_true(db.tables[0].cells[32 + 1].textVal == "admin' --", "admin comment remains literal")
 
     // 7. Targeted update using statement execution
-    let updRes: isize = noeExecuteStatement(&db, "users where username == \"alice\" set role = \"superadmin\"")
+    updRes: isize := noeExecuteStatement(&db, "users where username == \"alice\" set role = \"superadmin\"")
     assert_true(updRes == 0 as isize, "update alice role via statement")
     assert_true(db.tables[0].cells[2].textVal == "superadmin", "alice role successfully updated to superadmin")
 

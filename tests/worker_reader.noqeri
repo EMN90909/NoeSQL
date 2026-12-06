@@ -1,17 +1,17 @@
 import "../Database/noesql_engine.noqeri"
 
-function main(): void {
-    let dbPath: string = "tmp_concurrent_db"
+fn main(): void {
+    dbPath: string := "tmp_concurrent_db"
 
-    let i: usize = 0 as usize
+    i: usize := 0 as usize
     while i < 10 as usize {
         let db: NoeDatabaseState
-        let openRes: isize = noeDbOpenV3(&db, dbPath)
+        openRes: isize := noeDbOpenV3(&db, dbPath)
 
         if openRes == 0 as isize {
-            let tIdx: isize = noeFindTable(&db, "events")
+            tIdx: isize := noeFindTable(&db, "events")
             if tIdx >= 0 as isize {
-                let rowCount: usize = db.tables[tIdx as usize].rowCount
+                rowCount: usize := db.tables[tIdx as usize].rowCount
                 if rowCount > 0 as usize {
                     // Invariant 1: autoSequence must be at least rowCount
                     if db.tables[tIdx as usize].autoSequence < (rowCount as i64) {
@@ -20,7 +20,7 @@ function main(): void {
                     }
 
                     // Invariant 2: Check row data integrity
-                    let r: usize = 0 as usize
+                    r: usize := 0 as usize
                     while r < rowCount {
                         let idCell: *NoeRowCell = &db.tables[tIdx as usize].cells[r * 16 as usize + 0 as usize]
                         let dataCell: *NoeRowCell = &db.tables[tIdx as usize].cells[r * 16 as usize + 1 as usize]

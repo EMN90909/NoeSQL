@@ -8,14 +8,14 @@ import "noesql_stage2_bridge.noqeri"
 // forwards durable page mutations to Zig. This keeps database semantics in
 // Noqeri without requiring a C or C++ compatibility shim inside NoeSQL.
 
-export function noesqlNativeBridgeVersion(): u32 {
+export fn noesqlNativeBridgeVersion(): u32 {
     return 2 as u32
 }
 
-export function noesqlNativePagerAbiVersion(): u32 {
+export fn noesqlNativePagerAbiVersion(): u32 {
     return 2 as u32
 }
 
-export function noesqlNativePageBytes(): usize {
+export fn noesqlNativePageBytes(): usize {
     return 4096 as usize
 }
