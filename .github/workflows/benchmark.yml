@@ -29,15 +29,6 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-      surrealdb:
-        image: surrealdb/surrealdb:latest
-        ports:
-          - 8000:8000
-        options: >-
-          --user root
-        # Start SurrealDB in memory for benchmark
-        # Note: surrealdb docker entrypoint accepts start args via command if supported,
-        # otherwise we also start surreal binary directly below if needed.
     steps:
       - name: Checkout NoeSQL
         uses: actions/checkout@v4
