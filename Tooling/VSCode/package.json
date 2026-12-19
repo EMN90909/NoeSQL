@@ -2,7 +2,7 @@
   "name": "noeql",
   "displayName": "NoeQL",
   "description": "NoeQL language support and native language server integration",
-  "version": "0.9.6",
+  "version": "0.9.7",
   "publisher": "noqeri",
   "license": "GPL-3.0-only",
   "engines": {

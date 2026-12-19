@@ -2,11 +2,11 @@
 
 A native Noqeri-authored database engine with two query languages: traditional SQL and **NoeQL**.
 
-**Development version:** v0.9.6 (PR #30)  
-**Implementation language:** Noqeri grammar 1.5 (compiler v0.1.5.6)  
+**Development version:** v0.9.7  
+**Implementation language:** Noqeri grammar 1.5 (compiler v0.1.5.7)  
 **Database extension:** `.noeql`  
 **License:** GPL-3.0-only  
-**Status:** Experimental. Native v0.9.6 qualification is incomplete; not a production PostgreSQL replacement.
+**Status:** Experimental. Native v0.9.7 qualification in progress; not a production PostgreSQL replacement.
 
 ## Quick start
 
@@ -77,7 +77,7 @@ The engine implements relational storage, typed scalar values, constraints, tran
 | General SQL conformance and advanced optimizer | Incomplete |
 | Production remote security and single-binary release | Unqualified |
 
-The current relational engine is bounded (16 tables, 16 columns per table, 512 rows per table). These limits are not advertised as production scale.
+The relational engine uses dynamic arena-backed table, column, and row storage bounded by available memory and disk rather than fixed 16/16/512 caps.
 
 ## Multi-model operations
 

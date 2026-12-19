@@ -357,7 +357,7 @@ fn noePgEmitRows(socket: usize, db: *NoeDatabaseState, r: *NoeDualResult, m: *No
                 col: usize := r.columns[c]
                 if ri >= db.tables[ti].rowCount { noePgPutValue(&b, "", true) }
                 else {
-                    let cell: *NoeRowCell = &db.tables[ti].cells[ri * 16 as usize + col]
+                    let cell: *NoeRowCell = &db.tables[ti].cells[ri * db.tables[ti].fieldCapacity + col]
                     noePgPutCell(&b, m.kinds[c], cell, m.formats[c])
                 }
                 c = c + 1 as usize
@@ -464,7 +464,7 @@ fn noePgProbe(source: string, name: *string, value: *string, kind: *int): bool {
     q: string := noePgLower(source)
     kind[0] = noeTypeText()
     if q == "select 1" { name[0] = "?column?"; value[0] = "1"; kind[0] = noeTypeInt(); return true }
-    if q == "select version()" || q == "select pg_catalog.version()" { name[0] = "version"; value[0] = "PostgreSQL 14.0 (NoeSQL 0.9.6 compatibility subset)"; return true }
+    if q == "select version()" || q == "select pg_catalog.version()" { name[0] = "version"; value[0] = "PostgreSQL 14.0 (NoeSQL 0.9.7 compatibility subset)"; return true }
     if q == "select current_schema()" || q == "select pg_catalog.current_schema()" { name[0] = "current_schema"; value[0] = "public"; return true }
     if q == "show transaction isolation level" { name[0] = "transaction_isolation"; value[0] = "read committed"; return true }
     if q == "show standard_conforming_strings" { name[0] = "standard_conforming_strings"; value[0] = "on"; return true }

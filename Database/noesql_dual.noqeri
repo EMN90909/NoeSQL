@@ -84,12 +84,14 @@ struct NoeDualPlan {
 struct NoeDualResult {
     tableIndex: usize
     joinTableIndex: usize
-    columnSources: [int; 16]
-    joinRows: [usize; 512]
+    columnSources: *int
+    joinRows: *usize
     columnCount: usize
-    columns: [usize; 16]
+    columnCapacity: usize
+    columns: *usize
     rowCount: usize
-    rows: [usize; 512]
+    rowCapacity: usize
+    rows: *usize
     affected: usize
     returningCount: usize
     returningNames: [string; 16]
@@ -102,6 +104,54 @@ struct NoeDualResult {
     aggregateOps: [int; 8]
     aggregateKinds: [int; 8]
     aggregateExtra: [NoeRowCell; 3584]
+}
+export fn noeEnsureDualResultCapacity(db: *NoeDatabaseState, out: *NoeDualResult, minRows: usize, minCols: usize): bool {
+    if db == null || out == null { return false }
+    if db.arena == null { db.arena = nq_leash_arena_create(65536 as usize) }
+    if db.arena == null { return false }
+    if minRows > out.rowCapacity || out.rows == null || out.joinRows == null {
+        newRows: usize := out.rowCapacity
+        if newRows == 0 as usize { newRows = 64 as usize }
+        while newRows < minRows { newRows = newRows * 2 as usize }
+        rawR: *u8 := nq_leash_arena_alloc(db.arena, newRows * sizeof(usize), 8 as usize)
+        rawJ: *u8 := nq_leash_arena_alloc(db.arena, newRows * sizeof(usize), 8 as usize)
+        if rawR == null || rawJ == null { return false }
+        newRPtr: *usize := rawR as *usize
+        newJPtr: *usize := rawJ as *usize
+        i: usize := 0 as usize
+        while i < newRows { newRPtr[i] = 0 as usize; newJPtr[i] = 0 as usize; i = i + 1 as usize }
+        i = 0 as usize
+        while i < out.rowCount && out.rows != null && out.joinRows != null {
+            newRPtr[i] = out.rows[i]
+            newJPtr[i] = out.joinRows[i]
+            i = i + 1 as usize
+        }
+        out.rows = newRPtr
+        out.joinRows = newJPtr
+        out.rowCapacity = newRows
+    }
+    if minCols > out.columnCapacity || out.columns == null || out.columnSources == null {
+        newCols: usize := out.columnCapacity
+        if newCols == 0 as usize { newCols = 16 as usize }
+        while newCols < minCols { newCols = newCols * 2 as usize }
+        rawC: *u8 := nq_leash_arena_alloc(db.arena, newCols * sizeof(usize), 8 as usize)
+        rawS: *u8 := nq_leash_arena_alloc(db.arena, newCols * sizeof(int), 4 as usize)
+        if rawC == null || rawS == null { return false }
+        newCPtr: *usize := rawC as *usize
+        newSPtr: *int := rawS as *int
+        i: usize := 0 as usize
+        while i < newCols { newCPtr[i] = 0 as usize; newSPtr[i] = 0; i = i + 1 as usize }
+        i = 0 as usize
+        while i < out.columnCount && out.columns != null && out.columnSources != null {
+            newCPtr[i] = out.columns[i]
+            newSPtr[i] = out.columnSources[i]
+            i = i + 1 as usize
+        }
+        out.columns = newCPtr
+        out.columnSources = newSPtr
+        out.columnCapacity = newCols
+    }
+    return true
 }
 fn noeDualAlpha(c: u8): bool {
     return (c >= 65 as u8 && c <= 90 as u8) || (c >= 97 as u8 && c <= 122 as u8) || c == 95 as u8
@@ -991,7 +1041,7 @@ export fn noeDualCompile(source: string, dialect: int, plan: *NoeDualPlan): isiz
     plan.subColumn = ""
     plan.sortName = ""
     plan.descending = false
-    plan.limit = 512 as usize
+    plan.limit = 4294967295 as usize
     plan.limitParameter.parameter = 0 as usize
     noeDualNext(&c)
     if noeDualTake(&c, "with") {
@@ -1232,8 +1282,8 @@ fn noeDualAggregate(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPlan, ou
                 a = 0 as usize
                 while a < p.groupCount {
                     col: usize := groupCols[a]
-                    let key: *NoeRowCell = &t.cells[r * 16 as usize + col]
-                    let prior: *NoeRowCell = &t.cells[keys[g] * 16 as usize + col]
+                    let key: *NoeRowCell = &t.cells[r * t.fieldCapacity + col]
+                    let prior: *NoeRowCell = &t.cells[keys[g] * t.fieldCapacity + col]
                     if !(key.isNull && prior.isNull) && !noeDualEqual(t.fields[col].kind, key, prior) { equal = false; break }
                     a = a + 1 as usize
                 }
@@ -1249,7 +1299,7 @@ fn noeDualAggregate(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPlan, ou
         }
         a = 0 as usize
         while a < p.aggregateCount {
-            let val: *NoeRowCell = &t.cells[r * 16 as usize + cols[a]]
+            let val: *NoeRowCell = &t.cells[r * t.fieldCapacity + cols[a]]
             status: isize := noeDualAggregateStep(out.aggregateOps[a], out.aggregateKinds[a], p.aggregateNames[a] == "*", noeDualAggregateCell(out, g, a), val)
             if status != 0 as isize { return status }
             a = a + 1 as usize
@@ -1305,7 +1355,7 @@ fn noeDualAggregate(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPlan, ou
             while j > 0 as usize {
                 lr: usize := out.rows[j]
                 rr: usize := out.rows[j - 1 as usize]
-                if !noeDualSortBefore(t.fields[col].kind, &t.cells[lr * 16 as usize + col], &t.cells[rr * 16 as usize + col], p.descending) { break }
+                if !noeDualSortBefore(t.fields[col].kind, &t.cells[lr * t.fieldCapacity + col], &t.cells[rr * t.fieldCapacity + col], p.descending) { break }
                 out.rows[j] = rr
                 out.rows[j - 1 as usize] = lr
                 a = 0 as usize
@@ -1357,8 +1407,8 @@ export fn noeDualJoinColumn(db: *NoeDatabaseState, left: usize, right: usize, p:
 fn noeDualJoinValue(left: *NoeTableData, right: *NoeTableData, lr: usize, rr: usize, side: int, col: usize, out: *NoeRowCell): void {
     out.isNull = true
     out.intVal = 0 as i64; out.boolVal = false; out.textVal = ""
-    if side == 0 && lr < left.rowCount { out[0] = left.cells[lr * 16 as usize + col] }
-    if side == 1 && rr < right.rowCount { out[0] = right.cells[rr * 16 as usize + col] }
+    if side == 0 && lr < left.rowCount { out[0] = left.cells[lr * left.fieldCapacity + col] }
+    if side == 1 && rr < right.rowCount { out[0] = right.cells[rr * right.fieldCapacity + col] }
 }
 fn noeDualJoinFilter(left: *NoeTableData, right: *NoeTableData, p: *NoeDualPlan, lr: usize, rr: usize, side: int, col: usize, kind: int): bool {
     if !p.hasWhere { return true }
@@ -1378,7 +1428,8 @@ fn noeDualJoin(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResult): isi
     if leftName == rightName { return -301 as isize }
     let left: *NoeTableData = &db.tables[li]
     let right: *NoeTableData = &db.tables[ri]
-    if right.rowCount > 512 as usize || right.fieldCount > 16 as usize { return -302 as isize }
+    if right.rowCount > 512 as usize { return -302 as isize }
+    if !noeEnsureDualResultCapacity(db, out, left.rowCount + right.rowCount + 64 as usize, left.fieldCount + right.fieldCount + 16 as usize) { return -300 as isize }
     ls: int := 0
     rs: int := 0
     lc: isize := noeDualJoinColumn(db, li, ri, p, p.joinLeft, &ls)
@@ -1389,7 +1440,6 @@ fn noeDualJoin(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResult): isi
     if kind != right.fields[rc as usize].kind { return -303 as isize }
     c: usize := 0 as usize
     if p.wildcard {
-        if left.fieldCount + right.fieldCount > 16 as usize { return -300 as isize }
         while c < left.fieldCount { out.columns[c] = c; out.columnSources[c] = 0; c = c + 1 as usize }
         k: usize := 0 as usize
         while k < right.fieldCount { out.columns[c] = k; out.columnSources[c] = 1; c = c + 1 as usize; k = k + 1 as usize }
@@ -1436,7 +1486,7 @@ fn noeDualJoin(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResult): isi
         matched: bool := false
         j: usize := 0 as usize
         while j < right.rowCount {
-            if noeDualEqual(kind, &left.cells[i * 16 as usize + lc as usize], &right.cells[j * 16 as usize + rc as usize]) {
+            if noeDualEqual(kind, &left.cells[i * left.fieldCapacity + lc as usize], &right.cells[j * right.fieldCapacity + rc as usize]) {
                 matched = true
                 rightMatched[j] = true
                 if noeDualJoinFilter(left, right, p, i, j, predSide, pred as usize, predKind) {
@@ -1507,8 +1557,8 @@ fn noeDualWindow(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPlan, out: 
         while j > 0 as usize {
             a: usize := sorted[j]
             b: usize := sorted[j - 1 as usize]
-            let av: *NoeRowCell = &t.cells[a * 16 as usize + oc]
-            let bv: *NoeRowCell = &t.cells[b * 16 as usize + oc]
+            let av: *NoeRowCell = &t.cells[a * t.fieldCapacity + oc]
+            let bv: *NoeRowCell = &t.cells[b * t.fieldCapacity + oc]
             peer: bool := (av.isNull && bv.isNull) || noeDualEqual(t.fields[oc].kind, av, bv)
             if !noeDualSortBefore(t.fields[oc].kind, av, bv, p.windowDescending) && !(peer && a < b) { break }
             sorted[j] = b; sorted[j - 1 as usize] = a; j = j - 1 as usize
@@ -1523,7 +1573,7 @@ fn noeDualWindow(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPlan, out: 
     i = 0 as usize
     while i < matches {
         row: usize := out.rows[i]
-        let key: *NoeRowCell = &t.cells[row * 16 as usize + oc]
+        let key: *NoeRowCell = &t.cells[row * t.fieldCapacity + oc]
         position: i64 := 1 as i64
         rank: i64 := 1 as i64
         dense: i64 := 1 as i64
@@ -1535,19 +1585,19 @@ fn noeDualWindow(db: *NoeDatabaseState, t: *NoeTableData, p: *NoeDualPlan, out: 
             samePartition: bool := true
             if part >= 0 as isize {
                 pc: usize := part as usize
-                let a: *NoeRowCell = &t.cells[row * 16 as usize + pc]
-                let b: *NoeRowCell = &t.cells[candidate * 16 as usize + pc]
+                let a: *NoeRowCell = &t.cells[row * t.fieldCapacity + pc]
+                let b: *NoeRowCell = &t.cells[candidate * t.fieldCapacity + pc]
                 samePartition = (a.isNull && b.isNull) || noeDualEqual(t.fields[pc].kind, a, b)
             }
             if samePartition {
                 position = position + 1 as i64
-                let val: *NoeRowCell = &t.cells[candidate * 16 as usize + oc]
+                let val: *NoeRowCell = &t.cells[candidate * t.fieldCapacity + oc]
                 peer: bool := (key.isNull && val.isNull) || noeDualEqual(t.fields[oc].kind, key, val)
                 if !peer {
                     rank = rank + 1 as i64
                     distinct: bool := true
                     if previous < 512 as usize {
-                        let prior: *NoeRowCell = &t.cells[previous * 16 as usize + oc]
+                        let prior: *NoeRowCell = &t.cells[previous * t.fieldCapacity + oc]
                         distinct = !((val.isNull && prior.isNull) || noeDualEqual(t.fields[oc].kind, val, prior))
                     }
                     if distinct { dense = dense + 1 as i64 }
@@ -1638,29 +1688,31 @@ fn noeDualRoutineCatalogValid(db: *NoeDatabaseState, proc: *NoeStoredProcedure, 
 }
 export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResult): isize {
     if db == null || p == null || out == null { return -300 as isize }
+    if !noeEnsureDualResultCapacity(db, out, 64 as usize, 16 as usize) { return -300 as isize }
     out.affected = 0 as usize
     out.returningCount = 0 as usize
     out.aggregate = 0
     out.aggregateKind = 0
     out.aggregateCount = 0 as usize
     initCol: usize := 0 as usize
-    while initCol < 16 as usize { out.columnSources[initCol] = 0; initCol = initCol + 1 as usize }
+    while initCol < out.columnCapacity { out.columnSources[initCol] = 0; initCol = initCol + 1 as usize }
     out.rowCount = 0 as usize
     out.columnCount = 0 as usize
     if p.limitParameter.parameter != 0 as usize { return -306 as isize }
-    if p.operation < 1 || (p.operation > 7 && p.operation != 11 && p.operation != 12 && p.operation != 13 && p.operation != 14) || p.count > 16 as usize || p.returningCount > 16 as usize || p.aggregateCount > 8 as usize || p.groupCount > 8 as usize || p.limit > 512 as usize { return -301 as isize }
+    if p.operation < 1 || (p.operation > 7 && p.operation != 11 && p.operation != 12 && p.operation != 13 && p.operation != 14) || p.count > 16 as usize || p.returningCount > 16 as usize || p.aggregateCount > 8 as usize || p.groupCount > 8 as usize { return -301 as isize }
     if p.operation == 1 {
         if p.count == 0 as usize { return -301 as isize }
         return noeDualCreate(db, p)
     }
     if p.operation == 13 {
-        if db.procedureCount >= 16 as usize || p.routine.name != p.table || p.routine.argCount > 16 as usize || p.routine.stepCount == 0 as usize || p.routine.stepCount > 4 as usize { return -301 as isize }
+        if p.routine.name != p.table || p.routine.argCount > 16 as usize || p.routine.stepCount == 0 as usize || p.routine.stepCount > 4 as usize { return -301 as isize }
         if noeFindProcedure(db, p.table) >= 0 as isize { return -302 as isize }
         i: usize := 0 as usize
         while i < p.routine.stepCount {
             if !noeDualRoutineCatalogValid(db, &p.routine, p.routine.steps[i]) { return -301 as isize }
             i = i + 1 as usize
         }
+        if !noeEnsureProcedureCapacity(db, db.procedureCount + 1 as usize) { return -301 as isize }
         db.procedures[db.procedureCount] = p.routine
         db.procedureCount = db.procedureCount + 1 as usize
         return 0 as isize
@@ -1677,7 +1729,7 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
         return 0 as isize
     }
     if p.operation == 11 {
-        if db.viewCount >= 16 as usize || p.cteName != p.table || p.cteCount == 0 as usize || p.cteCount > 16 as usize { return -300 as isize }
+        if p.cteName != p.table || p.cteCount == 0 as usize || p.cteCount > 16 as usize { return -300 as isize }
         if noeFindTable(db, p.table) >= 0 as isize || noeFindView(db, p.table) >= 0 as isize { return -302 as isize }
         if noeFindTable(db, p.cteTable) < 0 as isize { return -302 as isize }
         if p.ctePredicate > 0 && p.ctePredicate < 7 && p.cteValue.parameter != 0 as usize { return -306 as isize }
@@ -1689,6 +1741,7 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
         // Validate the definition against the current catalog before recording it.
         validated: isize := noeDualApply(db, &definition, out)
         if validated != 0 as isize { return validated }
+        if !noeEnsureViewCapacity(db, db.viewCount + 1 as usize) { return -300 as isize }
         index: usize := db.viewCount
         db.views[index].name = p.table
         db.views[index].baseTable = p.cteTable
@@ -1736,9 +1789,9 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
     if ti < 0 as isize { return -302 as isize }
     let t: *NoeTableData = &db.tables[ti as usize]
     out.tableIndex = ti as usize
-    if t.fieldCount > 16 as usize || t.rowCount > 512 as usize { return -302 as isize }
+    if !noeEnsureDualResultCapacity(db, out, t.rowCount + 1 as usize, t.fieldCount + 16 as usize) { return -300 as isize }
     if p.operation == 6 {
-        if p.count != 1 as usize || t.fieldCount >= 16 as usize { return -301 as isize }
+        if p.count != 1 as usize { return -301 as isize }
         let f: *NoeDualField = &p.fields[0]
         if noeFindField(db, ti as usize, f.name) >= 0 as isize { return -302 as isize }
         // Additive migration preflight: an existing row needs a non-null
@@ -1751,7 +1804,7 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
         noeDualInstallDefault(db, ti as usize, added as usize, f)
         r: usize := 0 as usize
         while r < t.rowCount {
-            let cell: *NoeRowCell = &t.cells[r * 16 as usize + added as usize]
+            let cell: *NoeRowCell = &t.cells[r * t.fieldCapacity + added as usize]
             cell.isNull = true
             cell.intVal = 0 as i64
             cell.boolVal = false
@@ -1795,22 +1848,7 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
         // Compact catalog in original order; all references are by name.
         j = ti as usize
         while j + 1 as usize < db.tableCount {
-            let next: *NoeTableData = &db.tables[j + 1 as usize]
-            let dest: *NoeTableData = &db.tables[j]
-            dest.name = next.name
-            dest.fieldCount = next.fieldCount
-            dest.rowCount = next.rowCount
-            dest.autoSequence = next.autoSequence
-            k: usize := 0 as usize
-            while k < next.fieldCount {
-                dest.fields[k] = next.fields[k]
-                k = k + 1 as usize
-            }
-            k = 0 as usize
-            while k < next.rowCount * 16 as usize {
-                dest.cells[k] = next.cells[k]
-                k = k + 1 as usize
-            }
+            db.tables[j] = db.tables[j + 1 as usize]
             j = j + 1 as usize
         }
         db.tableCount = db.tableCount - 1 as usize
@@ -1838,10 +1876,15 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
             returning[i] = col as usize
             i = i + 1 as usize
         }
-        let row: [NoeRowCell; 16]
-        let present: [bool; 16]
+        nFields: usize := t.fieldCount
+        if nFields == 0 as usize { nFields = 1 as usize }
+        rawRow: *u8 := nq_leash_arena_alloc(db.arena, nFields * sizeof(NoeRowCell), 8 as usize)
+        rawPres: *u8 := nq_leash_arena_alloc(db.arena, nFields * sizeof(bool), 4 as usize)
+        if rawRow == null || rawPres == null { return -300 as isize }
+        row: *NoeRowCell := rawRow as *NoeRowCell
+        present: *bool := rawPres as *bool
         i = 0 as usize
-        while i < t.fieldCount { row[i].isNull = true; present[i] = false; i = i + 1 as usize }
+        while i < t.fieldCount { row[i].isNull = true; row[i].intVal = 0 as i64; row[i].textVal = ""; row[i].boolVal = false; present[i] = false; i = i + 1 as usize }
         i = 0 as usize
         while i < p.count {
             // Explicit values for auto keys cannot safely advance the legacy sequence.
@@ -1850,7 +1893,7 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
             present[cols[i]] = true
             i = i + 1 as usize
         }
-        status: isize := noeInsertRowProvided(db, ti as usize, slice(row, t.fieldCount), slice(present))
+        status: isize := noeInsertRowProvided(db, ti as usize, slice(row, t.fieldCount), slice(present, nFields))
         if status == 0 as isize {
             out.affected = 1 as usize
             out.returningCount = p.returningCount
@@ -1859,7 +1902,7 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
                 col: usize := returning[i]
                 out.returningNames[i] = t.fields[col].name
                 out.returningKinds[i] = t.fields[col].kind
-                out.returningValues[i] = t.cells[(t.rowCount - 1 as usize) * 16 as usize + col]
+                out.returningValues[i] = t.cells[(t.rowCount - 1 as usize) * t.fieldCapacity + col]
                 i = i + 1 as usize
             }
         }
@@ -1907,22 +1950,22 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
         if sc < 0 as isize { return -302 as isize }
         sub = &db.tables[st as usize]
         subCol = sc as usize
-        if sub.rowCount > 512 as usize || sub.fields[subCol].kind != t.fields[pred].kind { return -303 as isize }
+        if sub.fields[subCol].kind != t.fields[pred].kind { return -303 as isize }
     }
     matches: usize := 0 as usize
     r: usize := 0 as usize
     while r < t.rowCount {
         if ctePred >= 0 as isize {
             cp: usize := ctePred as usize
-            if !noeDualMatches(&ctePlan, t.fields[cp].kind, &t.cells[r * 16 as usize + cp]) { r = r + 1 as usize; continue }
+            if !noeDualMatches(&ctePlan, t.fields[cp].kind, &t.cells[r * t.fieldCapacity + cp]) { r = r + 1 as usize; continue }
         }
         matched: bool := !p.hasWhere
         if p.hasWhere {
-            let cell: *NoeRowCell = &t.cells[r * 16 as usize + pred]
+            let cell: *NoeRowCell = &t.cells[r * t.fieldCapacity + pred]
             if p.predicate == 9 {
                 j: usize := 0 as usize
                 while j < sub.rowCount {
-                    if noeDualEqual(t.fields[pred].kind, cell, &sub.cells[j * 16 as usize + subCol]) { matched = true; break }
+                    if noeDualEqual(t.fields[pred].kind, cell, &sub.cells[j * sub.fieldCapacity + subCol]) { matched = true; break }
                     j = j + 1 as usize
                 }
             } else { matched = noeDualMatches(p, t.fields[pred].kind, cell) }
@@ -1945,7 +1988,7 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
                 j: usize := i
                 while j > 0 as usize {
                     prev: usize := out.rows[j - 1 as usize]
-                    if !noeDualSortBefore(t.fields[col].kind, &t.cells[row * 16 as usize + col], &t.cells[prev * 16 as usize + col], p.descending) { break }
+                    if !noeDualSortBefore(t.fields[col].kind, &t.cells[row * t.fieldCapacity + col], &t.cells[prev * t.fieldCapacity + col], p.descending) { break }
                     out.rows[j] = prev
                     j = j - 1 as usize
                 }
@@ -1990,7 +2033,7 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
                     if matches > 1 as usize { return -203 as isize }
                     r = 0 as usize
                     while r < t.rowCount {
-                        if r != out.rows[0] && noeDualEqual(f.kind, &t.cells[r * 16 as usize + col], &p.values[i].cell) { return -203 as isize }
+                        if r != out.rows[0] && noeDualEqual(f.kind, &t.cells[r * t.fieldCapacity + col], &p.values[i].cell) { return -203 as isize }
                         r = r + 1 as usize
                     }
                 }
@@ -2001,7 +2044,7 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
         while r < matches {
             i = 0 as usize
             while i < p.count {
-                t.cells[out.rows[r] * 16 as usize + cols[i]] = p.values[i].cell
+                t.cells[out.rows[r] * t.fieldCapacity + cols[i]] = p.values[i].cell
                 i = i + 1 as usize
             }
             r = r + 1 as usize
@@ -2014,7 +2057,7 @@ export fn noeDualApply(db: *NoeDatabaseState, p: *NoeDualPlan, out: *NoeDualResu
                 if t.fields[i].kind != noeTypeInt() { return -304 as isize }
                 r = 0 as usize
                 while r < matches {
-                    blocked: isize := noeCheckDeleteBlockedByReference(db, ti as usize, t.cells[out.rows[r] * 16 as usize + i].intVal)
+                    blocked: isize := noeCheckDeleteBlockedByReference(db, ti as usize, t.cells[out.rows[r] * t.fieldCapacity + i].intVal)
                     if blocked < 0 as isize { return blocked }
                     r = r + 1 as usize
                 }

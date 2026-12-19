@@ -46,8 +46,8 @@ export fn noeGraphRemove(engine: *NoeWalEngine, graph: string, id: i64, vertex: 
         let t: *NoeTableData = &engine.db.tables[ti as usize]
         i: usize := 0 as usize
         while i < t.rowCount {
-            x: i64 := t.cells[i * 16 as usize + 3 as usize].intVal
-            y: i64 := t.cells[i * 16 as usize + 4 as usize].intVal
+            x: i64 := t.cells[i * t.fieldCapacity + 3 as usize].intVal
+            y: i64 := t.cells[i * t.fieldCapacity + 4 as usize].intVal
             if y != 0 as i64 && (x == id || y == id) { return noeModelFinish(engine, &s, -326 as isize) }
             i = i + 1 as usize
         }
@@ -73,8 +73,8 @@ export fn noeGraphTraverse(engine: *NoeWalEngine, graph: string, start: i64, dep
         if hops[head] < depth {
             row: usize := 0 as usize
             while row < t.rowCount {
-                x: i64 := t.cells[row * 16 as usize + 3 as usize].intVal
-                y: i64 := t.cells[row * 16 as usize + 4 as usize].intVal
+                x: i64 := t.cells[row * t.fieldCapacity + 3 as usize].intVal
+                y: i64 := t.cells[row * t.fieldCapacity + 4 as usize].intVal
                 if x == queue[head] && y > 0 as i64 {
                     if noeModelFind(t, noeGraphKey("v", y)) < 0 as isize { return -324 as isize }
                     i: usize := 0 as usize
@@ -132,7 +132,7 @@ export fn noeVectorPut(engine: *NoeWalEngine, collection: string, key: string, j
     let t: *NoeTableData = &engine.db.tables[ti as usize]
     row: usize := 0 as usize
     while row < t.rowCount {
-        if t.cells[row * 16 as usize + 3 as usize].intVal != n as i64 { return noeModelFinish(engine, &s, -327 as isize) }
+        if t.cells[row * t.fieldCapacity + 3 as usize].intVal != n as i64 { return noeModelFinish(engine, &s, -327 as isize) }
         row = row + 1 as usize
     }
     status = noeModelPut(engine, &s, name, key, json, n as i64, 0 as i64, true)
@@ -153,7 +153,7 @@ export fn noeVectorSearch(engine: *NoeWalEngine, collection: string, json: strin
     while row < t.rowCount {
         let candidate: [i64; 64]
         dim: usize := 0 as usize
-        if !noeVectorParse(t.cells[row * 16 as usize + 2 as usize].textVal, &candidate[0], &dim) || dim != n || t.cells[row * 16 as usize + 3 as usize].intVal != n as i64 { return -327 as isize }
+        if !noeVectorParse(t.cells[row * t.fieldCapacity + 2 as usize].textVal, &candidate[0], &dim) || dim != n || t.cells[row * t.fieldCapacity + 3 as usize].intVal != n as i64 { return -327 as isize }
         score: i64 := 0 as i64
         i: usize := 0 as usize
         while i < n {
@@ -175,7 +175,7 @@ export fn noeVectorSearch(engine: *NoeWalEngine, collection: string, json: strin
     row = 0 as usize
     while row < count {
         if row > 0 as usize { result = result + "," }
-        result = result + "{\"key\":" + noeMcpQuote(t.cells[best[row] * 16 as usize + 1 as usize].textVal) + ",\"distanceSquared\":" + noeIntToString(scores[row]) + "}"
+        result = result + "{\"key\":" + noeMcpQuote(t.cells[best[row] * t.fieldCapacity + 1 as usize].textVal) + ",\"distanceSquared\":" + noeIntToString(scores[row]) + "}"
         if textLength(result) > 6000 as usize { return -325 as isize }
         row = row + 1 as usize
     }
@@ -203,10 +203,10 @@ export fn noeSeriesRange(engine: *NoeWalEngine, series: string, first: i64, last
     count: usize := 0 as usize
     i: usize := 0 as usize
     while i < t.rowCount {
-        stamp: i64 := t.cells[i * 16 as usize + 3 as usize].intVal
+        stamp: i64 := t.cells[i * t.fieldCapacity + 3 as usize].intVal
         if stamp >= first && stamp <= last {
             at: usize := count
-            while at > 0 as usize && t.cells[selected[at - 1 as usize] * 16 as usize + 3 as usize].intVal > stamp {
+            while at > 0 as usize && t.cells[selected[at - 1 as usize] * t.fieldCapacity + 3 as usize].intVal > stamp {
                 selected[at] = selected[at - 1 as usize]; at = at - 1 as usize
             }
             selected[at] = i; count = count + 1 as usize
@@ -219,7 +219,7 @@ export fn noeSeriesRange(engine: *NoeWalEngine, series: string, first: i64, last
     max: i64 := 0 as i64
     i = 0 as usize
     while i < count {
-        at: usize := selected[i] * 16 as usize
+        at: usize := selected[i] * t.fieldCapacity
         value: i64 := t.cells[at + 4 as usize].intVal
         if aggregate {
             if (value > 0 as i64 && sum > 9223372036854775807 as i64 - value) || (value < 0 as i64 && sum < (-9223372036854775807 as i64 - 1 as i64) - value) { return -328 as isize }
