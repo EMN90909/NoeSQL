@@ -128,25 +128,46 @@ fn main(): void {
     assert_true(t512.rowCount == 512 as usize, "all 512 rows recovered intact from snapshot")
 
     // Verify boundary values: 1st row (val 10), 257th row (val 2570), 300th row (val 3000), 512th row (val 5120)
-    let c0: *NoeRowCell = &t512.cells[0 * 16 as usize + 1 as usize]
-    let c256: *NoeRowCell = &t512.cells[256 * 16 as usize + 1 as usize]
-    let c299: *NoeRowCell = &t512.cells[299 * 16 as usize + 1 as usize]
-    let c511: *NoeRowCell = &t512.cells[511 * 16 as usize + 1 as usize]
+    let c0: *NoeRowCell = &t512.cells[0 * t512.fieldCapacity + 1 as usize]
+    let c256: *NoeRowCell = &t512.cells[256 * t512.fieldCapacity + 1 as usize]
+    let c299: *NoeRowCell = &t512.cells[299 * t512.fieldCapacity + 1 as usize]
+    let c511: *NoeRowCell = &t512.cells[511 * t512.fieldCapacity + 1 as usize]
 
     assert_true(c0.intVal == 10 as i64, "row 1 is 10")
     assert_true(c256.intVal == 2570 as i64, "row 257 is 2570")
     assert_true(c299.intVal == 3000 as i64, "row 300 is 3000")
     assert_true(c511.intVal == 5120 as i64, "row 512 is 5120")
 
-    // D. Attempt 513th row insert: must be cleanly rejected with -101 (capacity reached)
-    let tx513: NoeWalTx
-    noeWalEngineBegin(&cold512, &tx513)
-    res513: isize := noeWalEngineExecute(&cold512, &tx513, "items add { val: 99999, payload: \"exceed\" }")
-    print("513th row insert result: " + intToString(res513 as i64))
-    assert_true(res513 == -101 as isize, "513th insert rejected with -101 capacity limit")
+    // D. Continue inserting past 512 rows up to 600 rows (dynamic disk-bound growth)
+    while i < 600 as usize {
+        let txMore: NoeWalTx
+        noeWalEngineBegin(&cold512, &txMore)
+        valMore: i64 := ((i + 1 as usize) * 10 as usize) as i64
+        stmtMore: string := "items add { val: " + intToString(valMore) + ", payload: \"test\" }"
+        resMore: isize := noeWalEngineExecute(&cold512, &txMore, stmtMore)
+        assert_true(resMore == 0 as isize, "insert beyond 512 rows succeeds dynamically")
+        noeWalEngineCommit(&cold512, &txMore)
+        i = i + 1 as usize
+    }
+    print("600th row insert result: 0 (dynamic growth)")
+    assert_true(t512.rowCount == 600 as usize, "in-memory row count reached 600")
+    ckpt600: isize := noeWalEngineCheckpoint(&cold512)
+    assert_true(ckpt600 == 0 as isize, "checkpoint at 600 rows")
 
     file_close(cold512.walFd)
     file_close(cold512.lockFd)
+
+    let cold600: NoeWalEngine
+    open600: isize := noeWalEngineOpen(&cold600, dbPath)
+    print("Cold open at 600 rows: " + intToString(open600 as i64))
+    assert_true(open600 == 0 as isize, "cold reopen 600 rows succeeds")
+    let t600: *NoeTableData = &cold600.db.tables[tIdx as usize]
+    assert_true(t600.rowCount == 600 as usize, "all 600 rows recovered intact from snapshot")
+    let c599: *NoeRowCell = &t600.cells[599 * t600.fieldCapacity + 1 as usize]
+    assert_true(c599.intVal == 6000 as i64, "row 600 is 6000")
+
+    file_close(cold600.walFd)
+    file_close(cold600.lockFd)
     fs_remove_tree(dbPath)
     fs_remove(dbPath + ".lck")
 

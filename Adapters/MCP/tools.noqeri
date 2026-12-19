@@ -107,7 +107,7 @@ export fn noeMcpQuery(engine: *NoeWalEngine, policy: *NoeMcpPolicy, source: stri
             v: string := "null"
             if ri < engine.db.tables[ti].rowCount {
                 col: usize := r.columns[c]
-                v = noeMcpCell(engine.db.tables[ti].fields[col].kind, &engine.db.tables[ti].cells[ri * 16 as usize + col])
+                v = noeMcpCell(engine.db.tables[ti].fields[col].kind, &engine.db.tables[ti].cells[ri * engine.db.tables[ti].fieldCapacity + col])
             }
             if v == "" { return "" }
             line = line + v

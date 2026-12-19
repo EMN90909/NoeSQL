@@ -1,0 +1,83 @@
+name: NoeSQL Multi-Engine Benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Benchmarks/**'
+      - '.github/workflows/benchmark.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: NoeSQL vs SQLite, DuckDB, MotherDuck, PostgreSQL, SurrealDB
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      surrealdb:
+        image: surrealdb/surrealdb:latest
+        ports:
+          - 8000:8000
+        options: >-
+          --user root
+        # Start SurrealDB in memory for benchmark
+        # Note: surrealdb docker entrypoint accepts start args via command if supported,
+        # otherwise we also start surreal binary directly below if needed.
+    steps:
+      - name: Checkout NoeSQL
+        uses: actions/checkout@v4
+
+      - name: Checkout Noqeri Compiler
+        uses: actions/checkout@v4
+        with:
+          repository: EMN90909/Noqeri
+          ref: main
+          path: .ci-noqeri
+
+      - name: Link Noqeri for Ecosystem Path Resolution
+        run: |
+          ln -s "${{ github.workspace }}/.ci-noqeri" "${{ github.workspace }}/../Noqeri"
+
+      - name: Install Build Tools & Database Clients
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake python3 python3-pip
+          python3 -m pip install --break-system-packages duckdb psycopg2-binary
+
+      - name: Install & Start SurrealDB (if service not listening)
+        run: |
+          if ! curl -s http://127.0.0.1:8000/health >/dev/null 2>&1; then
+            curl -sSf https://install.surrealdb.com | sh
+            nohup /home/runner/.surrealdb/surreal start --user root --pass root memory >/tmp/surreal.log 2>&1 &
+            for i in $(seq 1 15); do
+              if curl -s http://127.0.0.1:8000/health >/dev/null 2>&1; then break; fi
+              sleep 1
+            done
+          fi
+
+      - name: Build Noqeri Compiler
+        run: |
+          cmake -S .ci-noqeri -B .ci-noqeri-build -DCMAKE_BUILD_TYPE=Release
+          cmake --build .ci-noqeri-build --target noqeri --parallel $(nproc)
+
+      - name: Run Multi-Engine Benchmark
+        env:
+          NOQERI: ${{ github.workspace }}/.ci-noqeri-build/noqeri
+          MOTHERDUCK_TOKEN: ${{ secrets.MOTHERDUCK_TOKEN }}
+        run: |
+          python3 Benchmarks/bench_stress.py

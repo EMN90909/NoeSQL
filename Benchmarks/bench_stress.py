@@ -142,6 +142,68 @@ def run_mysql_bench(num_rows=50):
     except Exception:
         return None
 
+def run_duckdb_bench(num_rows=50, num_runs=5):
+    try:
+        import duckdb
+        lats = []
+        db_file = "/tmp/bench_duckdb.duckdb"
+        for _ in range(num_runs):
+            if os.path.exists(db_file): os.remove(db_file)
+            if os.path.exists(db_file + ".wal"): os.remove(db_file + ".wal")
+            conn = duckdb.connect(db_file)
+            conn.execute("CREATE TABLE records (id INTEGER, val INTEGER, name VARCHAR);")
+            t0 = time.perf_counter()
+            for i in range(num_rows):
+                conn.execute("INSERT INTO records VALUES (?, ?, ?);", [i + 1, i * 10, "test_record"])
+                conn.commit()
+            t1 = time.perf_counter()
+            lats.append((t1 - t0) * 1000.0)
+            conn.close()
+        disk_size = os.path.getsize(db_file) if os.path.exists(db_file) else 0
+        return lats, disk_size
+    except Exception:
+        return None, 0
+
+def run_motherduck_bench(num_rows=50):
+    token = os.environ.get("MOTHERDUCK_TOKEN", "").strip()
+    if not token:
+        return None
+    try:
+        import duckdb
+        conn = duckdb.connect(f"md:?motherduck_token={token}")
+        conn.execute("CREATE OR REPLACE TEMP TABLE records (id INTEGER, val INTEGER, name VARCHAR);")
+        t0 = time.perf_counter()
+        for i in range(num_rows):
+            conn.execute("INSERT INTO records VALUES (?, ?, ?);", [i + 1, i * 10, "test_record"])
+        t1 = time.perf_counter()
+        conn.close()
+        return (t1 - t0) * 1000.0
+    except Exception:
+        return None
+
+def run_surrealdb_bench(num_rows=50):
+    try:
+        import urllib.request
+        import base64
+        auth = base64.b64encode(b"root:root").decode("ascii")
+        headers = {
+            "Accept": "application/json",
+            "NS": "test",
+            "DB": "bench",
+            "Authorization": f"Basic {auth}",
+        }
+        req = urllib.request.Request("http://127.0.0.1:8000/sql", data=b"REMOVE TABLE records; DEFINE TABLE records;", headers=headers, method="POST")
+        urllib.request.urlopen(req, timeout=2).read()
+        t0 = time.perf_counter()
+        for i in range(num_rows):
+            q = f"CREATE records CONTENT {{ id: {i + 1}, val: {i * 10}, name: 'test_record' }};".encode("utf-8")
+            r = urllib.request.Request("http://127.0.0.1:8000/sql", data=q, headers=headers, method="POST")
+            urllib.request.urlopen(r, timeout=5).read()
+        t1 = time.perf_counter()
+        return (t1 - t0) * 1000.0
+    except Exception:
+        return None
+
 # --- 4. NoeSQL COW Benchmark ---
 def run_noesql_cow_bench(num_runs=5):
     latencies = []
@@ -206,6 +268,27 @@ if my_res:
     print(f"[*] MySQL:             mean={my_res:.2f}ms (live daemon)")
 else:
     print(f"[*] MySQL:             [Skipped: daemon offline / not running on host]")
+
+duck_lats, duck_size = run_duckdb_bench()
+if duck_lats:
+    duck_mean = sum(duck_lats) / len(duck_lats)
+    duck_p50 = percentile(duck_lats, 0.50)
+    duck_p95 = percentile(duck_lats, 0.95)
+    print(f"[*] DuckDB:            mean={duck_mean:.2f}ms | p50={duck_p50:.2f}ms | p95={duck_p95:.2f}ms | size={duck_size} bytes")
+else:
+    print(f"[*] DuckDB:            [Skipped: duckdb package not installed]")
+
+md_res = run_motherduck_bench()
+if md_res:
+    print(f"[*] MotherDuck:        mean={md_res:.2f}ms (cloud hybrid)")
+else:
+    print(f"[*] MotherDuck:        [Skipped: MOTHERDUCK_TOKEN not set or unreachable]")
+
+surreal_res = run_surrealdb_bench()
+if surreal_res:
+    print(f"[*] SurrealDB:         mean={surreal_res:.2f}ms (live daemon)")
+else:
+    print(f"[*] SurrealDB:         [Skipped: daemon offline / not running on host:8000]")
 
 # NoeSQL COW
 noe_cow_lats, noe_cow_size = run_noesql_cow_bench()

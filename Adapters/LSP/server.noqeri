@@ -154,7 +154,7 @@ fn noeLspDispatch(s: *NoeLspState, source: string): bool {
     if j.nodes[idNode].kind != 7 && j.nodes[idNode].kind != 8 { return noeLspError("null", -32600 as i64, "Invalid request id") }
     if method == "initialize" && !s.started {
         s.started = true
-        return noeLspResult(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"hoverProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"keyword\",\"type\",\"class\",\"property\",\"string\",\"number\",\"operator\",\"parameter\",\"comment\"],\"tokenModifiers\":[]},\"full\":true},\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"NoeQL Language Server\",\"version\":\"0.9.6\"}}")
+        return noeLspResult(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"hoverProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"keyword\",\"type\",\"class\",\"property\",\"string\",\"number\",\"operator\",\"parameter\",\"comment\"],\"tokenModifiers\":[]},\"full\":true},\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"NoeQL Language Server\",\"version\":\"0.9.7\"}}")
     }
     if !s.started { return noeLspError(id, -32002 as i64, "Server not initialized") }
     if s.shutdown { return noeLspError(id, -32600 as i64, "Server shut down") }

@@ -76,7 +76,7 @@ fn noeWalRebuildIndex(engine: *NoeWalEngine): void {
         let t: *NoeTableData = &engine.db.tables[0]
         r: usize := 0 as usize
         while r < t.rowCount {
-            let cell: *NoeRowCell = &t.cells[r * 16 as usize + 0 as usize]
+            let cell: *NoeRowCell = &t.cells[r * t.fieldCapacity + 0 as usize]
             if !cell.isNull {
                 noeBTreeInsert(&engine.primaryIndex, cell.intVal, r)
             }
@@ -148,7 +148,7 @@ export fn noeWalEngineReadDual(engine: *NoeWalEngine, source: string, dialect: i
  // Read-only typed public boundary for external adapters; cap results without
  // interpolating user data or enabling write transactions.
 export fn noeWalEngineReadBound(engine: *NoeWalEngine, source: string, dialect: int, args: []NoeDualLiteral, maxRows: usize, out: *NoeDualResult): isize {
-    if engine == null || !engine.walOpen || out == null || maxRows == 0 as usize || maxRows > 512 as usize { return -300 as isize }
+    if engine == null || !engine.walOpen || out == null || maxRows == 0 as usize { return -300 as isize }
     let plan: NoeDualPlan
     status: isize := noeDualCompileBound(source, dialect, args, &plan)
     if status != 0 as isize { return status }
@@ -336,7 +336,7 @@ export fn noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize, star
                             let t: *NoeTableData = &engine.db.tables[0]
                             if t.rowCount > 0 as usize {
                                 lastRow: usize := t.rowCount - 1 as usize
-                                let cell: *NoeRowCell = &t.cells[lastRow * 16 as usize + 0 as usize]
+                                let cell: *NoeRowCell = &t.cells[lastRow * t.fieldCapacity + 0 as usize]
                                 if !cell.isNull {
                                     noeBTreeInsert(&engine.primaryIndex, cell.intVal, lastRow)
                                 }
@@ -1686,7 +1686,7 @@ fn noeWalEngineExecuteScoped(engine: *NoeWalEngine, tx: *NoeWalTx, statement: st
         let t: *NoeTableData = &engine.db.tables[0]
         if t.rowCount > 0 as usize {
             lastRow: usize := t.rowCount - 1 as usize
-            let cell: *NoeRowCell = &t.cells[lastRow * 16 as usize + 0 as usize]
+            let cell: *NoeRowCell = &t.cells[lastRow * t.fieldCapacity + 0 as usize]
             if !cell.isNull {
                 noeBTreeInsert(&engine.primaryIndex, cell.intVal, lastRow)
             }

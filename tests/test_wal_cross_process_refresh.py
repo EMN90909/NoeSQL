@@ -66,7 +66,7 @@ function main(): void {
 
     let r: usize = 0 as usize
     while r < t.rowCount {
-        let cell: *NoeRowCell = &t.cells[r * 16 as usize + 1 as usize]
+        let cell: *NoeRowCell = &t.cells[r * t.fieldCapacity + 1 as usize]
         if !cell.isNull {
             print("A_SEES_VAL:" + intToString(cell.intVal))
         }
@@ -117,7 +117,7 @@ function main(): void {
 
     let r: usize = 0 as usize
     while r < t.rowCount {
-        let cell: *NoeRowCell = &t.cells[r * 16 as usize + 1 as usize]
+        let cell: *NoeRowCell = &t.cells[r * t.fieldCapacity + 1 as usize]
         if !cell.isNull {
             print("B_SEES_VAL:" + intToString(cell.intVal))
         }
@@ -144,7 +144,7 @@ function main(): void {
 
     let r2: usize = 0 as usize
     while r2 < t.rowCount {
-        let cell2: *NoeRowCell = &t.cells[r2 * 16 as usize + 1 as usize]
+        let cell2: *NoeRowCell = &t.cells[r2 * t.fieldCapacity + 1 as usize]
         if !cell2.isNull {
             print("B_SEES_VAL_ROUND2:" + intToString(cell2.intVal))
         }
@@ -220,7 +220,7 @@ function main(): void {
 
     let r: usize = 0 as usize
     while r < t.rowCount {
-        let cell: *NoeRowCell = &t.cells[r * 16 as usize + 1 as usize]
+        let cell: *NoeRowCell = &t.cells[r * t.fieldCapacity + 1 as usize]
         if !cell.isNull {
             print("C_RECOVERED_VAL:" + intToString(cell.intVal))
         }
