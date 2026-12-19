@@ -1,0 +1,46 @@
+module noqeri.database.noesql.test_rls
+import "../Database/noesql_auth.noqeri"
+
+export fn main(): int {
+    print("=== Running NoeSQL RLS Unit Tests ===")
+    
+    // Test 1: Principal and role creation
+    let p: NoePrincipal
+    p.userId = 100 as u64
+    p.authenticated = true
+    p.disabled = false
+    p.scope = 42 as u64
+    p.roles = noeRoleCombine(noeRoleRead(), noeRoleInsert())
+    
+    assert(noeAuthenticated(&p))
+    assert(noePermit(&p, noeRoleRead(), 42 as u64))
+    assert(!noePermit(&p, noeRoleAdmin(), 42 as u64))
+    
+    // Test 2: RLS Policy evaluation
+    let policy: NoeRlsPolicy
+    policy.enabled = true
+    policy.tenantId = 42 as u64
+    policy.restrictToOwner = true
+    
+    // Matching tenant and owner
+    assert(noeEvaluateRls(&p, &policy, 42 as u64, 100 as u64))
+    
+    // Mismatched tenant
+    assert(!noeEvaluateRls(&p, &policy, 99 as u64, 100 as u64))
+    
+    // Mismatched owner
+    assert(!noeEvaluateRls(&p, &policy, 42 as u64, 200 as u64))
+    
+    // Admin bypasses RLS/tenant checks
+    let admin: NoePrincipal
+    admin.userId = 1 as u64
+    admin.authenticated = true
+    admin.disabled = false
+    admin.scope = 999 as u64
+    admin.roles = noeRoleAdmin()
+    
+    assert(noeEvaluateRls(&admin, &policy, 42 as u64, 200 as u64))
+    
+    print("=== All NoeSQL RLS Unit Tests Passed Successfully ===")
+    return 0
+}

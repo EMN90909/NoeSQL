@@ -47,3 +47,25 @@ export fn noeOperationPermit(p: *NoePrincipal, operation: int, scope: u64): bool
     if operation == 4 { return noePermit(p, noeRoleDelete(), scope) }
     return false
 }
+
+struct NoeRlsPolicy {
+    enabled: bool
+    tenantId: u64
+    restrictToOwner: bool
+}
+
+export fn noeEvaluateRls(p: *NoePrincipal, policy: *NoeRlsPolicy, rowTenantId: u64, rowOwnerId: u64): bool {
+    if !noeAuthenticated(p) { return false }
+    if noeRoleHas(p.roles, noeRoleAdmin()) { return true }
+    if policy == null || !policy.enabled { return true }
+    if policy.tenantId != 0 as u64 && rowTenantId != 0 as u64 && rowTenantId != policy.tenantId {
+        return false
+    }
+    if p.scope != 0 as u64 && rowTenantId != 0 as u64 && rowTenantId != p.scope {
+        return false
+    }
+    if policy.restrictToOwner && rowOwnerId != 0 as u64 && rowOwnerId != p.userId {
+        return false
+    }
+    return true
+}
