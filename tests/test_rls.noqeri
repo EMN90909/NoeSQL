@@ -39,4 +39,24 @@ admin.roles = noeRoleAdmin()
 
 require(noeEvaluateRls(&admin, &policy, 42 as u64, 200 as u64))
 
+// Test Column-Level RLS & Tenant Context Validation
+let colPolicy: NoeColumnPolicy
+colPolicy.restricted = true
+colPolicy.allowedRoleId = noeRoleUpdate()
+colPolicy.maskValue = 0 as u64
+
+require(!noeEvaluateColumnRls(&p, &colPolicy)) // p has Read + Insert, but needs Update
+p.roles = noeRoleCombine(p.roles, noeRoleUpdate())
+require(noeEvaluateColumnRls(&p, &colPolicy)) // p now has Update role
+
+let tenantCtx: NoeTenantContext
+tenantCtx.tenantId = 42 as u64
+tenantCtx.isolated = true
+tenantCtx.tier = 1 as u32
+
+require(noeValidateTenantContext(&p, &tenantCtx)) // p.scope matches tenantId (42)
+p.scope = 99 as u64
+require(!noeValidateTenantContext(&p, &tenantCtx)) // p.scope mismatch
+
 print("=== All NoeSQL RLS Unit Tests Passed Successfully ===")
+
