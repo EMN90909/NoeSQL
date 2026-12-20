@@ -51,22 +51,19 @@ def test_cli_doctor():
         # 2. Valid database doctor check
         run_cmd(["test"]) # Ensure production.noeql exists
         res_doc = run_cmd(["doctor", "production.noeql"])
-        assert "Snapshot SHA-256 Checksum: VERIFIED (100% Valid)" in res_doc.stdout
+        assert "Heap Pages AEAD (ChaCha20-Poly1305): VERIFIED (100% Valid)" in res_doc.stdout
         assert "Relational Catalog:" in res_doc.stdout
         assert "departments" in res_doc.stdout
         assert "Overall Status: SNAPSHOT & LEDGER VERIFIED" in res_doc.stdout
 
-        # 3. Corrupted snapshot payload should be caught by Doctor's SHA-256 check
+        # 3. Corrupted snapshot payload should be caught by Doctor's AEAD check
         res_b = run_cmd(["backup", "production.noeql", db_path])
-        head_file = os.path.join(db_path, "HEAD")
-        with open(head_file, "r") as f:
-            gen = int(f.read().strip())
-        snap_file = os.path.join(db_path, "versions", f"generation-{gen}.pages")
-        # Flip a byte in the snapshot payload
+        snap_file = os.path.join(db_path, "heap.pages")
+        # Flip a byte in the AEAD encrypted page payload
         with open(snap_file, "r+b") as f:
-            f.seek(16)
+            f.seek(70)
             b = f.read(1)
-            f.seek(16)
+            f.seek(70)
             f.write(bytes([b[0] ^ 0xFF]))
         res_corrupt = run_cmd(["doctor", db_path], expect_success=False)
         assert res_corrupt.returncode != 0
@@ -93,7 +90,7 @@ def test_cli_backup_restore():
         # Create backup
         res_b = run_cmd(["backup", "production.noeql", backup_path])
         assert "Point-in-Time Backup Created & Verified" in res_b.stdout
-        assert os.path.exists(os.path.join(backup_path, "HEAD"))
+        assert os.path.exists(os.path.join(backup_path, "heap.pages"))
 
         # Refuse to clobber existing backup target
         res_clobber = run_cmd(["backup", "production.noeql", backup_path], expect_success=False)

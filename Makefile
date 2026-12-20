@@ -35,6 +35,8 @@ test: no-js no-c-family no-rust-zig
 	          tests/test_fuzz_storage_parser.noqeri \
 	          tests/test_security_auth.noqeri \
 	          tests/test_backup_restore.noqeri \
+	          tests/test_aead.noqeri \
+	          tests/test_heap_mvcc_aead.noqeri \
 	          Programs/noesql.noqeri; do \
 		echo "Running $$f ..."; \
 		$(NOQERI) run "$$f" || exit 1; \

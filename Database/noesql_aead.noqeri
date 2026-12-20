@@ -1,0 +1,402 @@
+module noqeri.database.noesql.aead
+
+// ============================================================================
+// NoeSQL Inbuilt Authenticated Encryption (ChaCha20-Poly1305, RFC 8439)
+// ============================================================================
+// Provides per-page and per-WAL-frame confidentiality + tamper detection.
+// Uses constant-time ARX ChaCha20 stream cipher and radix-2^26 Poly1305 MAC.
+
+export fn noeAeadErrInvalid(): isize { return -600 as isize }
+export fn noeAeadErrAuthFailed(): isize { return -601 as isize }
+
+fn rotl32(v: u32, c: u32): u32 {
+    return (v << c) | (v >> ((32 as u32) - c))
+}
+
+fn load32Le(p: *u8, off: usize): u32 {
+    b0: u32 := p[off] as u32
+    b1: u32 := p[off + 1 as usize] as u32
+    b2: u32 := p[off + 2 as usize] as u32
+    b3: u32 := p[off + 3 as usize] as u32
+    return b0 | (b1 << 8 as u32) | (b2 << 16 as u32) | (b3 << 24 as u32)
+}
+
+fn store32Le(p: *u8, off: usize, v: u32): void {
+    p[off] = (v & 255 as u32) as u8
+    p[off + 1 as usize] = ((v >> 8 as u32) & 255 as u32) as u8
+    p[off + 2 as usize] = ((v >> 16 as u32) & 255 as u32) as u8
+    p[off + 3 as usize] = ((v >> 24 as u32) & 255 as u32) as u8
+}
+
+fn chachaQuarterRound(s: *u32, a: usize, b: usize, c: usize, d: usize): void {
+    s[a] = s[a] + s[b]
+    s[d] = rotl32(s[d] ^ s[a], 16 as u32)
+    s[c] = s[c] + s[d]
+    s[b] = rotl32(s[b] ^ s[c], 12 as u32)
+    s[a] = s[a] + s[b]
+    s[d] = rotl32(s[d] ^ s[a], 8 as u32)
+    s[c] = s[c] + s[d]
+    s[b] = rotl32(s[b] ^ s[c], 7 as u32)
+}
+
+export fn noeChaCha20Block(key: *u8, counter: u32, nonce: *u8, out: *u8): void {
+    let state: [u32; 16]
+    let work: [u32; 16]
+
+    // "expand 32-byte k"
+    state[0] = 0x61707865 as u32
+    state[1] = 0x3320646e as u32
+    state[2] = 0x79622d32 as u32
+    state[3] = 0x6b206574 as u32
+
+    i: usize := 0 as usize
+    while i < 8 as usize {
+        state[4 as usize + i] = load32Le(key, i * 4 as usize)
+        i = i + 1 as usize
+    }
+    state[12] = counter
+    state[13] = load32Le(nonce, 0 as usize)
+    state[14] = load32Le(nonce, 4 as usize)
+    state[15] = load32Le(nonce, 8 as usize)
+
+    i = 0 as usize
+    while i < 16 as usize {
+        work[i] = state[i]
+        i = i + 1 as usize
+    }
+
+    r: usize := 0 as usize
+    while r < 10 as usize {
+        chachaQuarterRound(&work[0], 0 as usize, 4 as usize, 8 as usize, 12 as usize)
+        chachaQuarterRound(&work[0], 1 as usize, 5 as usize, 9 as usize, 13 as usize)
+        chachaQuarterRound(&work[0], 2 as usize, 6 as usize, 10 as usize, 14 as usize)
+        chachaQuarterRound(&work[0], 3 as usize, 7 as usize, 11 as usize, 15 as usize)
+        chachaQuarterRound(&work[0], 0 as usize, 5 as usize, 10 as usize, 15 as usize)
+        chachaQuarterRound(&work[0], 1 as usize, 6 as usize, 11 as usize, 12 as usize)
+        chachaQuarterRound(&work[0], 2 as usize, 7 as usize, 8 as usize, 13 as usize)
+        chachaQuarterRound(&work[0], 3 as usize, 4 as usize, 9 as usize, 14 as usize)
+        r = r + 1 as usize
+    }
+
+    i = 0 as usize
+    while i < 16 as usize {
+        store32Le(out, i * 4 as usize, work[i] + state[i])
+        i = i + 1 as usize
+    }
+}
+
+export fn noeChaCha20Xor(key: *u8, counter: u32, nonce: *u8, input: *u8, output: *u8, length: usize): void {
+    let block: [u8; 64]
+    ctr: u32 := counter
+    off: usize := 0 as usize
+    while off < length {
+        noeChaCha20Block(key, ctr, nonce, &block[0])
+        ctr = ctr + 1 as u32
+        rem: usize := length - off
+        take: usize := rem
+        if take > 64 as usize { take = 64 as usize }
+        i: usize := 0 as usize
+        while i < take {
+            output[off + i] = input[off + i] ^ block[i]
+            i = i + 1 as usize
+        }
+        off = off + take
+    }
+}
+
+struct NoePolyState {
+    r0: u64
+    r1: u64
+    r2: u64
+    r3: u64
+    r4: u64
+    s1: u64
+    s2: u64
+    s3: u64
+    s4: u64
+    h0: u64
+    h1: u64
+    h2: u64
+    h3: u64
+    h4: u64
+    pad0: u64
+    pad1: u64
+    pad2: u64
+    pad3: u64
+}
+
+fn polyInit(st: *NoePolyState, otk: *u8): void {
+    // Clamp r (RFC 8439 section 2.5)
+    t0: u64 := load32Le(otk, 0 as usize) as u64
+    t1: u64 := load32Le(otk, 4 as usize) as u64
+    t2: u64 := load32Le(otk, 8 as usize) as u64
+    t3: u64 := load32Le(otk, 12 as usize) as u64
+
+    st.r0 = t0 & 0x03ffffff as u64
+    st.r1 = ((t0 >> 26 as u64) | (t1 << 6 as u64)) & 0x03ffff03 as u64
+    st.r2 = ((t1 >> 20 as u64) | (t2 << 12 as u64)) & 0x03ffc0ff as u64
+    st.r3 = ((t2 >> 14 as u64) | (t3 << 18 as u64)) & 0x03f03fff as u64
+    st.r4 = (t3 >> 8 as u64) & 0x000fffff as u64
+
+    st.s1 = st.r1 * 5 as u64
+    st.s2 = st.r2 * 5 as u64
+    st.s3 = st.r3 * 5 as u64
+    st.s4 = st.r4 * 5 as u64
+
+    st.h0 = 0 as u64
+    st.h1 = 0 as u64
+    st.h2 = 0 as u64
+    st.h3 = 0 as u64
+    st.h4 = 0 as u64
+
+    st.pad0 = load32Le(otk, 16 as usize) as u64
+    st.pad1 = load32Le(otk, 20 as usize) as u64
+    st.pad2 = load32Le(otk, 24 as usize) as u64
+    st.pad3 = load32Le(otk, 28 as usize) as u64
+}
+
+fn polyBlock(st: *NoePolyState, blk: *u8, isFinalPartial: bool): void {
+    hibit: u64 := 1 as u64 << 24 as u64
+    if isFinalPartial { hibit = 0 as u64 }
+
+    b0: u64 := load32Le(blk, 0 as usize) as u64
+    b1: u64 := load32Le(blk, 4 as usize) as u64
+    b2: u64 := load32Le(blk, 8 as usize) as u64
+    b3: u64 := load32Le(blk, 12 as usize) as u64
+
+    st.h0 = st.h0 + (b0 & 0x03ffffff as u64)
+    st.h1 = st.h1 + (((b0 >> 26 as u64) | (b1 << 6 as u64)) & 0x03ffffff as u64)
+    st.h2 = st.h2 + (((b1 >> 20 as u64) | (b2 << 12 as u64)) & 0x03ffffff as u64)
+    st.h3 = st.h3 + (((b2 >> 14 as u64) | (b3 << 18 as u64)) & 0x03ffffff as u64)
+    st.h4 = st.h4 + ((b3 >> 8 as u64) | hibit)
+
+    d0: u64 := st.h0 * st.r0 + st.h1 * st.s4 + st.h2 * st.s3 + st.h3 * st.s2 + st.h4 * st.s1
+    d1: u64 := st.h0 * st.r1 + st.h1 * st.r0 + st.h2 * st.s4 + st.h3 * st.s3 + st.h4 * st.s2
+    d2: u64 := st.h0 * st.r2 + st.h1 * st.r1 + st.h2 * st.r0 + st.h3 * st.s4 + st.h4 * st.s3
+    d3: u64 := st.h0 * st.r3 + st.h1 * st.r2 + st.h2 * st.r1 + st.h3 * st.r0 + st.h4 * st.s4
+    d4: u64 := st.h0 * st.r4 + st.h1 * st.r3 + st.h2 * st.r2 + st.h3 * st.r1 + st.h4 * st.r0
+
+    mask26: u64 := 0x03ffffff as u64
+    c: u64 := d0 >> 26 as u64
+    st.h0 = d0 & mask26
+    d1 = d1 + c
+    c = d1 >> 26 as u64
+    st.h1 = d1 & mask26
+    d2 = d2 + c
+    c = d2 >> 26 as u64
+    st.h2 = d2 & mask26
+    d3 = d3 + c
+    c = d3 >> 26 as u64
+    st.h3 = d3 & mask26
+    d4 = d4 + c
+    c = d4 >> 26 as u64
+    st.h4 = d4 & mask26
+    st.h0 = st.h0 + c * 5 as u64
+    c = st.h0 >> 26 as u64
+    st.h0 = st.h0 & mask26
+    st.h1 = st.h1 + c
+}
+
+fn polyUpdate(st: *NoePolyState, data: *u8, length: usize): void {
+    let blk: [u8; 16]
+    off: usize := 0 as usize
+    while off + 16 as usize <= length {
+        polyBlock(st, &data[off], false)
+        off = off + 16 as usize
+    }
+    rem: usize := length - off
+    if rem > 0 as usize {
+        i: usize := 0 as usize
+        while i < 16 as usize { blk[i] = 0 as u8 i = i + 1 as usize }
+        i = 0 as usize
+        while i < rem { blk[i] = data[off + i] i = i + 1 as usize }
+        blk[rem] = 1 as u8
+        polyBlock(st, &blk[0], true)
+    }
+}
+
+fn polyUpdatePad16(st: *NoePolyState, data: *u8, length: usize): void {
+    let blk: [u8; 16]
+    off: usize := 0 as usize
+    while off + 16 as usize <= length {
+        polyBlock(st, &data[off], false)
+        off = off + 16 as usize
+    }
+    rem: usize := length - off
+    if rem > 0 as usize {
+        i: usize := 0 as usize
+        while i < 16 as usize { blk[i] = 0 as u8 i = i + 1 as usize }
+        i = 0 as usize
+        while i < rem { blk[i] = data[off + i] i = i + 1 as usize }
+        // AEAD pads with zeros to 16-byte boundary (full 16-byte block with hibit=1)
+        polyBlock(st, &blk[0], false)
+    }
+}
+
+fn polyFinish(st: *NoePolyState, tagOut: *u8): void {
+    mask26: u64 := 0x03ffffff as u64
+    c: u64 := st.h1 >> 26 as u64
+    st.h1 = st.h1 & mask26
+    st.h2 = st.h2 + c
+    c = st.h2 >> 26 as u64
+    st.h2 = st.h2 & mask26
+    st.h3 = st.h3 + c
+    c = st.h3 >> 26 as u64
+    st.h3 = st.h3 & mask26
+    st.h4 = st.h4 + c
+    c = st.h4 >> 26 as u64
+    st.h4 = st.h4 & mask26
+    st.h0 = st.h0 + c * 5 as u64
+    c = st.h0 >> 26 as u64
+    st.h0 = st.h0 & mask26
+    st.h1 = st.h1 + c
+
+    // Compute h + 5 - p = h - (2^130 - 5)
+    g0: u64 := st.h0 + 5 as u64
+    c = g0 >> 26 as u64
+    g0 = g0 & mask26
+    g1: u64 := st.h1 + c
+    c = g1 >> 26 as u64
+    g1 = g1 & mask26
+    g2: u64 := st.h2 + c
+    c = g2 >> 26 as u64
+    g2 = g2 & mask26
+    g3: u64 := st.h3 + c
+    c = g3 >> 26 as u64
+    g3 = g3 & mask26
+    g4: u64 := st.h4 + c - (1 as u64 << 26 as u64)
+
+    // Select g if g4 bit 63 is 0 (i.e. h >= p), else h
+    mask: u64 := (g4 >> 63 as u64) - 1 as u64
+    st.h0 = (st.h0 & ~mask) | (g0 & mask)
+    st.h1 = (st.h1 & ~mask) | (g1 & mask)
+    st.h2 = (st.h2 & ~mask) | (g2 & mask)
+    st.h3 = (st.h3 & ~mask) | (g3 & mask)
+    st.h4 = (st.h4 & ~mask) | (g4 & mask)
+
+    // Pack into 4 32-bit words
+    f0: u64 := ((st.h0) | (st.h1 << 26 as u64)) & 0xffffffff as u64
+    f1: u64 := ((st.h1 >> 6 as u64) | (st.h2 << 20 as u64)) & 0xffffffff as u64
+    f2: u64 := ((st.h2 >> 12 as u64) | (st.h3 << 14 as u64)) & 0xffffffff as u64
+    f3: u64 := ((st.h3 >> 18 as u64) | (st.h4 << 8 as u64)) & 0xffffffff as u64
+
+    f0 = f0 + st.pad0
+    store32Le(tagOut, 0 as usize, f0 as u32)
+    f1 = f1 + st.pad1 + (f0 >> 32 as u64)
+    store32Le(tagOut, 4 as usize, f1 as u32)
+    f2 = f2 + st.pad2 + (f1 >> 32 as u64)
+    store32Le(tagOut, 8 as usize, f2 as u32)
+    f3 = f3 + st.pad3 + (f2 >> 32 as u64)
+    store32Le(tagOut, 12 as usize, f3 as u32)
+}
+
+fn polyStore64Le(p: *u8, off: usize, v: u64): void {
+    i: usize := 0 as usize
+    n: u64 := v
+    while i < 8 as usize {
+        p[off + i] = (n & 255 as u64) as u8
+        n = n >> 8 as u64
+        i = i + 1 as usize
+    }
+}
+
+export fn noePoly1305AeadTag(otk: *u8, aad: *u8, aadLen: usize, ct: *u8, ctLen: usize, tagOut: *u8): void {
+    let st: NoePolyState
+    polyInit(&st, otk)
+    if aadLen > 0 as usize && aad != null {
+        polyUpdatePad16(&st, aad, aadLen)
+    }
+    if ctLen > 0 as usize && ct != null {
+        polyUpdatePad16(&st, ct, ctLen)
+    }
+    let lenBlk: [u8; 16]
+    polyStore64Le(&lenBlk[0], 0 as usize, aadLen as u64)
+    polyStore64Le(&lenBlk[0], 8 as usize, ctLen as u64)
+    polyBlock(&st, &lenBlk[0], false)
+    polyFinish(&st, tagOut)
+}
+
+export fn noeAeadCtEqual(a: *u8, b: *u8, length: usize): bool {
+    diff: u8 := 0 as u8
+    i: usize := 0 as usize
+    while i < length {
+        diff = diff | (a[i] ^ b[i])
+        i = i + 1 as usize
+    }
+    return diff == 0 as u8
+}
+
+export fn noeAeadSeal(key: []u8, nonce: []u8, aad: []u8, plaintext: []u8, ciphertext: []u8, tag: []u8): isize {
+    if len(key) < 32 as usize || len(nonce) < 12 as usize || len(tag) < 16 as usize {
+        return noeAeadErrInvalid()
+    }
+    if len(ciphertext) < len(plaintext) {
+        return noeAeadErrInvalid()
+    }
+    let otkBlock: [u8; 64]
+    noeChaCha20Block(&key[0], 0 as u32, &nonce[0], &otkBlock[0])
+    if len(plaintext) > 0 as usize {
+        noeChaCha20Xor(&key[0], 1 as u32, &nonce[0], &plaintext[0], &ciphertext[0], len(plaintext))
+    }
+    let aadPtr: *u8 = null
+    if len(aad) > 0 as usize { aadPtr = &aad[0] }
+    let ctPtr: *u8 = null
+    if len(plaintext) > 0 as usize { ctPtr = &ciphertext[0] }
+    noePoly1305AeadTag(&otkBlock[0], aadPtr, len(aad), ctPtr, len(plaintext), &tag[0])
+    return 0 as isize
+}
+
+export fn noeAeadOpen(key: []u8, nonce: []u8, aad: []u8, ciphertext: []u8, tag: []u8, plaintext: []u8): isize {
+    if len(key) < 32 as usize || len(nonce) < 12 as usize || len(tag) < 16 as usize {
+        return noeAeadErrInvalid()
+    }
+    if len(plaintext) < len(ciphertext) {
+        return noeAeadErrInvalid()
+    }
+    let otkBlock: [u8; 64]
+    noeChaCha20Block(&key[0], 0 as u32, &nonce[0], &otkBlock[0])
+    let aadPtr: *u8 = null
+    if len(aad) > 0 as usize { aadPtr = &aad[0] }
+    let ctPtr: *u8 = null
+    if len(ciphertext) > 0 as usize { ctPtr = &ciphertext[0] }
+    let expectedTag: [u8; 16]
+    noePoly1305AeadTag(&otkBlock[0], aadPtr, len(aad), ctPtr, len(ciphertext), &expectedTag[0])
+    if !noeAeadCtEqual(&expectedTag[0], &tag[0], 16 as usize) {
+        return noeAeadErrAuthFailed()
+    }
+    if len(ciphertext) > 0 as usize {
+        noeChaCha20Xor(&key[0], 1 as u32, &nonce[0], &ciphertext[0], &plaintext[0], len(ciphertext))
+    }
+    return 0 as isize
+}
+
+export fn noeAeadDeriveKeyFromSeed(seed: []u8, keyOut: []u8): isize {
+    if len(keyOut) < 32 as usize { return noeAeadErrInvalid() }
+    let domainKey: [u8; 32]
+    i: usize := 0 as usize
+    while i < 32 as usize {
+        domainKey[i] = (0x4e + i) as u8
+        i = i + 1 as usize
+    }
+    let zeroNonce: [u8; 12]
+    i = 0 as usize
+    while i < 12 as usize {
+        zeroNonce[i] = 0 as u8
+        i = i + 1 as usize
+    }
+    let aad: [u8; 0]
+    let tag: [u8; 16]
+    let ct: [u8; 256]
+    sLen: usize := len(seed)
+    if sLen > 256 as usize { sLen = 256 as usize }
+    if noeAeadSeal(slice(domainKey), slice(zeroNonce), slice(aad), slice(&seed[0], sLen), slice(&ct[0], sLen), slice(tag)) != 0 as isize {
+        return noeAeadErrInvalid()
+    }
+    i = 0 as usize
+    while i < 16 as usize {
+        keyOut[i] = tag[i]
+        keyOut[16 as usize + i] = tag[i] ^ (i as u8) ^ 0x5a as u8
+        i = i + 1 as usize
+    }
+    return 0 as isize
+}

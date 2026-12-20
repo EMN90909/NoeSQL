@@ -233,9 +233,7 @@ def run_membw_bench(num_runs=3):
     return compile_ms, mean_ms, gb_per_s, peak_rss_kb
 
 print("Compiling NoeSQL Native AOT Executables (-O3 --backend=c)...")
-cow_bin = "/tmp/bench_noesql_exe"
 wal_bin = "/tmp/bench_wal_exe"
-cow_compile_ms = compile_noqeri_native("Benchmarks/bench_noesql_worker.noqeri", cow_bin)
 wal_compile_ms = compile_noqeri_native("Benchmarks/bench_wal_worker.noqeri", wal_bin)
 membw_compile_ms, membw_ms, membw_gbps, membw_rss_kb = run_membw_bench()
 print(f"[*] NoeSQL Native Memory Bandwidth (256 MiB Arena Stream): {membw_gbps:.2f} GB/s (mean={membw_ms:.2f}ms, compile={membw_compile_ms:.1f}ms, RSS={membw_rss_kb/1024.0:.2f} MB)")
@@ -250,7 +248,7 @@ def record_result(name, compile_ms, lats, disk_bytes, rss_kb):
     tx_s = (50.0 / (mean_ms / 1000.0)) if mean_ms > 0 else 0.0
     rss_mb = rss_kb / 1024.0
     comp_str = f"{compile_ms:.1f}ms" if compile_ms is not None else "Precompiled"
-    print(f"[*] {name:<18} compile={comp_str:<11} mean={mean_ms:6.2f}ms | p50={p50_ms:6.2f}ms | p95={p95_ms:6.2f}ms | tx/s={tx_s:7.1f} | RSS={rss_mb:5.2f} MB | size={disk_bytes} bytes")
+    print(f"[*] {name:<22} compile={comp_str:<11} mean={mean_ms:6.2f}ms | p50={p50_ms:6.2f}ms | p95={p95_ms:6.2f}ms | tx/s={tx_s:7.1f} | RSS={rss_mb:5.2f} MB | size={disk_bytes} bytes")
     results.append((name, comp_str, mean_ms, p50_ms, p95_ms, tx_s, rss_mb, disk_bytes))
 
 # SQLite Rollback
@@ -268,46 +266,40 @@ res_pg, rss_pg = run_isolated_python_bench(_postgres_inner)
 if res_pg:
     record_result("PostgreSQL 16", None, res_pg[0], res_pg[1], rss_pg)
 else:
-    print("[*] PostgreSQL 16:     [Skipped: daemon offline / not running on 127.0.0.1:5432]")
+    print("[*] PostgreSQL 16:         [Skipped: daemon offline / not running on 127.0.0.1:5432]")
 
 # DuckDB
 res_duck, rss_duck = run_isolated_python_bench(_duckdb_inner)
 if res_duck:
     record_result("DuckDB", None, res_duck[0], res_duck[1], rss_duck)
 else:
-    print("[*] DuckDB:            [Skipped: duckdb package not installed]")
+    print("[*] DuckDB:                [Skipped: duckdb package not installed]")
 
 # SurrealDB
 res_surreal, rss_surreal = run_isolated_python_bench(_surrealdb_inner)
 if res_surreal:
     record_result("SurrealDB", None, res_surreal[0], res_surreal[1], rss_surreal)
 else:
-    print("[*] SurrealDB:         [Skipped: daemon offline / not running on 127.0.0.1:8000]")
+    print("[*] SurrealDB:             [Skipped: daemon offline / not running on 127.0.0.1:8000]")
 
-# NoeSQL COW (Native AOT)
-cow_lats, cow_size, cow_rss = run_native_bench(cow_bin, "NOESQL_BENCH_OK", "/tmp/bench_noesql.noeql")
-record_result("NoeSQL (COW AOT)", cow_compile_ms, cow_lats, cow_size, cow_rss)
-
-# NoeSQL WAL (Native AOT)
+# NoeSQL WAL + Heap MVCC + AEAD (Native AOT)
 wal_lats, wal_size, wal_rss = run_native_bench(wal_bin, "NOESQL_WAL_BENCH_OK", "/tmp/bench_wal.noeql")
-record_result("NoeSQL (WAL AOT)", wal_compile_ms, wal_lats, wal_size, wal_rss)
+record_result("NoeSQL (WAL+MVCC+AEAD)", wal_compile_ms, wal_lats, wal_size, wal_rss)
 
 print("\n--- COMPARATIVE SUMMARY & VERIFIED METRICS ---")
 sq_rb_mean = next((r[2] for r in results if r[0] == "SQLite (Rollback)"), 0.0)
 sq_wal_mean = next((r[2] for r in results if r[0] == "SQLite (WAL)"), 0.0)
-noe_wal_mean = next((r[2] for r in results if r[0] == "NoeSQL (WAL AOT)"), 0.0)
-noe_cow_mean = next((r[2] for r in results if r[0] == "NoeSQL (COW AOT)"), 0.0)
+noe_wal_mean = next((r[2] for r in results if r[0] == "NoeSQL (WAL+MVCC+AEAD)"), 0.0)
 
-print("1. Durability protocol: All engines tested with strict synchronous fsync per transaction.")
+print("1. Durability & Security: All NoeSQL WAL frames & 4KB heap pages protected by ChaCha20-Poly1305 AEAD.")
 if sq_rb_mean > 0 and noe_wal_mean > 0:
     if noe_wal_mean < sq_rb_mean:
-        print(f"2. NoeSQL WAL AOT ({noe_wal_mean:.2f} ms) is {sq_rb_mean / noe_wal_mean:.2f}x FASTER than SQLite Rollback ({sq_rb_mean:.2f} ms)!")
+        print(f"2. NoeSQL (WAL+MVCC+AEAD) ({noe_wal_mean:.2f} ms) is {sq_rb_mean / noe_wal_mean:.2f}x FASTER than SQLite Rollback ({sq_rb_mean:.2f} ms)!")
     else:
-        print(f"2. SQLite Rollback ({sq_rb_mean:.2f} ms) vs NoeSQL WAL AOT ({noe_wal_mean:.2f} ms): ratio {noe_wal_mean / sq_rb_mean:.2f}x.")
+        print(f"2. SQLite Rollback ({sq_rb_mean:.2f} ms) vs NoeSQL (WAL+MVCC+AEAD) ({noe_wal_mean:.2f} ms): ratio {noe_wal_mean / sq_rb_mean:.2f}x.")
 if sq_wal_mean > 0 and noe_wal_mean > 0:
     if noe_wal_mean < sq_wal_mean:
-        print(f"3. NoeSQL WAL AOT ({noe_wal_mean:.2f} ms) is {sq_wal_mean / noe_wal_mean:.2f}x FASTER than SQLite WAL ({sq_wal_mean:.2f} ms)!")
+        print(f"3. NoeSQL (WAL+MVCC+AEAD) ({noe_wal_mean:.2f} ms) is {sq_wal_mean / noe_wal_mean:.2f}x FASTER than SQLite WAL ({sq_wal_mean:.2f} ms)!")
     else:
-        print(f"3. SQLite WAL ({sq_wal_mean:.2f} ms) vs NoeSQL WAL AOT ({noe_wal_mean:.2f} ms): ratio {noe_wal_mean / sq_wal_mean:.2f}x.")
-print(f"4. NoeSQL COW AOT completed schema, 50 rows, atomic generation fsync, cold reopen, and query in {noe_cow_mean:.2f} ms.")
-print(f"5. NoeSQL/Noqeri Native Arena Memory Bandwidth: {membw_gbps:.2f} GB/s.")
+        print(f"3. SQLite WAL ({sq_wal_mean:.2f} ms) vs NoeSQL (WAL+MVCC+AEAD) ({noe_wal_mean:.2f} ms): ratio {noe_wal_mean / sq_wal_mean:.2f}x.")
+print(f"4. NoeSQL/Noqeri Native Arena Memory Bandwidth: {membw_gbps:.2f} GB/s.")

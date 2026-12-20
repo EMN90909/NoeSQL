@@ -35,8 +35,8 @@ class DatabasePaths(unittest.TestCase):
         new = self.root / "new.noeql"
         self.create(old)
         self.invoke("backup", old, new)
-        self.assertTrue((old / "HEAD").is_file())
-        self.assertTrue((new / "HEAD").is_file())
+        self.assertTrue((old / "heap.pages").is_file())
+        self.assertTrue((new / "heap.pages").is_file())
         self.invoke("check", new)
         for db in (old, new):
             r = self.invoke("sql", db, "SELECT body FROM notes")
@@ -56,12 +56,12 @@ class DatabasePaths(unittest.TestCase):
     def test_orphaned_generations_are_not_reinitialized(self):
         db = self.root / "damaged.noeql"
         self.create(db)
-        (db / "HEAD").unlink()
-        before = {p.name: p.read_bytes() for p in (db / "versions").iterdir() if p.is_file()}
+        (db / "heap.pages").unlink()
+        wal_before = (db / "WAL.log").read_bytes() if (db / "WAL.log").is_file() else b""
         self.invoke("sql", db, "CREATE TABLE other (id INTEGER PRIMARY KEY)", success=False)
-        self.assertFalse((db / "HEAD").exists())
-        after = {p.name: p.read_bytes() for p in (db / "versions").iterdir() if p.is_file()}
-        self.assertEqual(before, after)
+        self.assertFalse((db / "heap.pages").exists())
+        wal_after = (db / "WAL.log").read_bytes() if (db / "WAL.log").is_file() else b""
+        self.assertEqual(wal_before, wal_after)
 
     def test_existing_staging_directory_is_preserved(self):
         db = self.root / "source.noeql"

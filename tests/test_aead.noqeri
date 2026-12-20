@@ -1,0 +1,128 @@
+import "../Database/noesql_aead.noqeri"
+
+extern fn stringToBytes(s: string, dst: *u8, maxLen: usize): usize
+
+fn assert_eq_u8(a: u8, b: u8, msg: string): void {
+    if a != b {
+        print("FAIL: " + msg)
+    }
+}
+
+fn main(): void {
+    // RFC 8439 Section 2.8.2 AEAD test vector
+    let key: [u8; 32]
+    i: usize := 0 as usize
+    while i < 32 as usize {
+        key[i] = (0x80 as usize + i) as u8
+        i = i + 1 as usize
+    }
+
+    let nonce: [u8; 12]
+    nonce[0] = 0x07 as u8
+    nonce[1] = 0x00 as u8
+    nonce[2] = 0x00 as u8
+    nonce[3] = 0x00 as u8
+    nonce[4] = 0x40 as u8
+    nonce[5] = 0x41 as u8
+    nonce[6] = 0x42 as u8
+    nonce[7] = 0x43 as u8
+    nonce[8] = 0x44 as u8
+    nonce[9] = 0x45 as u8
+    nonce[10] = 0x46 as u8
+    nonce[11] = 0x47 as u8
+
+    let aad: [u8; 12]
+    aad[0] = 0x50 as u8
+    aad[1] = 0x51 as u8
+    aad[2] = 0x52 as u8
+    aad[3] = 0x53 as u8
+    aad[4] = 0xc0 as u8
+    aad[5] = 0xc1 as u8
+    aad[6] = 0xc2 as u8
+    aad[7] = 0xc3 as u8
+    aad[8] = 0xc4 as u8
+    aad[9] = 0xc5 as u8
+    aad[10] = 0xc6 as u8
+    aad[11] = 0xc7 as u8
+
+    ptStr: string := "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    let pt: [u8; 114]
+    n: usize := stringToBytes(ptStr, &pt[0], 114 as usize)
+    if n != 114 as usize {
+        print("FAIL: pt len")
+        return
+    }
+
+    let ct: [u8; 114]
+    let tag: [u8; 16]
+    res: isize := noeAeadSeal(slice(key), slice(nonce), slice(aad), slice(pt), slice(ct), slice(tag))
+    if res != 0 as isize {
+        print("FAIL: seal")
+        return
+    }
+
+    // RFC 8439 expected tag: 1a e1 0b 59 4f 09 e2 6a 7e 90 2e cb d0 60 06 91
+    let expTag: [u8; 16]
+    expTag[0] = 0x1a as u8
+    expTag[1] = 0xe1 as u8
+    expTag[2] = 0x0b as u8
+    expTag[3] = 0x59 as u8
+    expTag[4] = 0x4f as u8
+    expTag[5] = 0x09 as u8
+    expTag[6] = 0xe2 as u8
+    expTag[7] = 0x6a as u8
+    expTag[8] = 0x7e as u8
+    expTag[9] = 0x90 as u8
+    expTag[10] = 0x2e as u8
+    expTag[11] = 0xcb as u8
+    expTag[12] = 0xd0 as u8
+    expTag[13] = 0x60 as u8
+    expTag[14] = 0x06 as u8
+    expTag[15] = 0x91 as u8
+
+    i = 0 as usize
+    while i < 16 as usize {
+        if tag[i] != expTag[i] {
+            print("FAIL: RFC 8439 tag mismatch")
+            return
+        }
+        i = i + 1 as usize
+    }
+
+    // Verify decrypt roundtrip
+    let dec: [u8; 114]
+    openRes: isize := noeAeadOpen(slice(key), slice(nonce), slice(aad), slice(ct), slice(tag), slice(dec))
+    if openRes != 0 as isize {
+        print("FAIL: open")
+        return
+    }
+    i = 0 as usize
+    while i < 114 as usize {
+        if dec[i] != pt[i] {
+            print("FAIL: dec mismatch")
+            return
+        }
+        i = i + 1 as usize
+    }
+
+    // Verify tamper detection on ciphertext
+    ct[10] = ct[10] ^ 1 as u8
+    tamperCt: isize := noeAeadOpen(slice(key), slice(nonce), slice(aad), slice(ct), slice(tag), slice(dec))
+    if tamperCt != noeAeadErrAuthFailed() {
+        print("FAIL: tamperCt not detected")
+        return
+    }
+    ct[10] = ct[10] ^ 1 as u8
+
+    // Verify tamper detection on AAD
+    aad[0] = aad[0] ^ 1 as u8
+    tamperAad: isize := noeAeadOpen(slice(key), slice(nonce), slice(aad), slice(ct), slice(tag), slice(dec))
+    if tamperAad != noeAeadErrAuthFailed() {
+        print("FAIL: tamperAad not detected")
+        return
+    }
+
+    print("AEAD_RFC8439_PASS")
+}
+
+main()

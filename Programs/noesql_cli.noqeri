@@ -79,43 +79,30 @@ export fn noeCliDoctor(dbPath: string): isize {
     }
     print("[+] Database directory accessible: " + dbPath)
 
-    // Check HEAD file
-    headPath: string := dbPath + "/HEAD"
-    if !fs_exists(headPath) {
-        print("[-] CRITICAL: Missing HEAD file in " + dbPath)
+    // Check active heap.pages file
+    heapPath: string := dbPath + "/heap.pages"
+    if !fs_exists(heapPath) {
+        print("[-] CRITICAL: Missing heap.pages file in " + dbPath)
         return -2 as isize
     }
-    gen: u64 := noeReadActiveGeneration(dbPath)
-    if gen == 0 as u64 {
-        print("[-] CRITICAL: Invalid active generation in HEAD")
-        return -2 as isize
-    }
-    print("[+] Active HEAD: Generation " + noeIntToString(gen as i64))
-
-    // Check active snapshot generation file
-    snapPath: string := dbPath + "/versions/generation-" + noeIntToString(gen as i64) + ".pages"
-    if !fs_exists(snapPath) {
-        print("[-] CRITICAL: Snapshot page file missing: " + snapPath)
-        return -3 as isize
-    }
-    snapSize: isize := fs_file_size(snapPath)
-    if snapSize < 64 as isize {
-        print("[-] CRITICAL: Snapshot page file truncated (< 64 bytes): " + snapPath)
+    heapSize: isize := fs_file_size(heapPath)
+    if heapSize < 4160 as isize {
+        print("[-] CRITICAL: heap.pages file truncated (< 4160 bytes): " + heapPath)
         return -4 as isize
     }
-    print("[+] Snapshot page file present: " + snapPath + " (" + noeIntToString(snapSize as i64) + " bytes)")
+    print("[+] Snapshot page file present: " + heapPath + " (" + noeIntToString(heapSize as i64) + " bytes)")
 
-    // Genuinely validate database snapshot using noeDbOpenV3:
-    // This computes and verifies the 32-byte SHA-256 checksum trailer and deserializes the catalog
-    let testDb: NoeDatabaseState
-    noeEngineInit(&testDb, "doctor_check")
-    openStatus: isize := noeDbOpenV3(&testDb, dbPath)
+    // Genuinely validate AEAD heap.pages and WAL via noeWalEngineOpenCanonical
+    let testEng: NoeWalEngine
+    openStatus: isize := noeWalEngineOpenCanonical(&testEng, dbPath, false)
     if openStatus != 0 as isize {
         print("[-] CRITICAL: Snapshot open/integrity check failed (Status: " + noeIntToString(openStatus as i64) + ")")
         return openStatus
     }
-    print("[+] Snapshot SHA-256 Checksum: VERIFIED (100% Valid)")
-    print("[+] Relational Catalog: " + noeIntToString(testDb.tableCount as i64) + " tables")
+    print("[+] Heap Pages AEAD (ChaCha20-Poly1305): VERIFIED (100% Valid)")
+    print("[+] Relational Catalog: " + noeIntToString(testEng.db.tableCount as i64) + " tables")
+    let testDb: NoeDatabaseState = testEng.db
+    noeWalEngineClose(&testEng)
 
     t: usize := 0 as usize
     while t < testDb.tableCount {
@@ -226,8 +213,8 @@ export fn noeCliCheck(dbPath: string): isize {
     print("  NoeSQL Relational Integrity & B+Tree Checker")
     print("  Target: " + dbPath)
     print("================================================================")
-    if !fs_exists(dbPath + "/HEAD") {
-        print("[-] Check Failed: database does not exist or has no HEAD")
+    if !fs_exists(dbPath + "/heap.pages") {
+        print("[-] Check Failed: database does not exist or has no heap.pages")
         return -2 as isize
     }
     let engine: NoeWalEngine
@@ -358,8 +345,7 @@ export fn noeCliBackup(srcPath: string, targetPath: string): isize {
     }
 
     mk1: isize := fs_ensure_directory(stagingPath)
-    mk2: isize := fs_ensure_directory(stagingPath + "/versions")
-    if mk1 < 0 as isize || mk2 < 0 as isize {
+    if mk1 < 0 as isize {
         print("[-] Failed to create backup directories")
         file_unlock(engine.lockFd)
         noeWalEngineClose(&engine)
@@ -367,17 +353,24 @@ export fn noeCliBackup(srcPath: string, targetPath: string): isize {
         return -4 as isize
     }
 
-    currentGen: u64 := noeReadActiveGeneration(srcPath)
-    genFileName: string := "/versions/generation-" + noeIntToString(currentGen as i64) + ".pages"
-
-    cpHead: isize := fs_copy_file_replace(srcPath + "/HEAD", stagingPath + "/HEAD")
-    cpPages: isize := fs_copy_file_replace(srcPath + genFileName, stagingPath + genFileName)
-    if cpHead < 0 as isize || cpPages < 0 as isize {
+    cpPages: isize := fs_copy_file_replace(srcPath + "/heap.pages", stagingPath + "/heap.pages")
+    if cpPages < 0 as isize {
         print("[-] Failed to copy snapshot files")
         file_unlock(engine.lockFd)
         noeWalEngineClose(&engine)
         fs_remove_tree(stagingPath)
         return -5 as isize
+    }
+
+    if fs_exists(srcPath + "/NOESQL.key") {
+        cpKey: isize := fs_copy_file_replace(srcPath + "/NOESQL.key", stagingPath + "/NOESQL.key")
+        if cpKey < 0 as isize {
+            print("[-] Failed to copy key file")
+            file_unlock(engine.lockFd)
+            noeWalEngineClose(&engine)
+            fs_remove_tree(stagingPath)
+            return -5 as isize
+        }
     }
 
     // Copy outcomes ledger if present
@@ -411,9 +404,8 @@ export fn noeCliBackup(srcPath: string, targetPath: string): isize {
         return -71 as isize
     }
 
-    s1: isize := fs_directory_sync(stagingPath + "/versions")
     s2: isize := fs_directory_sync(stagingPath)
-    if s1 < 0 as isize || s2 < 0 as isize {
+    if s2 < 0 as isize {
         print("[-] Failed to sync backup directory")
         file_unlock(engine.lockFd)
         noeWalEngineClose(&engine)
@@ -455,7 +447,7 @@ export fn noeCliBackup(srcPath: string, targetPath: string): isize {
     noeWalEngineClose(&verifyEngine)
 
     print("[+] Point-in-Time Backup Created & Verified: " + targetPath)
-    print("    Generation: " + noeIntToString(currentGen as i64))
+    print("    Generation: " + noeIntToString(verifyEngine.heapEpoch as i64))
     print("    Status: SUCCESS\n")
     return 0 as isize
 }

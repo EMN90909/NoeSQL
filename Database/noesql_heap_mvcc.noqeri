@@ -1,0 +1,858 @@
+module noqeri.database.noesql.heapmvcc
+
+import "noesql_engine.noqeri"
+import "noesql_aead.noqeri"
+import "noesql_wal.noqeri"
+import "../../Noqeri/Lib/std/file.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+
+// ============================================================================
+// NoeSQL Heap MVCC (In-Place Tuple Versions & 4KB AEAD-Encrypted Pages)
+// ============================================================================
+// Replaces COW full-snapshot generation files with in-place 4KB heap pages
+// (heap.pages) protected per-page by ChaCha20-Poly1305 AEAD, plus PostgreSQL-
+// style xmin/xmax tuple versioning for Snapshot Isolation without read locks.
+
+export fn noeMvccFlagXminCommitted(): u16 { return 1 as u16 }
+export fn noeMvccFlagXminAborted(): u16 { return 2 as u16 }
+export fn noeMvccFlagXmaxCommitted(): u16 { return 4 as u16 }
+export fn noeMvccFlagXmaxAborted(): u16 { return 8 as u16 }
+
+export fn noeHeapPagePayloadSize(): usize { return 4096 as usize }
+export fn noeHeapPageHeaderSize(): usize { return 64 as usize }
+export fn noeHeapPageStride(): usize { return 4160 as usize }
+
+struct NoeMvccTuple {
+    xmin: u64
+    xmax: u64
+    tableIdx: u32
+    rowIdx: u32
+    prevVersion: isize
+    flags: u16
+}
+
+struct NoeMvccSnapshot {
+    snapTxId: u64
+    ownTxId: u64
+}
+
+struct NoeHeapMvccStore {
+    arena: *u8
+    tuples: *NoeMvccTuple
+    tupleCount: usize
+    tupleCapacity: usize
+    committedWatermark: u64
+    writeEpoch: u64
+    pageCount: usize
+}
+
+export fn noeMvccInit(store: *NoeHeapMvccStore): void {
+    if store == null { return }
+    store.arena = nq_leash_arena_create(65536 as usize)
+    store.tuples = null
+    store.tupleCount = 0 as usize
+    store.tupleCapacity = 0 as usize
+    store.committedWatermark = 0 as u64
+    store.writeEpoch = 0 as u64
+    store.pageCount = 0 as usize
+}
+
+export fn noeMvccDestroy(store: *NoeHeapMvccStore): void {
+    if store == null { return }
+    if store.arena != null {
+        nq_leash_arena_destroy(store.arena)
+        store.arena = null
+    }
+    store.tuples = null
+    store.tupleCount = 0 as usize
+    store.tupleCapacity = 0 as usize
+}
+
+fn noeMvccEnsureCapacity(store: *NoeHeapMvccStore, minCap: usize): bool {
+    if store == null { return false }
+    if store.arena == null {
+        store.arena = nq_leash_arena_create(65536 as usize)
+        if store.arena == null { return false }
+    }
+    if minCap <= store.tupleCapacity && store.tuples != null { return true }
+    newCap: usize := store.tupleCapacity
+    if newCap == 0 as usize { newCap = 64 as usize }
+    while newCap < minCap { newCap = newCap * 2 as usize }
+    raw: *u8 := nq_leash_arena_alloc(store.arena, newCap * sizeof(NoeMvccTuple), 8 as usize)
+    if raw == null { return false }
+    newTuples: *NoeMvccTuple := raw as *NoeMvccTuple
+    i: usize := 0 as usize
+    while i < store.tupleCount && store.tuples != null {
+        newTuples[i] = store.tuples[i]
+        i = i + 1 as usize
+    }
+    store.tuples = newTuples
+    store.tupleCapacity = newCap
+    return true
+}
+
+export fn noeMvccInsertTuple(store: *NoeHeapMvccStore, txId: u64, tableIdx: u32, rowIdx: u32, prevVer: isize): isize {
+    if store == null || txId == 0 as u64 { return -1 as isize }
+    if !noeMvccEnsureCapacity(store, store.tupleCount + 1 as usize) { return -101 as isize }
+    idx: usize := store.tupleCount
+    store.tuples[idx].xmin = txId
+    store.tuples[idx].xmax = 0 as u64
+    store.tuples[idx].tableIdx = tableIdx
+    store.tuples[idx].rowIdx = rowIdx
+    store.tuples[idx].prevVersion = prevVer
+    store.tuples[idx].flags = 0 as u16
+    store.tupleCount = store.tupleCount + 1 as usize
+    return idx as isize
+}
+
+export fn noeMvccMarkDelete(store: *NoeHeapMvccStore, txId: u64, tupleIdx: usize): isize {
+    if store == null || tupleIdx >= store.tupleCount || txId == 0 as u64 { return -1 as isize }
+    let t: *NoeMvccTuple = &store.tuples[tupleIdx]
+    // Write-write conflict check: another active or newer committed writer owns xmax
+    if t.xmax != 0 as u64 && t.xmax != txId && (t.flags & noeMvccFlagXmaxAborted()) == 0 as u16 {
+        return -409 as isize
+    }
+    t.xmax = txId
+    t.flags = t.flags & ~noeMvccFlagXmaxAborted()
+    return 0 as isize
+}
+
+export fn noeMvccUpdateTuple(store: *NoeHeapMvccStore, txId: u64, oldTupleIdx: usize, tableIdx: u32, newRowIdx: u32): isize {
+    delRes: isize := noeMvccMarkDelete(store, txId, oldTupleIdx)
+    if delRes < 0 as isize { return delRes }
+    return noeMvccInsertTuple(store, txId, tableIdx, newRowIdx, oldTupleIdx as isize)
+}
+
+export fn noeMvccCommitTx(store: *NoeHeapMvccStore, txId: u64): void {
+    if store == null || txId == 0 as u64 { return }
+    i: usize := 0 as usize
+    while i < store.tupleCount {
+        let t: *NoeMvccTuple = &store.tuples[i]
+        if t.xmin == txId {
+            t.flags = (t.flags | noeMvccFlagXminCommitted()) & ~noeMvccFlagXminAborted()
+        }
+        if t.xmax == txId {
+            t.flags = (t.flags | noeMvccFlagXmaxCommitted()) & ~noeMvccFlagXmaxAborted()
+        }
+        i = i + 1 as usize
+    }
+    if txId > store.committedWatermark {
+        store.committedWatermark = txId
+    }
+}
+
+export fn noeMvccAbortTx(store: *NoeHeapMvccStore, txId: u64): void {
+    if store == null || txId == 0 as u64 { return }
+    i: usize := 0 as usize
+    while i < store.tupleCount {
+        let t: *NoeMvccTuple = &store.tuples[i]
+        if t.xmin == txId {
+            t.flags = (t.flags | noeMvccFlagXminAborted()) & ~noeMvccFlagXminCommitted()
+        }
+        if t.xmax == txId {
+            t.xmax = 0 as u64
+            t.flags = (t.flags | noeMvccFlagXmaxAborted()) & ~noeMvccFlagXmaxCommitted()
+        }
+        i = i + 1 as usize
+    }
+}
+
+export fn noeMvccBeginSnapshot(store: *NoeHeapMvccStore, ownTxId: u64, snap: *NoeMvccSnapshot): void {
+    if snap == null { return }
+    snap.ownTxId = ownTxId
+    if store != null {
+        snap.snapTxId = store.committedWatermark
+    } else {
+        snap.snapTxId = 0 as u64
+    }
+}
+
+export fn noeMvccTupleVisible(t: *NoeMvccTuple, snap: *NoeMvccSnapshot): bool {
+    if t == null || snap == null { return false }
+    if (t.flags & noeMvccFlagXminAborted()) != 0 as u16 { return false }
+
+    xminOk: bool := false
+    if snap.ownTxId != 0 as u64 && t.xmin == snap.ownTxId {
+        xminOk = true
+    } else if (t.flags & noeMvccFlagXminCommitted()) != 0 as u16 && t.xmin <= snap.snapTxId {
+        xminOk = true
+    }
+    if !xminOk { return false }
+
+    if t.xmax == 0 as u64 { return true }
+    if (t.flags & noeMvccFlagXmaxAborted()) != 0 as u16 { return true }
+    if snap.ownTxId != 0 as u64 && t.xmax == snap.ownTxId { return false }
+    if (t.flags & noeMvccFlagXmaxCommitted()) != 0 as u16 && t.xmax <= snap.snapTxId {
+        return false
+    }
+    return true
+}
+
+export fn noeMvccVacuum(store: *NoeHeapMvccStore, oldestActiveTx: u64): usize {
+    if store == null || store.tupleCount == 0 as usize { return 0 as usize }
+    reclaimed: usize := 0 as usize
+    writeIdx: usize := 0 as usize
+    i: usize := 0 as usize
+    while i < store.tupleCount {
+        let t: *NoeMvccTuple = &store.tuples[i]
+        deadXmin: bool := (t.flags & noeMvccFlagXminAborted()) != 0 as u16
+        deadXmax: bool := (t.flags & noeMvccFlagXmaxCommitted()) != 0 as u16 && t.xmax != 0 as u64 && t.xmax < oldestActiveTx
+        if deadXmin || deadXmax {
+            reclaimed = reclaimed + 1 as usize
+        } else {
+            if writeIdx != i {
+                store.tuples[writeIdx] = store.tuples[i]
+            }
+            writeIdx = writeIdx + 1 as usize
+        }
+        i = i + 1 as usize
+    }
+    store.tupleCount = writeIdx
+    return reclaimed
+}
+
+// ============================================================================
+// In-Place 4KB AEAD-Encrypted Page Serialization (heap.pages)
+// ============================================================================
+
+struct NoeByteWriter {
+    arena: *u8
+    buf: *u8
+    len: usize
+    cap: usize
+}
+
+fn bwInit(w: *NoeByteWriter): bool {
+    w.arena = nq_leash_arena_create(65536 as usize)
+    if w.arena == null { return false }
+    w.cap = 8192 as usize
+    w.buf = nq_leash_arena_alloc(w.arena, w.cap, 8 as usize)
+    w.len = 0 as usize
+    return w.buf != null
+}
+
+fn bwDestroy(w: *NoeByteWriter): void {
+    if w.arena != null {
+        nq_leash_arena_destroy(w.arena)
+        w.arena = null
+    }
+    w.buf = null
+    w.len = 0 as usize
+    w.cap = 0 as usize
+}
+
+fn bwEnsure(w: *NoeByteWriter, extra: usize): bool {
+    if w.len + extra <= w.cap { return true }
+    newCap: usize := w.cap
+    while newCap < w.len + extra { newCap = newCap * 2 as usize }
+    nb: *u8 := nq_leash_arena_alloc(w.arena, newCap, 8 as usize)
+    if nb == null { return false }
+    i: usize := 0 as usize
+    while i < w.len {
+        nb[i] = w.buf[i]
+        i = i + 1 as usize
+    }
+    w.buf = nb
+    w.cap = newCap
+    return true
+}
+
+fn bwPutU8(w: *NoeByteWriter, v: u8): bool {
+    if !bwEnsure(w, 1 as usize) { return false }
+    w.buf[w.len] = v
+    w.len = w.len + 1 as usize
+    return true
+}
+
+fn bwPutU16(w: *NoeByteWriter, v: u16): bool {
+    if !bwEnsure(w, 2 as usize) { return false }
+    w.buf[w.len] = (v & 255 as u16) as u8
+    w.buf[w.len + 1 as usize] = ((v >> 8 as u16) & 255 as u16) as u8
+    w.len = w.len + 2 as usize
+    return true
+}
+
+fn bwPutU32(w: *NoeByteWriter, v: u32): bool {
+    if !bwEnsure(w, 4 as usize) { return false }
+    n: u32 := v
+    i: usize := 0 as usize
+    while i < 4 as usize {
+        w.buf[w.len + i] = (n & 255 as u32) as u8
+        n = n >> 8 as u32
+        i = i + 1 as usize
+    }
+    w.len = w.len + 4 as usize
+    return true
+}
+
+fn bwPutU64(w: *NoeByteWriter, v: u64): bool {
+    if !bwEnsure(w, 8 as usize) { return false }
+    n: u64 := v
+    i: usize := 0 as usize
+    while i < 8 as usize {
+        w.buf[w.len + i] = (n & 255 as u64) as u8
+        n = n >> 8 as u64
+        i = i + 1 as usize
+    }
+    w.len = w.len + 8 as usize
+    return true
+}
+
+fn bwPutString(w: *NoeByteWriter, s: string): bool {
+    slen: usize := textLength(s)
+    if !bwPutU32(w, slen as u32) { return false }
+    if slen == 0 as usize { return true }
+    if !bwEnsure(w, slen) { return false }
+    copied: usize := stringToBytes(s, &w.buf[w.len], slen)
+    w.len = w.len + copied
+    return true
+}
+
+struct NoeByteReader {
+    buf: *u8
+    len: usize
+    pos: usize
+}
+
+fn brGetU8(r: *NoeByteReader, out: *u8): bool {
+    if r.pos + 1 as usize > r.len { return false }
+    out[0] = r.buf[r.pos]
+    r.pos = r.pos + 1 as usize
+    return true
+}
+
+fn brGetU16(r: *NoeByteReader, out: *u16): bool {
+    if r.pos + 2 as usize > r.len { return false }
+    v: u16 := (r.buf[r.pos] as u16) | ((r.buf[r.pos + 1 as usize] as u16) << 8 as u16)
+    out[0] = v
+    r.pos = r.pos + 2 as usize
+    return true
+}
+
+fn brGetU32(r: *NoeByteReader, out: *u32): bool {
+    if r.pos + 4 as usize > r.len { return false }
+    v: u32 := 0 as u32
+    i: usize := 4 as usize
+    while i > 0 as usize {
+        i = i - 1 as usize
+        v = (v << 8 as u32) | (r.buf[r.pos + i] as u32)
+    }
+    out[0] = v
+    r.pos = r.pos + 4 as usize
+    return true
+}
+
+fn brGetU64(r: *NoeByteReader, out: *u64): bool {
+    if r.pos + 8 as usize > r.len { return false }
+    v: u64 := 0 as u64
+    i: usize := 8 as usize
+    while i > 0 as usize {
+        i = i - 1 as usize
+        v = (v << 8 as u64) | (r.buf[r.pos + i] as u64)
+    }
+    out[0] = v
+    r.pos = r.pos + 8 as usize
+    return true
+}
+
+fn brGetString(r: *NoeByteReader, out: *string): bool {
+    slen: u32 := 0 as u32
+    if !brGetU32(r, &slen) { return false }
+    if (slen as usize) > r.len - r.pos { return false }
+    if slen == 0 as u32 {
+        out[0] = ""
+        return true
+    }
+    out[0] = bytesToString(&r.buf[r.pos], slen as usize)
+    r.pos = r.pos + slen as usize
+    return true
+}
+
+export fn noeHeapPagesSave(db: *NoeDatabaseState, store: *NoeHeapMvccStore, dbPath: string, key: []u8, lsn: u64): isize {
+    if db == null || store == null || len(key) < 32 as usize { return -1 as isize }
+    if fs_exists(dbPath + "/.noesql_testing_faults_enabled") && fs_exists(dbPath + "/FAULT_SNAPSHOT_SAVE_FAIL.flag") {
+        return -25 as isize
+    }
+    dirOk: isize := fs_ensure_directory(dbPath)
+    if dirOk < 0 as isize { return dirOk }
+
+    let w: NoeByteWriter
+    if !bwInit(&w) { return -101 as isize }
+
+    // Header in plaintext stream: magic "NQMV" + lastTxId + committedWatermark + tableCount + viewCount + procCount + tupleCount
+    bwPutU8(&w, 78 as u8)
+    bwPutU8(&w, 81 as u8)
+    bwPutU8(&w, 77 as u8)
+    bwPutU8(&w, 86 as u8)
+    bwPutU64(&w, db.lastTxId)
+    bwPutU64(&w, store.committedWatermark)
+    bwPutU32(&w, db.tableCount as u32)
+    bwPutU32(&w, db.viewCount as u32)
+    bwPutU32(&w, db.procedureCount as u32)
+    bwPutU32(&w, store.tupleCount as u32)
+    dualB: u8 := 0 as u8
+    if db.dualFormat { dualB = 1 as u8 }
+    bwPutU8(&w, dualB)
+    bwPutU32(&w, db.snapshotFormat as u32)
+
+    tIdx: usize := 0 as usize
+    while tIdx < db.tableCount {
+        let t: *NoeTableData = &db.tables[tIdx]
+        bwPutString(&w, t.name)
+        bwPutU32(&w, t.fieldCount as u32)
+        bwPutU64(&w, t.autoSequence as u64)
+        bwPutU32(&w, t.rowCount as u32)
+
+        fIdx: usize := 0 as usize
+        while fIdx < t.fieldCount {
+            let f: *NoeFieldDef = &t.fields[fIdx]
+            bwPutString(&w, f.name)
+            bwPutU32(&w, f.kind as u32)
+            reqB: u8 := 0 as u8
+            if f.required { reqB = 1 as u8 }
+            bwPutU8(&w, reqB)
+            unqB: u8 := 0 as u8
+            if f.unique { unqB = 1 as u8 }
+            bwPutU8(&w, unqB)
+            keyB: u8 := 0 as u8
+            if f.isKey { keyB = 1 as u8 }
+            bwPutU8(&w, keyB)
+            autoB: u8 := 0 as u8
+            if f.auto { autoB = 1 as u8 }
+            bwPutU8(&w, autoB)
+            defB: u8 := 0 as u8
+            if f.hasDefault { defB = 1 as u8 }
+            bwPutU8(&w, defB)
+            bwPutU64(&w, f.defaultInt as u64)
+            defBoolB: u8 := 0 as u8
+            if f.defaultBool { defBoolB = 1 as u8 }
+            bwPutU8(&w, defBoolB)
+            bwPutString(&w, f.refTable)
+            bwPutString(&w, f.defaultText)
+            fIdx = fIdx + 1 as usize
+        }
+
+        stride: usize := t.fieldCapacity
+        rIdx: usize := 0 as usize
+        while rIdx < t.rowCount {
+            cIdx: usize := 0 as usize
+            while cIdx < t.fieldCount {
+                let cell: *NoeRowCell = &t.cells[rIdx * stride + cIdx]
+                nullB: u8 := 0 as u8
+                if cell.isNull { nullB = 1 as u8 }
+                bwPutU8(&w, nullB)
+                if !cell.isNull {
+                    let f: *NoeFieldDef = &t.fields[cIdx]
+                    if f.kind == noeTypeInt() {
+                        bwPutU64(&w, cell.intVal as u64)
+                    } else if f.kind == noeTypeBool() {
+                        bb: u8 := 0 as u8
+                        if cell.boolVal { bb = 1 as u8 }
+                        bwPutU8(&w, bb)
+                    } else {
+                        bwPutString(&w, cell.textVal)
+                    }
+                }
+                cIdx = cIdx + 1 as usize
+            }
+            rIdx = rIdx + 1 as usize
+        }
+        tIdx = tIdx + 1 as usize
+    }
+
+    // Serialize views
+    vIdx: usize := 0 as usize
+    while vIdx < db.viewCount {
+        bwPutString(&w, db.views[vIdx].name)
+        bwPutString(&w, db.views[vIdx].baseTable)
+        bwPutString(&w, db.views[vIdx].definition)
+        vIdx = vIdx + 1 as usize
+    }
+
+    // Serialize procedures
+    pIdx: usize := 0 as usize
+    while pIdx < db.procedureCount {
+        let p: *NoeStoredProcedure = &db.procedures[pIdx]
+        bwPutString(&w, p.name)
+        bwPutU32(&w, p.dialect as u32)
+        bwPutU32(&w, p.argCount as u32)
+        ai: usize := 0 as usize
+        while ai < p.argCount {
+            bwPutU32(&w, p.argKinds[ai] as u32)
+            ai = ai + 1 as usize
+        }
+        bwPutU32(&w, p.stepCount as u32)
+        si: usize := 0 as usize
+        while si < p.stepCount {
+            bwPutString(&w, p.steps[si])
+            si = si + 1 as usize
+        }
+        pIdx = pIdx + 1 as usize
+    }
+
+    // Serialize MVCC tuple headers (xmin, xmax, tableIdx, rowIdx, prevVersion, flags)
+    mtIdx: usize := 0 as usize
+    while mtIdx < store.tupleCount {
+        let mt: *NoeMvccTuple = &store.tuples[mtIdx]
+        bwPutU64(&w, mt.xmin)
+        bwPutU64(&w, mt.xmax)
+        bwPutU32(&w, mt.tableIdx)
+        bwPutU32(&w, mt.rowIdx)
+        bwPutU64(&w, mt.prevVersion as u64)
+        bwPutU16(&w, mt.flags)
+        mtIdx = mtIdx + 1 as usize
+    }
+
+    // Write in-place 4KB AEAD-encrypted pages to heap.pages
+    heapPath: string := dbPath + "/heap.pages"
+    fdH: isize := file_open_create(heapPath)
+    if fdH < 0 as isize { bwDestroy(&w); return fdH }
+    fd: usize := fdH as usize
+
+    totalBytes: usize := w.len
+    numPages: usize := (totalBytes + noeHeapPagePayloadSize() - 1 as usize) / noeHeapPagePayloadSize()
+    if numPages == 0 as usize { numPages = 1 as usize }
+
+    store.writeEpoch = store.writeEpoch + 1 as u64
+    store.pageCount = numPages
+
+    let pageBuf: [u8; 4160]
+    let ptBuf: [u8; 4096]
+    pageId: usize := 0 as usize
+    while pageId < numPages {
+        startOff: usize := pageId * noeHeapPagePayloadSize()
+        rem: usize := 0 as usize
+        if totalBytes > startOff { rem = totalBytes - startOff }
+        take: usize := rem
+        if take > noeHeapPagePayloadSize() { take = noeHeapPagePayloadSize() }
+
+        // Zero-pad plaintext page payload
+        zi: usize := 0 as usize
+        while zi < take {
+            ptBuf[zi] = w.buf[startOff + zi]
+            zi = zi + 1 as usize
+        }
+        while zi < noeHeapPagePayloadSize() {
+            ptBuf[zi] = 0 as u8
+            zi = zi + 1 as usize
+        }
+
+        // 32-byte AAD header: "NQHP"(4) | ver=1(2) | flags=1(2) | pageId(4) | lsn(8) | writeEpoch(8) | plainLen(4)
+        pageBuf[0] = 78 as u8
+        pageBuf[1] = 81 as u8
+        pageBuf[2] = 72 as u8
+        pageBuf[3] = 80 as u8
+        noeWalPutNumber(slice(pageBuf), 4 as usize, 2 as usize, 1 as u64)
+        noeWalPutNumber(slice(pageBuf), 6 as usize, 2 as usize, 1 as u64)
+        noeWalPutNumber(slice(pageBuf), 8 as usize, 4 as usize, pageId as u64)
+        noeWalPutNumber(slice(pageBuf), 12 as usize, 8 as usize, lsn)
+        noeWalPutNumber(slice(pageBuf), 20 as usize, 8 as usize, store.writeEpoch)
+        noeWalPutNumber(slice(pageBuf), 28 as usize, 4 as usize, take as u64)
+
+        // 12-byte Nonce at [48..60]: [pageId (4B) | writeEpoch (8B)]
+        noeWalPutNumber(slice(pageBuf), 48 as usize, 4 as usize, pageId as u64)
+        noeWalPutNumber(slice(pageBuf), 52 as usize, 8 as usize, store.writeEpoch)
+        pageBuf[60] = 0 as u8
+        pageBuf[61] = 0 as u8
+        pageBuf[62] = 0 as u8
+        pageBuf[63] = 0 as u8
+
+        let aad: []u8 = slice(&pageBuf[0], 32 as usize)
+        let tag: []u8 = slice(&pageBuf[32], 16 as usize)
+        let nonce: []u8 = slice(&pageBuf[48], 12 as usize)
+        let pt: []u8 = slice(&ptBuf[0], noeHeapPagePayloadSize())
+        let ct: []u8 = slice(&pageBuf[64], noeHeapPagePayloadSize())
+        if noeAeadSeal(key, nonce, aad, pt, ct, tag) != 0 as isize {
+            file_close(fd)
+            bwDestroy(&w)
+            return -600 as isize
+        }
+
+        fileOff: i64 := (pageId * noeHeapPageStride()) as i64
+        if file_seek(fd, fileOff, file_seek_start()) < 0 as isize {
+            file_close(fd)
+            bwDestroy(&w)
+            return -20 as isize
+        }
+        if file_write_all(fd, slice(pageBuf)) < 0 as isize {
+            file_close(fd)
+            bwDestroy(&w)
+            return -21 as isize
+        }
+        pageId = pageId + 1 as usize
+    }
+
+    targetSize: u64 := (numPages * noeHeapPageStride()) as u64
+    file_truncate(fd, targetSize)
+    syncRes: isize := 0 as isize
+    if fs_exists(dbPath + "/.noesql_testing_faults_enabled") && fs_exists(dbPath + "/FAULT_HEAD_SYNC_FAIL.flag") {
+        syncRes = -26 as isize
+    } else {
+        syncRes = file_sync(fd)
+    }
+    file_close(fd)
+    bwDestroy(&w)
+    if syncRes < 0 as isize { return syncRes }
+    return fs_directory_sync(dbPath)
+}
+
+export fn noeHeapPagesLoad(db: *NoeDatabaseState, store: *NoeHeapMvccStore, dbPath: string, key: []u8): isize {
+    if db == null || store == null || len(key) < 32 as usize { return -1 as isize }
+    heapPath: string := dbPath + "/heap.pages"
+    if !fs_exists(heapPath) { return -20 as isize }
+
+    fdH: isize := file_open_read(heapPath)
+    if fdH < 0 as isize { return fdH }
+    fd: usize := fdH as usize
+
+    fSizeIs: isize := file_size(fd)
+    if fSizeIs <= 0 as isize || (fSizeIs as usize) % noeHeapPageStride() != 0 as usize {
+        file_close(fd)
+        return -30 as isize
+    }
+    numPages: usize := (fSizeIs as usize) / noeHeapPageStride()
+
+    let arena: *u8 = nq_leash_arena_create(65536 as usize)
+    if arena == null { file_close(fd); return -101 as isize }
+    plainBuf: *u8 := nq_leash_arena_alloc(arena, numPages * noeHeapPagePayloadSize(), 8 as usize)
+    if plainBuf == null { nq_leash_arena_destroy(arena); file_close(fd); return -101 as isize }
+
+    let pageBuf: [u8; 4160]
+    totalPlain: usize := 0 as usize
+    maxEpoch: u64 := 0 as u64
+    pageId: usize := 0 as usize
+    while pageId < numPages {
+        rN: isize := file_read_exact(fd, slice(pageBuf))
+        if rN != (noeHeapPageStride() as isize) {
+            nq_leash_arena_destroy(arena)
+            file_close(fd)
+            return -31 as isize
+        }
+        if pageBuf[0] != 78 as u8 || pageBuf[1] != 81 as u8 || pageBuf[2] != 72 as u8 || pageBuf[3] != 80 as u8 {
+            nq_leash_arena_destroy(arena)
+            file_close(fd)
+            return -32 as isize
+        }
+        pIdDisk: usize := noeWalGetNumber(slice(pageBuf), 8 as usize, 4 as usize) as usize
+        if pIdDisk != pageId {
+            nq_leash_arena_destroy(arena)
+            file_close(fd)
+            return -33 as isize
+        }
+        pEpoch: u64 := noeWalGetNumber(slice(pageBuf), 20 as usize, 8 as usize)
+        if pEpoch > maxEpoch { maxEpoch = pEpoch }
+        plainLen: usize := noeWalGetNumber(slice(pageBuf), 28 as usize, 4 as usize) as usize
+        if plainLen > noeHeapPagePayloadSize() {
+            nq_leash_arena_destroy(arena)
+            file_close(fd)
+            return -34 as isize
+        }
+
+        let aad: []u8 = slice(&pageBuf[0], 32 as usize)
+        let tag: []u8 = slice(&pageBuf[32], 16 as usize)
+        let nonce: []u8 = slice(&pageBuf[48], 12 as usize)
+        let ct: []u8 = slice(&pageBuf[64], noeHeapPagePayloadSize())
+        let pt: []u8 = slice(&plainBuf[totalPlain], noeHeapPagePayloadSize())
+        if noeAeadOpen(key, nonce, aad, ct, tag, pt) != 0 as isize {
+            nq_leash_arena_destroy(arena)
+            file_close(fd)
+            return noeAeadErrAuthFailed()
+        }
+        totalPlain = totalPlain + plainLen
+        pageId = pageId + 1 as usize
+    }
+    file_close(fd)
+
+    // Reconstruct NoeDatabaseState & NoeHeapMvccStore from verified plaintext
+    if db.arena == null {
+        noeEngineInit(db, "noesql")
+    } else {
+        db.tableCount = 0 as usize
+        db.viewCount = 0 as usize
+        db.procedureCount = 0 as usize
+    }
+    store.writeEpoch = maxEpoch
+    store.pageCount = numPages
+
+    let r: NoeByteReader
+    r.buf = plainBuf
+    r.len = totalPlain
+    r.pos = 0 as usize
+
+    let m0: u8 = 0 as u8
+    let m1: u8 = 0 as u8
+    let m2: u8 = 0 as u8
+    let m3: u8 = 0 as u8
+    if !brGetU8(&r, &m0) || !brGetU8(&r, &m1) || !brGetU8(&r, &m2) || !brGetU8(&r, &m3) {
+        nq_leash_arena_destroy(arena); return -40 as isize
+    }
+    if m0 != 78 as u8 || m1 != 81 as u8 || m2 != 77 as u8 || m3 != 86 as u8 {
+        nq_leash_arena_destroy(arena); return -41 as isize
+    }
+    lastTx: u64 := 0 as u64
+    wm: u64 := 0 as u64
+    tCount: u32 := 0 as u32
+    vCount: u32 := 0 as u32
+    pCount: u32 := 0 as u32
+    mtCount: u32 := 0 as u32
+    dualB: u8 := 0 as u8
+    snapFmt: u32 := 3 as u32
+    if !brGetU64(&r, &lastTx) || !brGetU64(&r, &wm) || !brGetU32(&r, &tCount) || !brGetU32(&r, &vCount) || !brGetU32(&r, &pCount) || !brGetU32(&r, &mtCount) || !brGetU8(&r, &dualB) || !brGetU32(&r, &snapFmt) {
+        nq_leash_arena_destroy(arena); return -42 as isize
+    }
+    db.lastTxId = lastTx
+    store.committedWatermark = wm
+    db.dualFormat = (dualB != 0 as u8)
+    db.snapshotFormat = snapFmt as int
+
+    if !noeEnsureTableCapacity(db, tCount as usize) {
+        nq_leash_arena_destroy(arena); return -101 as isize
+    }
+    db.tableCount = tCount as usize
+
+    tIdx: usize := 0 as usize
+    while tIdx < (tCount as usize) {
+        let t: *NoeTableData = &db.tables[tIdx]
+        tName: string := ""
+        fCount: u32 := 0 as u32
+        autoSeq: u64 := 0 as u64
+        rCount: u32 := 0 as u32
+        if !brGetString(&r, &tName) || !brGetU32(&r, &fCount) || !brGetU64(&r, &autoSeq) || !brGetU32(&r, &rCount) {
+            nq_leash_arena_destroy(arena); return -43 as isize
+        }
+        t.name = tName
+        t.autoSequence = autoSeq as i64
+        if !noeEnsureFieldCapacity(db, t, fCount as usize) {
+            nq_leash_arena_destroy(arena); return -101 as isize
+        }
+        t.fieldCount = fCount as usize
+
+        fIdx: usize := 0 as usize
+        while fIdx < (fCount as usize) {
+            let f: *NoeFieldDef = &t.fields[fIdx]
+            fName: string := ""
+            fKind: u32 := 0 as u32
+            reqB: u8 := 0 as u8
+            unqB: u8 := 0 as u8
+            keyB: u8 := 0 as u8
+            autoB: u8 := 0 as u8
+            defB: u8 := 0 as u8
+            defInt: u64 := 0 as u64
+            defBoolB: u8 := 0 as u8
+            refTab: string := ""
+            defText: string := ""
+            if !brGetString(&r, &fName) || !brGetU32(&r, &fKind) || !brGetU8(&r, &reqB) || !brGetU8(&r, &unqB) || !brGetU8(&r, &keyB) || !brGetU8(&r, &autoB) || !brGetU8(&r, &defB) || !brGetU64(&r, &defInt) || !brGetU8(&r, &defBoolB) || !brGetString(&r, &refTab) || !brGetString(&r, &defText) {
+                nq_leash_arena_destroy(arena); return -44 as isize
+            }
+            f.name = fName
+            f.kind = fKind as int
+            f.required = (reqB != 0 as u8)
+            f.unique = (unqB != 0 as u8)
+            f.isKey = (keyB != 0 as u8)
+            f.auto = (autoB != 0 as u8)
+            f.hasDefault = (defB != 0 as u8)
+            f.defaultInt = defInt as i64
+            f.defaultBool = (defBoolB != 0 as u8)
+            f.refTable = refTab
+            f.defaultText = defText
+            fIdx = fIdx + 1 as usize
+        }
+
+        if !noeEnsureRowCapacity(db, t, rCount as usize) {
+            nq_leash_arena_destroy(arena); return -101 as isize
+        }
+        t.rowCount = rCount as usize
+        stride: usize := t.fieldCapacity
+        rIdx: usize := 0 as usize
+        while rIdx < (rCount as usize) {
+            cIdx: usize := 0 as usize
+            while cIdx < (fCount as usize) {
+                let cell: *NoeRowCell = &t.cells[rIdx * stride + cIdx]
+                nullB: u8 := 0 as u8
+                if !brGetU8(&r, &nullB) { nq_leash_arena_destroy(arena); return -45 as isize }
+                cell.isNull = (nullB != 0 as u8)
+                if !cell.isNull {
+                    let f: *NoeFieldDef = &t.fields[cIdx]
+                    if f.kind == noeTypeInt() {
+                        iv: u64 := 0 as u64
+                        if !brGetU64(&r, &iv) { nq_leash_arena_destroy(arena); return -46 as isize }
+                        cell.intVal = iv as i64
+                    } else if f.kind == noeTypeBool() {
+                        bb: u8 := 0 as u8
+                        if !brGetU8(&r, &bb) { nq_leash_arena_destroy(arena); return -47 as isize }
+                        cell.boolVal = (bb != 0 as u8)
+                    } else {
+                        tv: string := ""
+                        if !brGetString(&r, &tv) { nq_leash_arena_destroy(arena); return -48 as isize }
+                        cell.textVal = tv
+                    }
+                }
+                cIdx = cIdx + 1 as usize
+            }
+            rIdx = rIdx + 1 as usize
+        }
+        tIdx = tIdx + 1 as usize
+    }
+
+    if vCount > 0 as u32 {
+        if !noeEnsureViewCapacity(db, vCount as usize) { nq_leash_arena_destroy(arena); return -101 as isize }
+        db.viewCount = vCount as usize
+        vi: usize := 0 as usize
+        while vi < (vCount as usize) {
+            if !brGetString(&r, &db.views[vi].name) || !brGetString(&r, &db.views[vi].baseTable) || !brGetString(&r, &db.views[vi].definition) {
+                nq_leash_arena_destroy(arena); return -49 as isize
+            }
+            vi = vi + 1 as usize
+        }
+    }
+
+    if pCount > 0 as u32 {
+        if !noeEnsureProcedureCapacity(db, pCount as usize) { nq_leash_arena_destroy(arena); return -101 as isize }
+        db.procedureCount = pCount as usize
+        pi: usize := 0 as usize
+        while pi < (pCount as usize) {
+            let p: *NoeStoredProcedure = &db.procedures[pi]
+            d: u32 := 0 as u32
+            ac: u32 := 0 as u32
+            sc: u32 := 0 as u32
+            if !brGetString(&r, &p.name) || !brGetU32(&r, &d) || !brGetU32(&r, &ac) {
+                nq_leash_arena_destroy(arena); return -50 as isize
+            }
+            p.dialect = d as int
+            p.argCount = ac as usize
+            ai: usize := 0 as usize
+            while ai < (ac as usize) {
+                ak: u32 := 0 as u32
+                if !brGetU32(&r, &ak) { nq_leash_arena_destroy(arena); return -51 as isize }
+                p.argKinds[ai] = ak as int
+                ai = ai + 1 as usize
+            }
+            if !brGetU32(&r, &sc) { nq_leash_arena_destroy(arena); return -52 as isize }
+            p.stepCount = sc as usize
+            si: usize := 0 as usize
+            while si < (sc as usize) {
+                if !brGetString(&r, &p.steps[si]) { nq_leash_arena_destroy(arena); return -53 as isize }
+                si = si + 1 as usize
+            }
+            pi = pi + 1 as usize
+        }
+    }
+
+    if mtCount > 0 as u32 {
+        if !noeMvccEnsureCapacity(store, mtCount as usize) { nq_leash_arena_destroy(arena); return -101 as isize }
+        store.tupleCount = mtCount as usize
+        mti: usize := 0 as usize
+        while mti < (mtCount as usize) {
+            let mt: *NoeMvccTuple = &store.tuples[mti]
+            pv: u64 := 0 as u64
+            if !brGetU64(&r, &mt.xmin) || !brGetU64(&r, &mt.xmax) || !brGetU32(&r, &mt.tableIdx) || !brGetU32(&r, &mt.rowIdx) || !brGetU64(&r, &pv) || !brGetU16(&r, &mt.flags) {
+                nq_leash_arena_destroy(arena); return -54 as isize
+            }
+            mt.prevVersion = pv as isize
+            mti = mti + 1 as usize
+        }
+    }
+
+    nq_leash_arena_destroy(arena)
+    return 0 as isize
+}

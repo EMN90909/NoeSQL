@@ -22,11 +22,14 @@ fn main(): void {
 
     // If database already exists on disk, perform genuine cold reopen
     let db: NoeDatabaseState
-    if fs_exists(dbPath + "/HEAD") {
+    if fs_exists(dbPath + "/heap.pages") {
         print("[*] Existing database detected. Performing cold reopening from disk...")
-        openStatus: isize := noeDbOpenV3(&db, dbPath)
+        let eng: NoeWalEngine
+        openStatus: isize := noeWalEngineOpenCanonical(&eng, dbPath, false)
         print("openStatus: " + intToString(openStatus as i64))
         assert_true(openStatus == 0 as isize, "cold reopen existing database")
+        db = eng.db
+        noeWalEngineClose(&eng)
         print("  Reopened generation " + intToString(db.generation as i64) + " with " + intToString(db.tableCount as i64) + " tables.")
     } else {
         print("[1/7] Initializing relational schema...")
@@ -76,20 +79,26 @@ fn main(): void {
 
         print("  Inserted departments and users with verified foreign-key constraints.")
 
-        print("[3/7] Persisting database generation to disk (fsync + atomic commit)...")
-        saveRes: isize := noeDbSaveV3(&db, dbPath)
-        assert_true(saveRes == 0 as isize, "v3 durable commit")
-        print("  Committed generation snapshot to " + dbPath)
+        print("[3/7] Persisting database to WAL + AEAD heap.pages (fsync + atomic commit)...")
+        let saveEng: NoeWalEngine
+        assert_true(noeWalEngineOpen(&saveEng, dbPath) == 0 as isize, "open wal engine for initial persist")
+        saveEng.db = db
+        saveRes: isize := noeWalEngineCheckpoint(&saveEng)
+        noeWalEngineClose(&saveEng)
+        assert_true(saveRes == 0 as isize, "heap.pages durable commit")
+        print("  Committed AEAD heap.pages snapshot to " + dbPath)
     }
 
     // ------------------------------------------------------------------------
     // Step 4: Genuine Cold Reopening into a completely fresh uninitialized state
     // ------------------------------------------------------------------------
     print("[4/7] Verifying genuine cold reopen (disk-to-memory reconstruction)...")
-    let coldDb: NoeDatabaseState
-    coldStatus: isize := noeDbOpenV3(&coldDb, dbPath)
+    let coldEng: NoeWalEngine
+    coldStatus: isize := noeWalEngineOpenCanonical(&coldEng, dbPath, false)
     print("coldStatus: " + intToString(coldStatus as i64))
     assert_true(coldStatus == 0 as isize, "disk-to-memory reconstruction succeeded")
+    let coldDb: NoeDatabaseState = coldEng.db
+    noeWalEngineClose(&coldEng)
     assert_true(coldDb.tableCount == 2 as usize, "reconstructed 2 tables")
     assert_true(coldDb.tables[0].name == "departments", "reconstructed table 'departments'")
     assert_true(coldDb.tables[1].name == "users", "reconstructed table 'users'")

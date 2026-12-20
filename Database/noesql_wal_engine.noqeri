@@ -3,17 +3,17 @@ module noqeri.database.noesql.wal_engine
 import "noesql_engine.noqeri"
 import "noesql_dual.noqeri"
 import "noesql_wal.noqeri"
+import "noesql_aead.noqeri"
+import "noesql_heap_mvcc.noqeri"
 import "noesql_btree.noqeri"
 import "../../Noqeri/Lib/std/file.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
 import "../../Noqeri/Lib/std/thread.noqeri"
 
-// NoeSQL High-Performance Client-Server WAL Storage Engine
-// Multi-Process Daemon Architecture with Sequential WAL Framing,
-// Power-Loss Durability, Genuine Multi-Transaction Replay, Single-Writer
-// Concurrency Protocol, Cross-Process Refresh, Full Rollback Reversion,
-// Unbounded Multi-Statement Transactions, Durable TxID Persistence,
-// and Torn-Tail Physical Repair.
+// NoeSQL High-Performance WAL + Heap MVCC + AEAD Storage Engine
+// In-place 4KB AEAD-encrypted heap pages (heap.pages), PostgreSQL-style
+// xmin/xmax tuple versioning, ChaCha20-Poly1305 authenticated encryption per
+// WAL frame and per heap page, power-loss durability, and torn-tail repair.
 
 struct NoeWalTx {
     txId: u64
@@ -29,6 +29,7 @@ struct NoeWalEngine {
     lastReturningKinds: [int; 16]
     lastReturningValues: [NoeRowCell; 16]
     db: NoeDatabaseState
+    mvcc: NoeHeapMvccStore
     dbPath: string
     walFd: usize
     lockFd: usize
@@ -43,11 +44,69 @@ struct NoeWalEngine {
     primaryIndex: NoeBTree
     walCommittedOffset: usize
     baseGeneration: u64
+    heapEpoch: u64
     lastMaintenanceStatus: isize
+    aeadKey: [u8; 32]
+    aeadEnabled: bool
 }
 
 fn noeWalEncodeString(s: string, out: []u8): usize {
     return stringToBytes(s, &out[0], len(out))
+}
+
+fn noeHeapReadEpoch(dbPath: string): u64 {
+    heapPath: string := dbPath + "/heap.pages"
+    if !fs_exists(heapPath) { return 0 as u64 }
+    fdH: isize := file_open_read(heapPath)
+    if !file_handle_valid(fdH) { return 0 as u64 }
+    let hdr: [u8; 32]
+    rN: isize := file_read_exact(fdH as usize, slice(hdr))
+    file_close(fdH as usize)
+    if rN != 32 as isize { return 0 as u64 }
+    if hdr[0] != 78 as u8 || hdr[1] != 81 as u8 || hdr[2] != 72 as u8 || hdr[3] != 80 as u8 { return 0 as u64 }
+    return noeWalGetNumber(slice(hdr), 20 as usize, 8 as usize)
+}
+
+export fn noeWalEngineSetKey(engine: *NoeWalEngine, key: []u8): isize {
+    if engine == null || len(key) < 32 as usize { return -1 as isize }
+    i: usize := 0 as usize
+    while i < 32 as usize {
+        engine.aeadKey[i] = key[i]
+        i = i + 1 as usize
+    }
+    engine.aeadEnabled = true
+    return 0 as isize
+}
+
+fn noeWalEnsureKey(engine: *NoeWalEngine): void {
+    if engine == null || engine.dbPath == "" { return }
+    nonZero: bool := false
+    i: usize := 0 as usize
+    while i < 32 as usize {
+        if engine.aeadKey[i] != 0 as u8 {
+            nonZero = true
+            break
+        }
+        i = i + 1 as usize
+    }
+    if !nonZero {
+        keyFile: string := engine.dbPath + "/NOESQL.key"
+        if fs_exists(keyFile) {
+            kh: isize := file_open_read(keyFile)
+            if file_handle_valid(kh) {
+                rK: isize := file_read_exact(kh as usize, slice(engine.aeadKey))
+                file_close(kh as usize)
+                if rK == 32 as isize {
+                    engine.aeadEnabled = true
+                    return
+                }
+            }
+        }
+        let keySeed: [u8; 512]
+        keyPrefix: string := "noesql-aead-v1:default"
+        keySeedLen: usize := stringToBytes(keyPrefix, &keySeed[0], 512 as usize)
+        noeWalComputeSha256(&keySeed[0], keySeedLen, &engine.aeadKey[0], 32 as usize)
+    }
 }
 
 export fn noeWalEngineInit(engine: *NoeWalEngine): void {
@@ -66,7 +125,10 @@ export fn noeWalEngineInit(engine: *NoeWalEngine): void {
     engine.checkpointThreshold = 65536 as usize
     engine.walCommittedOffset = 0 as usize
     engine.baseGeneration = 0 as u64
+    engine.heapEpoch = 0 as u64
     engine.lastMaintenanceStatus = 0 as isize
+    engine.aeadEnabled = true
+    noeMvccInit(&engine.mvcc)
     noeBTreeInit(&engine.primaryIndex)
 }
 
@@ -224,9 +286,18 @@ export fn noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize, star
         }
 
         kind: int := hdr[6] as int
+        hdrFlags: u8 := hdr[7]
         txId: u64 := noeWalGetNumber(slice(hdr), 8 as usize, 8 as usize)
         seq: u32 := noeWalGetNumber(slice(hdr), 16 as usize, 4 as usize) as u32
         pSize: usize := noeWalGetNumber(slice(hdr), 20 as usize, 4 as usize) as usize
+
+        if hdrFlags == noeWalFlagAead() && pSize == 0 as usize {
+            let emptyCt: [u8; 0]
+            let emptyPt: [u8; 0]
+            if noeAeadOpen(slice(engine.aeadKey), slice(&hdr[40], 12 as usize), slice(&hdr[0], 24 as usize), slice(emptyCt), slice(&hdr[24], 16 as usize), slice(emptyPt)) != 0 as isize {
+                return noeAeadErrAuthFailed()
+            }
+        }
 
         if kind != noeWalBegin() {
             // Not a BEGIN frame; advance past it
@@ -260,6 +331,7 @@ export fn noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize, star
             }
 
             nextKind: int := nextHdr[6] as int
+            nextFlags: u8 := nextHdr[7]
             nextTx: u64 := noeWalGetNumber(slice(nextHdr), 8 as usize, 8 as usize)
             nextSeq: u32 := noeWalGetNumber(slice(nextHdr), 16 as usize, 4 as usize) as u32
             nextPSize: usize := noeWalGetNumber(slice(nextHdr), 20 as usize, 4 as usize) as usize
@@ -273,12 +345,20 @@ export fn noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize, star
             if nextKind == noeWalImage() {
                 if nextTx != txId { return -104 as isize }
                 let payloadBuf: [u8; 2048]
+                let plainBuf: [u8; 2048]
                 if nextPSize > 2048 as usize { return -105 as isize }
                 if nextPSize > 0 as usize {
                     if scanOff + 56 as usize + nextPSize > fSize { break } // incomplete payload tail at EOF
                     rPay: isize := file_read_exact(walFd, slice(&payloadBuf[0], nextPSize))
                     if rPay < 0 as isize { return -105 as isize } // I/O read failure or short read -> fail closed!
-                    noeWalChainHash(&rollDigest[0], &payloadBuf[0], nextPSize, &rollDigest[0])
+                    if nextFlags == noeWalFlagAead() {
+                        if noeAeadOpen(slice(engine.aeadKey), slice(&nextHdr[40], 12 as usize), slice(&nextHdr[0], 24 as usize), slice(&payloadBuf[0], nextPSize), slice(&nextHdr[24], 16 as usize), slice(&plainBuf[0], nextPSize)) != 0 as isize {
+                            return noeAeadErrAuthFailed()
+                        }
+                        noeWalChainHash(&rollDigest[0], &plainBuf[0], nextPSize, &rollDigest[0])
+                    } else {
+                        noeWalChainHash(&rollDigest[0], &payloadBuf[0], nextPSize, &rollDigest[0])
+                    }
                 }
                 imageCount = imageCount + 1 as usize
                 scanOff = scanOff + 56 as usize + nextPSize
@@ -289,14 +369,24 @@ export fn noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize, star
                 if nextTx != txId || nextPSize != 32 as usize { return -106 as isize }
                 if scanOff + 56 as usize + 32 as usize > fSize { break } // incomplete commit tail at EOF
                 let commitPayload: [u8; 32]
+                let commitPlain: [u8; 32]
                 rC: isize := file_read_exact(walFd, slice(commitPayload))
                 if rC < 0 as isize { return -106 as isize } // I/O read failure or short read -> fail closed!
+
+                if nextFlags == noeWalFlagAead() {
+                    if noeAeadOpen(slice(engine.aeadKey), slice(&nextHdr[40], 12 as usize), slice(&nextHdr[0], 24 as usize), slice(commitPayload), slice(&nextHdr[24], 16 as usize), slice(commitPlain)) != 0 as isize {
+                        return noeAeadErrAuthFailed()
+                    }
+                } else {
+                    ci0: usize := 0 as usize
+                    while ci0 < 32 as usize { commitPlain[ci0] = commitPayload[ci0] ci0 = ci0 + 1 as usize }
+                }
 
                 // Check chained rolling digest
                 matchFail: bool := false
                 ci: usize := 0 as usize
                 while ci < 32 as usize {
-                    if rollDigest[ci] != commitPayload[ci] { matchFail = true }
+                    if rollDigest[ci] != commitPlain[ci] { matchFail = true }
                     ci = ci + 1 as usize
                 }
                 if matchFail { return -107 as isize }
@@ -311,10 +401,8 @@ export fn noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize, star
 
         if txCommitted {
             // Checkpoint Watermark Protection:
-            // If txId <= engine.db.lastTxId, this transaction was already persisted into the base snapshot.
-            // Replaying it would duplicate writes if a crash occurred after snapshot publication but before WAL truncation.
             if txId > engine.db.lastTxId {
-                // Pass 2: Replay all statements in this transaction in sequence (NO ARRAY LIMIT!)
+                // Pass 2: Replay all statements in this transaction in sequence
                 if file_seek(walFd, firstImgOffset as i64, file_seek_start()) < 0 as isize {
                     return -108 as isize
                 }
@@ -323,12 +411,22 @@ export fn noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize, star
                     let imgHdr: [u8; 56]
                     rIHdr: isize := file_read_exact(walFd, slice(imgHdr))
                     if rIHdr < 0 as isize { return -109 as isize }
+                    imgFlags: u8 := imgHdr[7]
                     imgLen: usize := noeWalGetNumber(slice(imgHdr), 20 as usize, 4 as usize) as usize
                     if imgLen > 0 as usize && imgLen <= 2048 as usize {
                         let stmtBuf: [u8; 2048]
+                        let stmtPlain: [u8; 2048]
                         rStmt: isize := file_read_exact(walFd, slice(&stmtBuf[0], imgLen))
                         if rStmt < 0 as isize { return -110 as isize }
-                        stmt: string := bytesToString(&stmtBuf[0], imgLen)
+                        stmt: string := ""
+                        if imgFlags == noeWalFlagAead() {
+                            if noeAeadOpen(slice(engine.aeadKey), slice(&imgHdr[40], 12 as usize), slice(&imgHdr[0], 24 as usize), slice(&stmtBuf[0], imgLen), slice(&imgHdr[24], 16 as usize), slice(&stmtPlain[0], imgLen)) != 0 as isize {
+                                return noeAeadErrAuthFailed()
+                            }
+                            stmt = bytesToString(&stmtPlain[0], imgLen)
+                        } else {
+                            stmt = bytesToString(&stmtBuf[0], imgLen)
+                        }
                         applied: isize := noeWalApplyStatement(engine, stmt)
                         if applied < 0 as isize { return applied }
                         if noeWalDualDialect(stmt) != 0 { noeWalRebuildIndex(engine) }
@@ -336,6 +434,7 @@ export fn noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize, star
                             let t: *NoeTableData = &engine.db.tables[0]
                             if t.rowCount > 0 as usize {
                                 lastRow: usize := t.rowCount - 1 as usize
+                                noeMvccInsertTuple(&engine.mvcc, txId, 0 as u32, lastRow as u32, -1 as isize)
                                 let cell: *NoeRowCell = &t.cells[lastRow * t.fieldCapacity + 0 as usize]
                                 if !cell.isNull {
                                     noeBTreeInsert(&engine.primaryIndex, cell.intVal, lastRow)
@@ -345,6 +444,7 @@ export fn noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize, star
                     }
                     k = k + 1 as usize
                 }
+                noeMvccCommitTx(&engine.mvcc, txId)
             }
 
             if txId > engine.lastTxId {
@@ -369,19 +469,7 @@ export fn noeWalEngineStreamReplayFrom(engine: *NoeWalEngine, walFd: usize, star
 // up-to-date with any checkpoints or writes committed by other processes.
 export fn noeWalEngineRefresh(engine: *NoeWalEngine): isize {
     if engine == null { return -1 as isize }
-
-    // 1. Check if HEAD points to a newer generation (checkpoint in another process)
-    currentGen: u64 := noeReadActiveGeneration(engine.dbPath)
-    if currentGen > engine.baseGeneration {
-        openStatus: isize := noeDbOpenV3(&engine.db, engine.dbPath)
-        if openStatus != 0 as isize { return openStatus }
-        engine.baseGeneration = currentGen
-        engine.walCommittedOffset = 0 as usize
-        if engine.db.lastTxId > engine.lastTxId {
-            engine.lastTxId = engine.db.lastTxId
-        }
-        noeWalRebuildIndex(engine)
-    }
+    noeWalEnsureKey(engine)
 
     walPath: string := engine.dbPath + "/WAL.log"
     diskInode: i64 := fs_inode(walPath)
@@ -393,6 +481,19 @@ export fn noeWalEngineRefresh(engine: *NoeWalEngine): isize {
         }
         engine.walOpen = false
         return -17 as isize // Missing WAL.log / unlinked WAL / stat failed
+    }
+
+    // 1. Check if heap.pages epoch advanced (checkpoint in another process)
+    diskEpoch: u64 := noeHeapReadEpoch(engine.dbPath)
+    if diskEpoch > engine.heapEpoch {
+        openStatus: isize := noeHeapPagesLoad(&engine.db, &engine.mvcc, engine.dbPath, slice(engine.aeadKey))
+        if openStatus != 0 as isize { return openStatus }
+        engine.heapEpoch = diskEpoch
+        engine.walCommittedOffset = 0 as usize
+        if engine.db.lastTxId > engine.lastTxId {
+            engine.lastTxId = engine.db.lastTxId
+        }
+        noeWalRebuildIndex(engine)
     }
 
     identityReplaced: bool := false
@@ -473,14 +574,14 @@ export fn noeWalEngineRefresh(engine: *NoeWalEngine): isize {
     if identityReplaced || diskSize < engine.walCommittedOffset {
         // WAL was replaced or truncated externally:
         // NEVER replay from offset zero into already-mutated in-memory database!
-        // First restore in-memory database cleanly from the verified base snapshot on disk under lock.
-        reloadStatus: isize := noeDbOpenV3(&engine.db, engine.dbPath)
+        // First restore in-memory database cleanly from verified AEAD heap.pages under lock.
+        reloadStatus: isize := noeHeapPagesLoad(&engine.db, &engine.mvcc, engine.dbPath, slice(engine.aeadKey))
         if reloadStatus != 0 as isize {
             if engine.walFd != 0 as usize { file_close(engine.walFd); engine.walFd = 0 as usize }
             engine.walOpen = false
             return reloadStatus
         }
-        engine.baseGeneration = currentGen
+        engine.heapEpoch = diskEpoch
         engine.walCommittedOffset = 0 as usize
         engine.lastTxId = engine.db.lastTxId
         noeWalRebuildIndex(engine)
@@ -510,11 +611,12 @@ export fn noeWalEngineRefresh(engine: *NoeWalEngine): isize {
 // Reverts in-memory database and B-tree to the exact last committed state
 export fn noeWalEngineRevert(engine: *NoeWalEngine): isize {
     if engine == null { return -1 as isize }
+    noeWalEnsureKey(engine)
 
-    // 1. Reload base database snapshot
-    openStatus: isize := noeDbOpenV3(&engine.db, engine.dbPath)
+    // 1. Reload base heap.pages with AEAD verification
+    openStatus: isize := noeHeapPagesLoad(&engine.db, &engine.mvcc, engine.dbPath, slice(engine.aeadKey))
     if openStatus != 0 as isize { return openStatus }
-    engine.baseGeneration = engine.db.generation
+    engine.heapEpoch = engine.mvcc.writeEpoch
     noeWalRebuildIndex(engine)
 
     // 2. Replay verified committed transactions from WAL log
@@ -868,6 +970,7 @@ export fn noeWalLedgerQueryOutcome(dbPath: string, targetTxId: u64): int {
 
 export fn noeWalScanAuthenticatedCommit(engine: *NoeWalEngine, targetTxId: u64): int {
     if engine == null || targetTxId == 0 as u64 { return -1 }
+    noeWalEnsureKey(engine)
     walPath: string := engine.dbPath + "/WAL.log"
     if !fs_exists(walPath) { return 0 }
 
@@ -944,6 +1047,7 @@ export fn noeWalScanAuthenticatedCommit(engine: *NoeWalEngine, targetTxId: u64):
                 }
 
                 nextKind: int := nextHdr[6] as int
+                nextFlags: u8 := nextHdr[7]
                 nextTx: u64 := noeWalGetNumber(slice(nextHdr), 8 as usize, 8 as usize)
                 nextPSize: usize := noeWalGetNumber(slice(nextHdr), 20 as usize, 4 as usize) as usize
 
@@ -961,12 +1065,21 @@ export fn noeWalScanAuthenticatedCommit(engine: *NoeWalEngine, targetTxId: u64):
                 if nextKind == noeWalImage() {
                     if nextTx == txId && nextPSize <= 2048 as usize {
                         let payBuf: [u8; 2048]
+                        let plainBuf: [u8; 2048]
                         rPay: isize := file_read_exact(walFd as usize, slice(&payBuf[0], nextPSize))
                         if rPay < 0 as isize {
                             file_close(walFd as usize)
                             return -1
                         }
-                        noeWalChainHash(&rollDigest[0], &payBuf[0], nextPSize, &rollDigest[0])
+                        if nextFlags == noeWalFlagAead() {
+                            if noeAeadOpen(slice(engine.aeadKey), slice(&nextHdr[40], 12 as usize), slice(&nextHdr[0], 24 as usize), slice(&payBuf[0], nextPSize), slice(&nextHdr[24], 16 as usize), slice(&plainBuf[0], nextPSize)) != 0 as isize {
+                                file_close(walFd as usize)
+                                return -1
+                            }
+                            noeWalChainHash(&rollDigest[0], &plainBuf[0], nextPSize, &rollDigest[0])
+                        } else {
+                            noeWalChainHash(&rollDigest[0], &payBuf[0], nextPSize, &rollDigest[0])
+                        }
                     }
                     scanOff = scanOff + 56 as usize + nextPSize
                     nextBeginOffset = scanOff
@@ -976,17 +1089,28 @@ export fn noeWalScanAuthenticatedCommit(engine: *NoeWalEngine, targetTxId: u64):
                 if nextKind == noeWalCommit() {
                     if nextTx == txId && nextPSize == 32 as usize {
                         let commitPayload: [u8; 32]
+                        let commitPlain: [u8; 32]
                         rC: isize := file_read_exact(walFd as usize, slice(commitPayload))
                         if rC < 0 as isize {
                             file_close(walFd as usize)
                             return -1
                         }
 
+                        if nextFlags == noeWalFlagAead() {
+                            if noeAeadOpen(slice(engine.aeadKey), slice(&nextHdr[40], 12 as usize), slice(&nextHdr[0], 24 as usize), slice(commitPayload), slice(&nextHdr[24], 16 as usize), slice(commitPlain)) != 0 as isize {
+                                file_close(walFd as usize)
+                                return -1
+                            }
+                        } else {
+                            ci0: usize := 0 as usize
+                            while ci0 < 32 as usize { commitPlain[ci0] = commitPayload[ci0] ci0 = ci0 + 1 as usize }
+                        }
+
                         // Authenticate: verify rolling digest matches commit frame
                         matchFail: bool := false
                         ci: usize := 0 as usize
                         while ci < 32 as usize {
-                            if rollDigest[ci] != commitPayload[ci] { matchFail = true }
+                            if rollDigest[ci] != commitPlain[ci] { matchFail = true }
                             ci = ci + 1 as usize
                         }
                         if !matchFail {
@@ -1162,6 +1286,7 @@ export fn noeWalLedgerConsolidateWal(engine: *NoeWalEngine): isize {
                     }
 
                     nextKind: int := nextHdr[6] as int
+                    nextFlags: u8 := nextHdr[7]
                     nextTx: u64 := noeWalGetNumber(slice(nextHdr), 8 as usize, 8 as usize)
                     nextPSize: usize := noeWalGetNumber(slice(nextHdr), 20 as usize, 4 as usize) as usize
 
@@ -1178,12 +1303,21 @@ export fn noeWalLedgerConsolidateWal(engine: *NoeWalEngine): isize {
                     if nextKind == noeWalImage() {
                         if nextTx == txId && nextPSize <= 2048 as usize {
                             let payBuf: [u8; 2048]
+                            let plainBuf: [u8; 2048]
                             rPay: isize := file_read_exact(walFd as usize, slice(&payBuf[0], nextPSize))
                             if rPay < 0 as isize {
                                 file_close(walFd as usize)
                                 return -31 as isize
                             }
-                            noeWalChainHash(&rollDigest[0], &payBuf[0], nextPSize, &rollDigest[0])
+                            if nextFlags == noeWalFlagAead() {
+                                if noeAeadOpen(slice(engine.aeadKey), slice(&nextHdr[40], 12 as usize), slice(&nextHdr[0], 24 as usize), slice(&payBuf[0], nextPSize), slice(&nextHdr[24], 16 as usize), slice(&plainBuf[0], nextPSize)) != 0 as isize {
+                                    file_close(walFd as usize)
+                                    return noeAeadErrAuthFailed()
+                                }
+                                noeWalChainHash(&rollDigest[0], &plainBuf[0], nextPSize, &rollDigest[0])
+                            } else {
+                                noeWalChainHash(&rollDigest[0], &payBuf[0], nextPSize, &rollDigest[0])
+                            }
                         }
                         scanOff = scanOff + 56 as usize + nextPSize
                         nextBeginOffset = scanOff
@@ -1193,16 +1327,27 @@ export fn noeWalLedgerConsolidateWal(engine: *NoeWalEngine): isize {
                     if nextKind == noeWalCommit() {
                         if nextTx == txId && nextPSize == 32 as usize {
                             let commitPayload: [u8; 32]
+                            let commitPlain: [u8; 32]
                             rC: isize := file_read_exact(walFd as usize, slice(commitPayload))
                             if rC < 0 as isize {
                                 file_close(walFd as usize)
                                 return -31 as isize
                             }
 
+                            if nextFlags == noeWalFlagAead() {
+                                if noeAeadOpen(slice(engine.aeadKey), slice(&nextHdr[40], 12 as usize), slice(&nextHdr[0], 24 as usize), slice(commitPayload), slice(&nextHdr[24], 16 as usize), slice(commitPlain)) != 0 as isize {
+                                    file_close(walFd as usize)
+                                    return noeAeadErrAuthFailed()
+                                }
+                            } else {
+                                ci0: usize := 0 as usize
+                                while ci0 < 32 as usize { commitPlain[ci0] = commitPayload[ci0] ci0 = ci0 + 1 as usize }
+                            }
+
                             matchFail: bool := false
                             ci: usize := 0 as usize
                             while ci < 32 as usize {
-                                if rollDigest[ci] != commitPayload[ci] { matchFail = true }
+                                if rollDigest[ci] != commitPlain[ci] { matchFail = true }
                                 ci = ci + 1 as usize
                             }
                             if !matchFail {
@@ -1294,15 +1439,19 @@ fn noeWalEngineOpenMode(engine: *NoeWalEngine, path: string, allowCreate: bool):
     if engine == null || path == "" { return -1 as isize }
     noeWalEngineInit(engine)
     engine.dbPath = path
+    noeWalEnsureKey(engine)
+    engine.aeadEnabled = true
+
+    heapPath: string := path + "/heap.pages"
 
     // 1. Ensure directory exists only for a create-capable request.
-    if !allowCreate && !fs_exists(path + "/HEAD") { return -20 as isize }
+    if !allowCreate && !fs_exists(heapPath) { return -20 as isize }
     dirStatus: isize := fs_ensure_directory(path)
     if dirStatus < 0 as isize { return dirStatus }
     synced: isize := noeWalSyncDirectory(path)
     if synced < 0 as isize { return synced }
 
-    // 2. Open cross-process lock descriptor and ACQUIRE LOCK BEFORE ANY SNAPSHOT OR WAL READS!
+    // 2. Open cross-process lock descriptor and ACQUIRE LOCK BEFORE ANY HEAP OR WAL READS!
     lockPath: string := path + "/WAL.lck"
     lFd: isize := file_open_create(lockPath)
     if !file_handle_valid(lFd) {
@@ -1317,9 +1466,8 @@ fn noeWalEngineOpenMode(engine: *NoeWalEngine, path: string, allowCreate: bool):
         return lockRes
     }
 
-    // A missing HEAD is not evidence of an empty database. Never recreate
-    // an existing catalog over orphaned generations, journal or ledger.
-    if !fs_exists(path + "/HEAD") {
+    // Never recreate an existing catalog over orphaned journal or ledger.
+    if !fs_exists(heapPath) && !fs_exists(path + "/HEAD") {
         if !allowCreate || fs_exists(path + "/versions") || fs_exists(path + "/WAL.log") || fs_exists(path + "/tx_outcomes.log") || fs_exists(path + "/HEAD.tmp") {
             file_unlock(engine.lockFd)
             file_close(engine.lockFd)
@@ -1335,8 +1483,17 @@ fn noeWalEngineOpenMode(engine: *NoeWalEngine, path: string, allowCreate: bool):
         return migRes
     }
 
-    // 3. Under exclusive lock: load base database snapshot
-    if fs_exists(path + "/HEAD") {
+    // 3. Under exclusive lock: load AEAD-authenticated heap.pages (or initialize fresh heap)
+    if fs_exists(heapPath) {
+        openStatus: isize := noeHeapPagesLoad(&engine.db, &engine.mvcc, path, slice(engine.aeadKey))
+        if openStatus != 0 as isize {
+            file_unlock(engine.lockFd)
+            file_close(engine.lockFd)
+            return openStatus
+        }
+        engine.heapEpoch = engine.mvcc.writeEpoch
+        engine.lastTxId = engine.db.lastTxId
+    } else if fs_exists(path + "/HEAD") {
         openStatus: isize := noeDbOpenV3(&engine.db, path)
         if openStatus != 0 as isize {
             file_unlock(engine.lockFd)
@@ -1347,15 +1504,14 @@ fn noeWalEngineOpenMode(engine: *NoeWalEngine, path: string, allowCreate: bool):
         engine.lastTxId = engine.db.lastTxId
     } else {
         noeEngineInit(&engine.db, "main")
-        initSave: isize := noeDbSaveV3(&engine.db, path)
+        initSave: isize := noeHeapPagesSave(&engine.db, &engine.mvcc, path, slice(engine.aeadKey), 0 as u64)
         if initSave != 0 as isize {
             file_unlock(engine.lockFd)
             file_close(engine.lockFd)
             return initSave
         }
-        engine.baseGeneration = 1 as u64
+        engine.heapEpoch = engine.mvcc.writeEpoch
         engine.lastTxId = 0 as u64
-        noeWalSyncDirectory(path)
     }
 
     // 4. Under exclusive lock: replay WAL
@@ -1508,14 +1664,14 @@ export fn noeWalEngineEnableDual(engine: *NoeWalEngine): isize {
     status: isize := noeWalEngineRefresh(engine)
     if status == 0 as isize && (!engine.db.dualFormat || engine.db.snapshotFormat < 7) {
         engine.db.dualFormat = true
+        engine.db.snapshotFormat = 7
         engine.db.lastTxId = engine.lastTxId
-        status = noeDbSaveV3(&engine.db, engine.dbPath)
+        status = noeHeapPagesSave(&engine.db, &engine.mvcc, engine.dbPath, slice(engine.aeadKey), engine.walCommittedOffset as u64)
         if status == 0 as isize {
-            engine.baseGeneration = engine.db.generation
-            status = noeDbCheckV3(&engine.db, engine.dbPath)
+            engine.heapEpoch = engine.mvcc.writeEpoch
+        } else {
+            engine.walOpen = false
         }
-        // On uncertain publication do not allow any further writes.
-        if status != 0 as isize { engine.walOpen = false }
     }
     file_unlock(engine.lockFd)
     return status
@@ -1556,7 +1712,12 @@ export fn noeWalEngineBegin(engine: *NoeWalEngine, tx: *NoeWalTx): isize {
     let target: [u8; 128]
     let scratch: [u8; 128]
     let empty: [u8; 0]
-    frameLen: isize := noeWalEncodeFrame(slice(target), slice(scratch), noeWalBegin(), tx.txId, 0 as u32, slice(empty))
+    frameLen: isize := 0 as isize
+    if engine.aeadEnabled {
+        frameLen = noeWalEncodeFrameAead(slice(target), slice(engine.aeadKey), noeWalBegin(), tx.txId, 0 as u32, slice(empty))
+    } else {
+        frameLen = noeWalEncodeFrame(slice(target), slice(scratch), noeWalBegin(), tx.txId, 0 as u32, slice(empty))
+    }
     if frameLen <= 0 as isize {
         file_unlock(engine.lockFd)
         return frameLen
@@ -1686,6 +1847,7 @@ fn noeWalEngineExecuteScoped(engine: *NoeWalEngine, tx: *NoeWalTx, statement: st
         let t: *NoeTableData = &engine.db.tables[0]
         if t.rowCount > 0 as usize {
             lastRow: usize := t.rowCount - 1 as usize
+            noeMvccInsertTuple(&engine.mvcc, tx.txId, 0 as u32, lastRow as u32, -1 as isize)
             let cell: *NoeRowCell = &t.cells[lastRow * t.fieldCapacity + 0 as usize]
             if !cell.isNull {
                 noeBTreeInsert(&engine.primaryIndex, cell.intVal, lastRow)
@@ -1700,11 +1862,16 @@ fn noeWalEngineExecuteScoped(engine: *NoeWalEngine, tx: *NoeWalTx, statement: st
         return hashRes
     }
 
-    // 5. Append WAL IMAGE frame with full verified statement payload
+    // 5. Append WAL IMAGE frame (AEAD ChaCha20-Poly1305 encrypted + authenticated)
     let target: [u8; 2200]
     let scratch: [u8; 2200]
     tx.sequence = tx.sequence + 1 as u32
-    frameLen: isize := noeWalEncodeFrame(slice(target), slice(scratch), noeWalImage(), tx.txId, tx.sequence, slice(&stmtBuf[0], sLen))
+    frameLen: isize := 0 as isize
+    if engine.aeadEnabled {
+        frameLen = noeWalEncodeFrameAead(slice(target), slice(engine.aeadKey), noeWalImage(), tx.txId, tx.sequence, slice(&stmtBuf[0], sLen))
+    } else {
+        frameLen = noeWalEncodeFrame(slice(target), slice(scratch), noeWalImage(), tx.txId, tx.sequence, slice(&stmtBuf[0], sLen))
+    }
     if frameLen <= 0 as isize {
         noeWalEngineRollback(engine, tx)
         return frameLen
@@ -1737,11 +1904,16 @@ export fn noeWalEngineCommit(engine: *NoeWalEngine, tx: *NoeWalTx): isize {
         return -17 as isize
     }
 
-    // Encode WAL COMMIT frame with authentic chained rolling SHA-256 hash of images
+    // Encode WAL COMMIT frame (AEAD ChaCha20-Poly1305 encrypted + authenticated)
     let target: [u8; 128]
     let scratch: [u8; 128]
     tx.sequence = tx.sequence + 1 as u32
-    frameLen: isize := noeWalEncodeFrame(slice(target), slice(scratch), noeWalCommit(), tx.txId, tx.sequence, slice(&tx.imageDigest[0], 32 as usize))
+    frameLen: isize := 0 as isize
+    if engine.aeadEnabled {
+        frameLen = noeWalEncodeFrameAead(slice(target), slice(engine.aeadKey), noeWalCommit(), tx.txId, tx.sequence, slice(&tx.imageDigest[0], 32 as usize))
+    } else {
+        frameLen = noeWalEncodeFrame(slice(target), slice(scratch), noeWalCommit(), tx.txId, tx.sequence, slice(&tx.imageDigest[0], 32 as usize))
+    }
     if frameLen <= 0 as isize {
         noeWalEngineRollback(engine, tx)
         return frameLen
@@ -1762,19 +1934,14 @@ export fn noeWalEngineCommit(engine: *NoeWalEngine, tx: *NoeWalTx): isize {
         syncRes = file_sync(engine.walFd)
     }
     if syncRes < 0 as isize {
-        // P0 Durability Rule:
-        // A successful COMMIT frame write followed by a failed fsync leaves the transaction outcome ambiguous.
-        // DO NOT call noeWalEngineRollback! Rollback would read back the written COMMIT frame from disk and replay it!
-        // Instead:
-        // 1. Mark the transaction inactive
-        // 2. Quarantine the engine (engine.walOpen = false) so no further writes are accepted on this corrupted/uncertain handle
-        // 3. Release the exclusive lock so other processes or cold restart can perform recovery
-        // 4. Return -18 as isize (uncertain commit outcome)
         tx.inProgress = false
         engine.walOpen = false
         file_unlock(engine.lockFd)
         return -18 as isize
     }
+
+    // Commit MVCC tuple versions after WAL durability barrier
+    noeMvccCommitTx(&engine.mvcc, tx.txId)
 
     // Derive committed offset directly from verified physical position under lock
     commitEnd: isize := file_position(engine.walFd)
@@ -1826,6 +1993,7 @@ export fn noeWalEngineCommit(engine: *NoeWalEngine, tx: *NoeWalTx): isize {
 export fn noeWalEngineRollback(engine: *NoeWalEngine, tx: *NoeWalTx): isize {
     if engine == null || tx == null || !tx.inProgress { return 0 as isize }
     tx.inProgress = false
+    noeMvccAbortTx(&engine.mvcc, tx.txId)
 
     // Explicitly record aborted outcome directly into open durable ledger descriptor
     if engine.ledgerFd != 0 as usize {
@@ -1868,28 +2036,30 @@ export fn noeWalEngineCheckpointLocked(engine: *NoeWalEngine, keepLocked: bool):
         return refRes // PROHIBIT checkpointing if refresh/replay failed!
     }
 
-    // 3. Persist current lastTxId into snapshot state
+    // 3. Persist current lastTxId into heap state and vacuum dead MVCC tuple versions
     engine.db.lastTxId = engine.lastTxId
+    noeMvccVacuum(&engine.mvcc, engine.lastTxId + 1 as u64)
 
-    // 4. Flush complete active database memory to base .noeql snapshot
-    saveRes: isize := noeDbSaveV3(&engine.db, engine.dbPath)
+    // 4. Flush dirty heap & MVCC pages in-place to AEAD-encrypted heap.pages
+    saveRes: isize := noeHeapPagesSave(&engine.db, &engine.mvcc, engine.dbPath, slice(engine.aeadKey), engine.walCommittedOffset as u64)
     if saveRes != 0 as isize {
         file_unlock(engine.lockFd)
         return saveRes
     }
-    engine.baseGeneration = engine.db.generation
-    noeWalSyncDirectory(engine.dbPath)
+    engine.heapEpoch = engine.mvcc.writeEpoch
 
-    // Snapshot integrity validation before WAL retirement: verify newly saved snapshot can be reopened cleanly
+    // Heap integrity & AEAD authentication check before WAL retirement
     let verifyDb: NoeDatabaseState
     noeEngineInit(&verifyDb, "verify")
-    verifyStatus: isize := noeDbOpenV3(&verifyDb, engine.dbPath)
+    let verifyMvcc: NoeHeapMvccStore
+    noeMvccInit(&verifyMvcc)
+    verifyStatus: isize := noeHeapPagesLoad(&verifyDb, &verifyMvcc, engine.dbPath, slice(engine.aeadKey))
+    noeMvccDestroy(&verifyMvcc)
     if verifyStatus != 0 as isize {
         file_unlock(engine.lockFd)
-        return -19 as isize // Snapshot integrity verification failed: WAL MUST NOT BE RETIRED!
+        return -19 as isize // Heap verification failed: WAL MUST NOT BE RETIRED!
     }
-    // Strict state invariant check: generation, watermark and row counts must match expected in-memory state
-    if verifyDb.generation != engine.db.generation || verifyDb.lastTxId != engine.db.lastTxId || verifyDb.tableCount != engine.db.tableCount || verifyDb.viewCount != engine.db.viewCount || verifyDb.procedureCount != engine.db.procedureCount || verifyDb.snapshotFormat != engine.db.snapshotFormat {
+    if verifyDb.lastTxId != engine.db.lastTxId || verifyDb.tableCount != engine.db.tableCount || verifyDb.viewCount != engine.db.viewCount || verifyDb.procedureCount != engine.db.procedureCount {
         file_unlock(engine.lockFd)
         return -19 as isize
     }

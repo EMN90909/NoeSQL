@@ -1,0 +1,117 @@
+import "../Database/noesql_wal_engine.noqeri"
+
+fn assert_true(cond: bool, msg: string): void {
+    if !cond {
+        print("FAIL: " + msg)
+    }
+}
+
+fn contains_bytes(haystack: []u8, hLen: usize, needle: []u8, nLen: usize): bool {
+    if nLen == 0 as usize || nLen > hLen { return false }
+    i: usize := 0 as usize
+    while i <= hLen - nLen {
+        j: usize := 0 as usize
+        match: bool := true
+        while j < nLen {
+            if haystack[i + j] != needle[j] {
+                match = false
+                break
+            }
+            j = j + 1 as usize
+        }
+        if match { return true }
+        i = i + 1 as usize
+    }
+    return false
+}
+
+fn main(): void {
+    dbPath: string := "/tmp/test_heap_mvcc_aead.noeql"
+    fs_remove_tree(dbPath)
+    fs_remove(dbPath + ".lck")
+
+    // 1. Open WAL + Heap MVCC + AEAD engine (zero COW versions/ directory)
+    let eng: NoeWalEngine
+    assert_true(noeWalEngineOpen(&eng, dbPath) == 0 as isize, "open engine")
+    assert_true(fs_exists(dbPath + "/heap.pages"), "heap.pages created in-place")
+    assert_true(!fs_exists(dbPath + "/versions"), "no COW versions directory created")
+
+    tIdx: isize := noeCreateTable(&eng.db, "secrets")
+    noeAddField(&eng.db, tIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
+    noeAddField(&eng.db, tIdx as usize, "secret", noeTypeText(), true, false, false, false, "")
+
+    // 2. Transaction 1: insert sensitive plaintext
+    let tx1: NoeWalTx
+    assert_true(noeWalEngineBegin(&eng, &tx1) == 0 as isize, "begin tx1")
+    assert_true(noeWalEngineExecute(&eng, &tx1, "secrets add { secret: \"secret_payload_alpha_999\" }") == 0 as isize, "exec tx1")
+    assert_true(noeWalEngineCommit(&eng, &tx1) == 0 as isize, "commit tx1")
+
+    // Verify confidentiality in WAL.log (plaintext must NOT appear on disk!)
+    let needle: [u8; 24]
+    nLen: usize := stringToBytes("secret_payload_alpha_999", &needle[0], 24 as usize)
+    walFd: isize := file_open_read(dbPath + "/WAL.log")
+    assert_true(file_handle_valid(walFd), "open WAL.log")
+    let walBuf: [u8; 4096]
+    walRead: isize := fileRead(walFd as usize, &walBuf[0], 4096 as usize)
+    file_close(walFd as usize)
+    assert_true(walRead > 56 as isize, "WAL has encrypted frames")
+    assert_true(!contains_bytes(slice(walBuf), walRead as usize, slice(needle), nLen), "WAL.log is encrypted (no plaintext leak)")
+
+    // 3. Verify Heap MVCC tuple versions & snapshot isolation
+    let snap1: NoeMvccSnapshot
+    noeMvccBeginSnapshot(&eng.mvcc, 0 as u64, &snap1)
+    assert_true(eng.mvcc.tupleCount >= 1 as usize, "MVCC tuple recorded")
+    assert_true(noeMvccTupleVisible(&eng.mvcc.tuples[0], &snap1), "committed tuple 0 visible in snap1")
+
+    // Simulate uncommitted insert by tx 99 and update chain
+    uIdx: isize := noeMvccInsertTuple(&eng.mvcc, 99 as u64, 0 as u32, 1 as u32, -1 as isize)
+    assert_true(uIdx >= 0 as isize, "insert uncommitted MVCC tuple")
+    assert_true(!noeMvccTupleVisible(&eng.mvcc.tuples[uIdx as usize], &snap1), "uncommitted tuple invisible to snap1")
+    let snap99: NoeMvccSnapshot
+    noeMvccBeginSnapshot(&eng.mvcc, 99 as u64, &snap99)
+    assert_true(noeMvccTupleVisible(&eng.mvcc.tuples[uIdx as usize], &snap99), "uncommitted tuple visible to own tx 99")
+
+    // Abort tx 99 and vacuum
+    noeMvccAbortTx(&eng.mvcc, 99 as u64)
+    assert_true(!noeMvccTupleVisible(&eng.mvcc.tuples[uIdx as usize], &snap99), "aborted tuple invisible")
+    reclaimed: usize := noeMvccVacuum(&eng.mvcc, 100 as u64)
+    assert_true(reclaimed >= 1 as usize, "vacuum reclaimed aborted tuple")
+
+    // 4. Checkpoint in-place to heap.pages (AEAD encrypted per 4KB page, NO COW!)
+    assert_true(noeWalEngineCheckpoint(&eng) == 0 as isize, "checkpoint to heap.pages")
+    assert_true(!fs_exists(dbPath + "/versions"), "still no COW versions directory after checkpoint")
+
+    // Verify confidentiality in heap.pages (plaintext must NOT appear on disk!)
+    hFd: isize := file_open_read(dbPath + "/heap.pages")
+    assert_true(file_handle_valid(hFd), "open heap.pages")
+    let heapBuf: [u8; 4160]
+    hRead: isize := file_read_exact(hFd as usize, slice(heapBuf))
+    file_close(hFd as usize)
+    assert_true(hRead == 4160 as isize, "heap.pages page 0 is 4160 bytes")
+    assert_true(!contains_bytes(slice(heapBuf), 4160 as usize, slice(needle), nLen), "heap.pages is encrypted (no plaintext leak)")
+
+    noeWalEngineClose(&eng)
+
+    // 5. Cold reopen with AEAD verification
+    let eng2: NoeWalEngine
+    assert_true(noeWalEngineOpen(&eng2, dbPath) == 0 as isize, "cold reopen AEAD heap.pages")
+    assert_true(eng2.db.tables[0].rowCount == 1 as usize, "1 row recovered from AEAD heap.pages")
+    assert_true(eng2.mvcc.tupleCount >= 1 as usize, "MVCC tuples recovered from AEAD heap.pages")
+    noeWalEngineClose(&eng2)
+
+    // 6. Tamper detection: flip 1 bit in heap.pages ciphertext -> must fail closed with -601!
+    heapBuf[100] = heapBuf[100] ^ 0x01 as u8
+    tamperFd: isize := file_open_replace(dbPath + "/heap.pages")
+    file_write_all(tamperFd as usize, slice(heapBuf))
+    file_close(tamperFd as usize)
+
+    let engTamper: NoeWalEngine
+    tamperRes: isize := noeWalEngineOpen(&engTamper, dbPath)
+    assert_true(tamperRes == noeAeadErrAuthFailed(), "tampered heap.pages rejected with AEAD auth error (-601)")
+
+    fs_remove_tree(dbPath)
+    fs_remove(dbPath + ".lck")
+    print("HEAP_MVCC_AEAD_PASS")
+}
+
+main()

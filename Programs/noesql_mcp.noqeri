@@ -8,7 +8,7 @@ fn main(): void {
     mode: string := env_get_or("NOESQL_MCP_TRANSPORT", "stdio")
     // Never accept a database path from JSON-RPC. Operator must select an
     // existing database; do not silently create a database for an AI client.
-    if path == "" || !fs_exists(path + "/HEAD") { return }
+    if path == "" || !fs_exists(path + "/heap.pages") { return }
     let policy: NoeMcpPolicy
     noeMcpReadOnlyPolicy(&policy)
     policy.allowQuery = !env_bool("NOESQL_MCP_DISABLE_QUERY", false)

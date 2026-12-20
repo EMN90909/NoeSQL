@@ -465,9 +465,9 @@ function main(): void {
     noeWalEngineBegin(&engine, &tx)
     noeWalEngineExecute(&engine, &tx, "t add { val: 42 }")
     noeWalEngineCommit(&engine, &tx)
-    // Save snapshot with lastTxId=1
+    // Save heap.pages with lastTxId=1
     engine.db.lastTxId = engine.lastTxId
-    noeDbSaveV3(&engine.db, dbPath)
+    noeHeapPagesSave(&engine.db, &engine.mvcc, dbPath, slice(engine.aeadKey), engine.walCommittedOffset as u64)
     // Don't truncate WAL, just close handles to simulate crash right before WAL truncation!
     file_close(engine.walFd)
     file_close(engine.lockFd)
@@ -1201,24 +1201,20 @@ with open(corrupt_init_path, "w") as f:
     f.write(corrupt_init_code)
 subprocess.run([NOQERI_BIN, "run", corrupt_init_path], cwd=NOESQL_DIR, check=True)
 
-# Truncate active generation pages file halfway through row data
-with open(os.path.join(CORRUPT_SNAP_DB, "HEAD"), "r") as f:
-    active_gen = f.read().strip()
-gen_pages = os.path.join(CORRUPT_SNAP_DB, "versions", f"generation-{active_gen}.pages")
-assert os.path.exists(gen_pages), f"{gen_pages} must exist"
-orig_size = os.path.getsize(gen_pages)
-# Truncate to half the file size
-with open(gen_pages, "r+b") as f:
+# Truncate heap.pages file halfway through
+heap_pages = os.path.join(CORRUPT_SNAP_DB, "heap.pages")
+assert os.path.exists(heap_pages), f"{heap_pages} must exist"
+orig_size = os.path.getsize(heap_pages)
+with open(heap_pages, "r+b") as f:
     f.truncate(orig_size // 2)
 
 
-corrupt_read_code = """import "../Database/noesql_engine.noqeri"
+corrupt_read_code = """import "../Database/noesql_wal_engine.noqeri"
 
 function main(): void {
-    let db: NoeDatabaseState
-    noeEngineInit(&db, "corrupt_test")
-    let openRes: isize = noeDbOpenV3(&db, "tmp_corrupt_snap.noeql")
-    print("CORRUPTED_OPEN_RES:" + noeIntToString(openRes as i64))
+    let eng: NoeWalEngine
+    let openRes: isize = noeWalEngineOpen(&eng, "tmp_corrupt_snap.noeql")
+    print("CORRUPTED_OPEN_RES:" + intToString(openRes as i64))
 }
 main()
 """
@@ -1227,13 +1223,13 @@ with open(corrupt_read_path, "w") as f:
     f.write(corrupt_read_code)
 
 res_corrupt = subprocess.run([NOQERI_BIN, "run", corrupt_read_path], cwd=NOESQL_DIR, capture_output=True, text=True)
-print("Corrupted snapshot open output:\n", res_corrupt.stdout.strip())
+print("Corrupted heap.pages open output:\n", res_corrupt.stdout.strip())
 assert "CORRUPTED_OPEN_RES:" in res_corrupt.stdout
 status_val = int(res_corrupt.stdout.strip().split("CORRUPTED_OPEN_RES:")[1].split("\n")[0])
-assert status_val < 0, f"Expected negative error on truncated snapshot, got {status_val}"
-print("=> PASS: Truncated snapshot strictly fails closed with error status: " + str(status_val))
+assert status_val < 0, f"Expected negative error on truncated heap.pages, got {status_val}"
+print("=> PASS: Truncated heap.pages strictly fails closed with error status: " + str(status_val))
 
-# Sub-test 13B: Altered Byte / Bit-Flip Snapshot Corruption (Checksum Invariant)
+# Sub-test 13B: Altered Byte / Bit-Flip Heap Page Corruption (AEAD Poly1305 Invariant)
 BITFLIP_SNAP_DB = os.path.join(NOESQL_DIR, "tmp_bitflip_snap.noeql")
 if os.path.exists(BITFLIP_SNAP_DB): shutil.rmtree(BITFLIP_SNAP_DB, ignore_errors=True)
 bitflip_init_code = corrupt_init_code.replace("tmp_corrupt_snap.noeql", "tmp_bitflip_snap.noeql")
@@ -1242,13 +1238,11 @@ with open(bitflip_init_path, "w") as f:
     f.write(bitflip_init_code)
 subprocess.run([NOQERI_BIN, "run", bitflip_init_path], cwd=NOESQL_DIR, check=True)
 
-with open(os.path.join(BITFLIP_SNAP_DB, "HEAD"), "r") as f:
-    bf_gen = f.read().strip()
-bf_pages = os.path.join(BITFLIP_SNAP_DB, "versions", f"generation-{bf_gen}.pages")
+bf_pages = os.path.join(BITFLIP_SNAP_DB, "heap.pages")
 with open(bf_pages, "r+b") as f:
     bf_data = bytearray(f.read())
-    # Corrupt one byte inside table definition / row payload (without truncating)
-    bf_data[40] ^= 0xFF
+    # Corrupt one byte inside AEAD-encrypted heap page payload
+    bf_data[80] ^= 0xFF
     f.seek(0)
     f.write(bf_data)
 
@@ -1257,9 +1251,9 @@ bitflip_read_path = os.path.join(NOESQL_DIR, "tests", "tmp_bitflip_read.noqeri")
 with open(bitflip_read_path, "w") as f:
     f.write(bitflip_read_code)
 res_bf = subprocess.run([NOQERI_BIN, "run", bitflip_read_path], cwd=NOESQL_DIR, capture_output=True, text=True)
-print("Bitflip snapshot open output:\n", res_bf.stdout.strip())
-assert "CORRUPTED_OPEN_RES:-83" in res_bf.stdout, f"Expected -83 (Snapshot checksum failure), got {res_bf.stdout}"
-print("=> PASS: Bit-flipped / altered snapshot payload detected by SHA-256 checksum and rejected with -83!")
+print("Bitflip heap.pages open output:\n", res_bf.stdout.strip())
+assert "CORRUPTED_OPEN_RES:-601" in res_bf.stdout, f"Expected -601 (AEAD auth failure), got {res_bf.stdout}"
+print("=> PASS: Bit-flipped / altered heap.pages detected by AEAD Poly1305 and rejected with -601!")
 
 # Sub-test 13C: Snapshot Checksum Trailer Removed Entirely (Empty Database and Populated Database)
 EMPTY_SNAP_DB = os.path.join(NOESQL_DIR, "tmp_empty_snap.noeql")

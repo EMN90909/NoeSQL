@@ -19,7 +19,7 @@ fn main(): void {
     let engine: NoeWalEngine
     openRes: isize := noeWalEngineOpen(&engine, dbPath)
     assert_true(openRes == 0 as isize, "open wal engine")
-    assert_true(fs_exists(dbPath + "/HEAD"), "HEAD exists")
+    assert_true(fs_exists(dbPath + "/heap.pages"), "heap.pages exists")
     assert_true(fs_exists(dbPath + "/WAL.log"), "WAL.log exists")
 
     tIdx: isize := noeCreateTable(&engine.db, "inventory")
