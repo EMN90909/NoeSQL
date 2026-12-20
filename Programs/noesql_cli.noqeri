@@ -362,6 +362,17 @@ export fn noeCliBackup(srcPath: string, targetPath: string): isize {
         return -5 as isize
     }
 
+    if fs_exists(srcPath + "/MANIFEST.nqm") {
+        cpMf: isize := fs_copy_file_replace(srcPath + "/MANIFEST.nqm", stagingPath + "/MANIFEST.nqm")
+        if cpMf < 0 as isize {
+            print("[-] Failed to copy authenticated manifest")
+            file_unlock(engine.lockFd)
+            noeWalEngineClose(&engine)
+            fs_remove_tree(stagingPath)
+            return -5 as isize
+        }
+    }
+
     if fs_exists(srcPath + "/NOESQL.key") {
         cpKey: isize := fs_copy_file_replace(srcPath + "/NOESQL.key", stagingPath + "/NOESQL.key")
         if cpKey < 0 as isize {

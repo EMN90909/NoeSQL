@@ -335,3 +335,104 @@ export fn noeWalDecodeFrameAead(source: []u8, offset: usize, scratch: []u8, key:
     return 0 as isize
 }
 
+export fn noeWalHeaderV3Size(): usize { return 100 as usize }
+export fn noeWalFlagLineageAead(): u8 { return 3 as u8 }
+
+export fn noeWalEncodeFrameV3(target: []u8, key: []u8, kind: int, transaction: u64, sequence: u32,
+                               lsn: u64, tenantId: u32, streamTag: u32, prevHash: []u8,
+                               payload: []u8, outFrameHash: []u8): isize {
+    if kind < noeWalBegin() || kind > noeWalCommit() || transaction == 0 as u64 { return -1 as isize }
+    if len(payload) > noeWalMaximumImage() || len(payload) > 4294967295 as usize { return -2 as isize }
+    if len(target) < 100 as usize || len(payload) > len(target) - 100 as usize { return -3 as isize }
+    if len(key) < 32 as usize || len(prevHash) < 32 as usize { return -6 as isize }
+
+    target[0] = 78 as u8 target[1] = 87 as u8 target[2] = 65 as u8 target[3] = 76 as u8 // "NWAL"
+    noeWalPutNumber(target, 4 as usize, 2 as usize, 3 as u64) // Version 3 (Lineage + Domain AEAD)
+    target[6] = kind as u8
+    target[7] = noeWalFlagLineageAead()
+    noeWalPutNumber(target, 8 as usize, 8 as usize, transaction)
+    noeWalPutNumber(target, 16 as usize, 4 as usize, sequence as u64)
+    noeWalPutNumber(target, 20 as usize, 4 as usize, len(payload) as u64)
+    noeWalPutNumber(target, 24 as usize, 8 as usize, lsn)
+    noeWalPutNumber(target, 32 as usize, 4 as usize, tenantId as u64)
+    noeWalPutNumber(target, 36 as usize, 4 as usize, streamTag as u64)
+
+    pi: usize := 0 as usize
+    while pi < 32 as usize {
+        target[40 as usize + pi] = prevHash[pi]
+        pi = pi + 1 as usize
+    }
+
+    // Nonce: [lsn(8) | streamTag(4)]
+    noeWalPutNumber(target, 88 as usize, 8 as usize, lsn)
+    noeWalPutNumber(target, 96 as usize, 4 as usize, streamTag as u64)
+
+    let aad: []u8 = slice(&target[0], 72 as usize)
+    let nonce: []u8 = slice(&target[88], 12 as usize)
+    let tag: []u8 = slice(&target[72], 16 as usize)
+    let ct: []u8 = slice(&target[100], len(payload))
+    sRes: isize := noeAeadSeal(key, nonce, aad, payload, ct, tag)
+    if sRes != 0 as isize { return sRes }
+
+    totalLen: usize := 100 as usize + len(payload)
+    if len(outFrameHash) >= 32 as usize {
+        noeWalComputeSha256(&target[0], totalLen, &outFrameHash[0], 32 as usize)
+    }
+    return totalLen as isize
+}
+
+export fn noeWalDecodeFrameV3(source: []u8, offset: usize, key: []u8,
+                               expectedPrevHash: []u8, out: *NoeWalFrame,
+                               outLsn: *u64, outTenantId: *u32, outStreamTag: *u32,
+                               outPlaintext: []u8, outFrameHash: []u8): isize {
+    if out == null || offset > len(source) { return -1 as isize }
+    if len(source) - offset < 100 as usize { return 1 as isize }
+    if source[offset] != 78 as u8 || source[offset + 1 as usize] != 87 as u8 || source[offset + 2 as usize] != 65 as u8 || source[offset + 3 as usize] != 76 as u8 { return -2 as isize }
+    ver: u64 := noeWalGetNumber(source, offset + 4 as usize, 2 as usize)
+    flags: u8 := source[offset + 7 as usize]
+    if ver != 3 as u64 || flags != noeWalFlagLineageAead() { return -3 as isize }
+
+    size: usize := noeWalGetNumber(source, offset + 20 as usize, 4 as usize) as usize
+    if size > noeWalMaximumImage() { return -4 as isize }
+    if size > len(source) - offset - 100 as usize { return 1 as isize }
+    if len(key) < 32 as usize { return -6 as isize }
+    if size > len(outPlaintext) { return -5 as isize }
+
+    // Verify prev_hash chain continuity if provided
+    if len(expectedPrevHash) >= 32 as usize {
+        hi: usize := 0 as usize
+        while hi < 32 as usize {
+            if source[offset + 40 as usize + hi] != expectedPrevHash[hi] {
+                return -8 as isize // Broken lineage chain
+            }
+            hi = hi + 1 as usize
+        }
+    }
+
+    let aad: []u8 = slice(&source[offset], 72 as usize)
+    let tag: []u8 = slice(&source[offset + 72 as usize], 16 as usize)
+    let nonce: []u8 = slice(&source[offset + 88 as usize], 12 as usize)
+    let ct: []u8 = slice(&source[offset + 100 as usize], size)
+    let pt: []u8 = slice(&outPlaintext[0], size)
+    if noeAeadOpen(key, nonce, aad, ct, tag, pt) != 0 as isize {
+        return -7 as isize
+    }
+
+    out.kind = source[offset + 6 as usize] as int
+    out.transaction = noeWalGetNumber(source, offset + 8 as usize, 8 as usize)
+    out.sequence = noeWalGetNumber(source, offset + 16 as usize, 4 as usize) as u32
+    out.payloadStart = offset + 100 as usize
+    out.payloadSize = size
+    out.end = offset + 100 as usize + size
+
+    if outLsn != null { *outLsn = noeWalGetNumber(source, offset + 24 as usize, 8 as usize) }
+    if outTenantId != null { *outTenantId = noeWalGetNumber(source, offset + 32 as usize, 4 as usize) as u32 }
+    if outStreamTag != null { *outStreamTag = noeWalGetNumber(source, offset + 36 as usize, 4 as usize) as u32 }
+
+    if len(outFrameHash) >= 32 as usize {
+        noeWalComputeSha256(&source[offset], 100 as usize + size, &outFrameHash[0], 32 as usize)
+    }
+    return 0 as isize
+}
+
+

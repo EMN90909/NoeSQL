@@ -47,7 +47,7 @@ jobs:
       - name: Install Build Tools & Database Clients
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake python3 python3-pip
+          sudo apt-get install -y build-essential cmake python3 python3-pip strace
           python3 -m pip install --break-system-packages duckdb psycopg2-binary
 
       - name: Install & Start SurrealDB (if service not listening)

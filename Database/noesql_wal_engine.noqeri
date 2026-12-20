@@ -5,6 +5,7 @@ import "noesql_dual.noqeri"
 import "noesql_wal.noqeri"
 import "noesql_aead.noqeri"
 import "noesql_heap_mvcc.noqeri"
+import "noesql_manifest.noqeri"
 import "noesql_btree.noqeri"
 import "../../Noqeri/Lib/std/file.noqeri"
 import "../../Noqeri/Lib/std/fs.noqeri"
@@ -30,6 +31,7 @@ struct NoeWalEngine {
     lastReturningValues: [NoeRowCell; 16]
     db: NoeDatabaseState
     mvcc: NoeHeapMvccStore
+    manifest: NoeAuthManifest
     dbPath: string
     walFd: usize
     lockFd: usize
@@ -48,6 +50,11 @@ struct NoeWalEngine {
     lastMaintenanceStatus: isize
     aeadKey: [u8; 32]
     aeadEnabled: bool
+    tenantId: u32
+    walLsn: u64
+    walChainHash: [u8; 32]
+    groupCommitBatch: usize
+    pendingSyncCount: usize
 }
 
 fn noeWalEncodeString(s: string, out: []u8): usize {
@@ -75,6 +82,46 @@ export fn noeWalEngineSetKey(engine: *NoeWalEngine, key: []u8): isize {
         i = i + 1 as usize
     }
     engine.aeadEnabled = true
+    return 0 as isize
+}
+
+export fn noeWalEngineSetTenant(engine: *NoeWalEngine, tenantId: u32): void {
+    if engine == null || tenantId == 0 as u32 { return }
+    engine.tenantId = tenantId
+}
+
+export fn noeWalEngineSetGroupCommit(engine: *NoeWalEngine, batchSize: usize): void {
+    if engine == null { return }
+    if batchSize == 0 as usize {
+        engine.groupCommitBatch = 1 as usize
+    } else {
+        engine.groupCommitBatch = batchSize
+    }
+}
+
+export fn noeWalEngineFlushGroup(engine: *NoeWalEngine): isize {
+    if engine == null || !engine.walOpen || engine.walFd == 0 as usize { return 0 as isize }
+    if engine.pendingSyncCount > 0 as usize {
+        sRes: isize := file_sync(engine.walFd)
+        if sRes < 0 as isize { return sRes }
+        engine.pendingSyncCount = 0 as usize
+    }
+    return 0 as isize
+}
+
+export fn noeWalEngineRotateKek(engine: *NoeWalEngine, oldKek: []u8, newKek: []u8): isize {
+    if engine == null || len(oldKek) < 32 as usize || len(newKek) < 32 as usize { return -1 as isize }
+    rRes: isize := noeManifestRotateKek(&engine.manifest, oldKek, newKek)
+    if rRes != 0 as isize { return rRes }
+    if engine.dbPath != "" {
+        sRes: isize := noeManifestSave(&engine.manifest, newKek, engine.dbPath + "/MANIFEST.nqm")
+        if sRes != 0 as isize { return sRes }
+    }
+    i: usize := 0 as usize
+    while i < 32 as usize {
+        engine.aeadKey[i] = newKek[i]
+        i = i + 1 as usize
+    }
     return 0 as isize
 }
 
@@ -128,6 +175,12 @@ export fn noeWalEngineInit(engine: *NoeWalEngine): void {
     engine.heapEpoch = 0 as u64
     engine.lastMaintenanceStatus = 0 as isize
     engine.aeadEnabled = true
+    engine.tenantId = 1 as u32
+    engine.walLsn = 0 as u64
+    engine.groupCommitBatch = 1 as usize
+    engine.pendingSyncCount = 0 as usize
+    chi: usize := 0 as usize
+    while chi < 32 as usize { engine.walChainHash[chi] = 0 as u8 chi = chi + 1 as usize }
     noeMvccInit(&engine.mvcc)
     noeBTreeInit(&engine.primaryIndex)
 }
@@ -1493,6 +1546,49 @@ fn noeWalEngineOpenMode(engine: *NoeWalEngine, path: string, allowCreate: bool):
         }
         engine.heapEpoch = engine.mvcc.writeEpoch
         engine.lastTxId = engine.db.lastTxId
+        if fs_exists(path + "/MANIFEST.nqm") {
+            mLoadRes: isize := noeManifestLoad(&engine.manifest, slice(engine.aeadKey), path + "/MANIFEST.nqm")
+            if mLoadRes != 0 as isize {
+                file_unlock(engine.lockFd)
+                file_close(engine.lockFd)
+                return mLoadRes
+            }
+            if engine.heapEpoch < engine.manifest.epoch {
+                file_unlock(engine.lockFd)
+                file_close(engine.lockFd)
+                return noeManifestErrRollback()
+            }
+            if engine.heapEpoch > engine.manifest.epoch + 1 as u64 {
+                file_unlock(engine.lockFd)
+                file_close(engine.lockFd)
+                return noeManifestErrChainBroken()
+            }
+            if engine.heapEpoch == engine.manifest.epoch {
+                let actualRoot: [u8; 32]
+                if noeComputeFileSha256(heapPath, slice(actualRoot)) != 0 as isize {
+                    file_unlock(engine.lockFd)
+                    file_close(engine.lockFd)
+                    return noeManifestErrChainBroken()
+                }
+                ri: usize := 0 as usize
+                while ri < 32 as usize {
+                    if actualRoot[ri] != engine.manifest.rootHash[ri] {
+                        file_unlock(engine.lockFd)
+                        file_close(engine.lockFd)
+                        return noeManifestErrChainBroken()
+                    }
+                    ri = ri + 1 as usize
+                }
+            }
+            engine.walLsn = engine.manifest.walLsnHigh
+            hi: usize := 0 as usize
+            while hi < 32 as usize { engine.walChainHash[hi] = engine.manifest.walHashHigh[hi] hi = hi + 1 as usize }
+        } else {
+            noeManifestInit(&engine.manifest, slice(engine.aeadKey))
+            engine.manifest.epoch = engine.heapEpoch
+            let tmpDek: [u8; 32]
+            noeManifestGetOrCreateDek(&engine.manifest, slice(engine.aeadKey), engine.tenantId, slice(tmpDek))
+        }
     } else if fs_exists(path + "/HEAD") {
         openStatus: isize := noeDbOpenV3(&engine.db, path)
         if openStatus != 0 as isize {
@@ -1512,6 +1608,17 @@ fn noeWalEngineOpenMode(engine: *NoeWalEngine, path: string, allowCreate: bool):
         }
         engine.heapEpoch = engine.mvcc.writeEpoch
         engine.lastTxId = 0 as u64
+        noeManifestInit(&engine.manifest, slice(engine.aeadKey))
+        engine.manifest.epoch = engine.heapEpoch
+        let tmpDek: [u8; 32]
+        noeManifestGetOrCreateDek(&engine.manifest, slice(engine.aeadKey), engine.tenantId, slice(tmpDek))
+        noeComputeFileSha256(heapPath, slice(engine.manifest.rootHash))
+        mSaveRes: isize := noeManifestSave(&engine.manifest, slice(engine.aeadKey), path + "/MANIFEST.nqm")
+        if mSaveRes != 0 as isize {
+            file_unlock(engine.lockFd)
+            file_close(engine.lockFd)
+            return mSaveRes
+        }
     }
 
     // 4. Under exclusive lock: replay WAL
@@ -1669,6 +1776,10 @@ export fn noeWalEngineEnableDual(engine: *NoeWalEngine): isize {
         status = noeHeapPagesSave(&engine.db, &engine.mvcc, engine.dbPath, slice(engine.aeadKey), engine.walCommittedOffset as u64)
         if status == 0 as isize {
             engine.heapEpoch = engine.mvcc.writeEpoch
+            engine.manifest.epoch = engine.heapEpoch
+            noeComputeFileSha256(engine.dbPath + "/heap.pages", slice(engine.manifest.rootHash))
+            status = noeManifestSave(&engine.manifest, slice(engine.aeadKey), engine.dbPath + "/MANIFEST.nqm")
+            if status != 0 as isize { engine.walOpen = false }
         } else {
             engine.walOpen = false
         }
@@ -1926,12 +2037,19 @@ export fn noeWalEngineCommit(engine: *NoeWalEngine, tx: *NoeWalTx): isize {
     }
     engine.walBytesWritten = engine.walBytesWritten + frameLen as usize
 
-    // Durability sync barrier: sequential fsync on WAL log file descriptor
+    // Durability sync barrier: sequential fsync on WAL log descriptor (or group commit batch)
     syncRes: isize := 0 as isize
     if fs_exists(engine.dbPath + "/.noesql_testing_faults_enabled") && fs_exists(engine.dbPath + "/FAULT_COMMIT_SYNC_FAIL.flag") {
         syncRes = -18 as isize
-    } else {
+    } else if engine.groupCommitBatch <= 1 as usize {
         syncRes = file_sync(engine.walFd)
+        engine.pendingSyncCount = 0 as usize
+    } else {
+        engine.pendingSyncCount = engine.pendingSyncCount + 1 as usize
+        if engine.pendingSyncCount >= engine.groupCommitBatch {
+            syncRes = file_sync(engine.walFd)
+            engine.pendingSyncCount = 0 as usize
+        }
     }
     if syncRes < 0 as isize {
         tx.inProgress = false
@@ -1939,6 +2057,18 @@ export fn noeWalEngineCommit(engine: *NoeWalEngine, tx: *NoeWalTx): isize {
         file_unlock(engine.lockFd)
         return -18 as isize
     }
+
+    // Advance LSN lineage chain & hot-WAL stream byte counter
+    engine.walLsn = engine.walLsn + 1 as u64
+    engine.manifest.walHotBytes = engine.manifest.walHotBytes + frameLen as u64
+    let linkBuf: [u8; 64]
+    li: usize := 0 as usize
+    while li < 32 as usize {
+        linkBuf[li] = engine.walChainHash[li]
+        linkBuf[32 as usize + li] = tx.imageDigest[li]
+        li = li + 1 as usize
+    }
+    noeWalComputeSha256(&linkBuf[0], 64 as usize, &engine.walChainHash[0], 32 as usize)
 
     // Commit MVCC tuple versions after WAL durability barrier
     noeMvccCommitTx(&engine.mvcc, tx.txId)
@@ -2036,17 +2166,35 @@ export fn noeWalEngineCheckpointLocked(engine: *NoeWalEngine, keepLocked: bool):
         return refRes // PROHIBIT checkpointing if refresh/replay failed!
     }
 
-    // 3. Persist current lastTxId into heap state and vacuum dead MVCC tuple versions
+    // 3. Persist current lastTxId into heap state and vacuum dead MVCC tuple versions (throttled GC stream)
     engine.db.lastTxId = engine.lastTxId
-    noeMvccVacuum(&engine.mvcc, engine.lastTxId + 1 as u64)
+    reclaimed: usize := noeMvccVacuum(&engine.mvcc, engine.lastTxId + 1 as u64)
+    engine.manifest.gcRewriteBytes = engine.manifest.gcRewriteBytes + (reclaimed as u64) * 64 as u64
 
-    // 4. Flush dirty heap & MVCC pages in-place to AEAD-encrypted heap.pages
+    // 4. Flush dirty heap & MVCC pages in-place to AEAD-encrypted heap.pages (cold extent stream)
     saveRes: isize := noeHeapPagesSave(&engine.db, &engine.mvcc, engine.dbPath, slice(engine.aeadKey), engine.walCommittedOffset as u64)
     if saveRes != 0 as isize {
         file_unlock(engine.lockFd)
         return saveRes
     }
     engine.heapEpoch = engine.mvcc.writeEpoch
+    heapSz: isize := fs_file_size(engine.dbPath + "/heap.pages")
+    if heapSz > 0 as isize {
+        engine.manifest.coldExtentBytes = engine.manifest.coldExtentBytes + heapSz as u64
+    }
+    engine.manifest.epoch = engine.heapEpoch
+    engine.manifest.walLsnHigh = engine.walLsn
+    hi: usize := 0 as usize
+    while hi < 32 as usize {
+        engine.manifest.walHashHigh[hi] = engine.walChainHash[hi]
+        hi = hi + 1 as usize
+    }
+    noeComputeFileSha256(engine.dbPath + "/heap.pages", slice(engine.manifest.rootHash))
+    mSaveRes: isize := noeManifestSave(&engine.manifest, slice(engine.aeadKey), engine.dbPath + "/MANIFEST.nqm")
+    if mSaveRes != 0 as isize {
+        file_unlock(engine.lockFd)
+        return mSaveRes
+    }
 
     // Heap integrity & AEAD authentication check before WAL retirement
     let verifyDb: NoeDatabaseState
@@ -2179,6 +2327,7 @@ export fn noeWalEngineClose(engine: *NoeWalEngine): isize {
     if engine == null { return 0 as isize }
     cpStatus: isize := 0 as isize
     if engine.walOpen {
+        noeWalEngineFlushGroup(engine)
         cpStatus = noeWalEngineCheckpoint(engine)
     }
     if engine.walFd != 0 as usize {

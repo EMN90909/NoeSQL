@@ -1,0 +1,65 @@
+import "../Database/noesql_wal_engine.noqeri"
+
+fn main(): void {
+    dbPath: string := "/tmp/bench_crash.noeql"
+
+    if fs_exists("/tmp/bench_crash_phase_init") {
+        fs_remove_tree(dbPath)
+        fs_remove(dbPath + ".lck")
+        let eng: NoeWalEngine
+        if noeWalEngineOpen(&eng, dbPath) != 0 as isize { print("CRASH_INIT_FAIL") return }
+        tIdx: isize := noeCreateTable(&eng.db, "items")
+        noeAddField(&eng.db, tIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
+        noeAddField(&eng.db, tIdx as usize, "val", noeTypeInt(), true, false, false, false, "")
+        i: usize := 0 as usize
+        while i < 25 as usize {
+            let tx: NoeWalTx
+            if noeWalEngineBegin(&eng, &tx) != 0 as isize { print("CRASH_BEGIN_FAIL") return }
+            if noeWalEngineExecute(&eng, &tx, "items add { val: " + intToString((i * 10 as usize) as i64) + " }") != 0 as isize { print("CRASH_EXEC_FAIL") return }
+            if noeWalEngineCommit(&eng, &tx) != 0 as isize { print("CRASH_COMMIT_FAIL") return }
+            i = i + 1 as usize
+        }
+        noeWalEngineClose(&eng)
+        print("CRASH_INIT_OK:rows=25")
+        return
+    }
+
+    if fs_exists("/tmp/bench_crash_phase_ckpt") {
+        let eng: NoeWalEngine
+        if noeWalEngineOpen(&eng, dbPath) != 0 as isize { print("CRASH_CKPT_OPEN_FAIL") return }
+        i: usize := 25 as usize
+        while i < 30 as usize {
+            let tx: NoeWalTx
+            if noeWalEngineBegin(&eng, &tx) != 0 as isize { print("CRASH_BEGIN2_FAIL") return }
+            if noeWalEngineExecute(&eng, &tx, "items add { val: " + intToString((i * 10 as usize) as i64) + " }") != 0 as isize { print("CRASH_EXEC2_FAIL") return }
+            if noeWalEngineCommit(&eng, &tx) != 0 as isize { print("CRASH_COMMIT2_FAIL") return }
+            i = i + 1 as usize
+        }
+        f1: isize := file_open_create(dbPath + "/.noesql_testing_faults_enabled")
+        if file_handle_valid(f1) { file_close(f1 as usize) }
+        f2: isize := file_open_create(dbPath + "/FAULT_CHECKPOINT_KILL.flag")
+        if file_handle_valid(f2) { file_close(f2 as usize) }
+        noeWalEngineCheckpoint(&eng)
+        print("CRASH_CKPT_FINISHED_UNEXPECTEDLY")
+        return
+    }
+
+    // verify phase
+    fs_remove(dbPath + "/FAULT_CHECKPOINT_KILL.flag")
+    fs_remove(dbPath + "/SNAPSHOT_PUBLISHED.marker")
+    fs_remove(dbPath + "/.noesql_testing_faults_enabled")
+    let eng: NoeWalEngine
+    openRes: isize := noeWalEngineOpenCanonical(&eng, dbPath, false)
+    if openRes != 0 as isize {
+        print("CRASH_VERIFY_OPEN_FAIL:" + intToString(openRes as i64))
+        return
+    }
+    rowCount: usize := 0 as usize
+    if eng.db.tableCount > 0 as usize {
+        rowCount = eng.db.tables[0].rowCount
+    }
+    noeWalEngineClose(&eng)
+    print("CRASH_VERIFY_OK:rows=" + intToString(rowCount as i64) + ":epoch=" + intToString(eng.heapEpoch as i64))
+}
+
+main()

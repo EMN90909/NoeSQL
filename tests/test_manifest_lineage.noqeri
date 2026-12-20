@@ -1,0 +1,122 @@
+import "../Database/noesql_wal_engine.noqeri"
+
+fn assert_m(cond: bool, msg: string): void {
+    if !cond {
+        print("FAIL: " + msg)
+        let trap: *u8 = 0 as *u8
+        print(trap[0])
+    }
+}
+
+fn main(): void {
+    dbPath: string := "tests/tmp_manifest_db.noeql"
+    bundlePath: string := "tests/tmp_manifest_bundle.noeql"
+    restoredPath: string := "tests/tmp_manifest_restored.noeql"
+    fs_remove_tree(dbPath)
+    fs_remove(dbPath + ".lck")
+    fs_remove_tree(bundlePath)
+    fs_remove_tree(restoredPath)
+    fs_remove(restoredPath + ".lck")
+
+    // 1. Test v3 Lineage-Chained Domain-Separated AEAD WAL Framing
+    let walKey: [u8; 32]
+    ki: usize := 0 as usize
+    while ki < 32 as usize { walKey[ki] = (ki + 10 as usize) as u8 ki = ki + 1 as usize }
+    let prevHash: [u8; 32]
+    let hash1: [u8; 32]
+    let hash2: [u8; 32]
+    zi: usize := 0 as usize
+    while zi < 32 as usize { prevHash[zi] = 0 as u8 zi = zi + 1 as usize }
+
+    let p1: [u8; 32]
+    pLen1: usize := stringToBytes("orders add { amount: 111 }", &p1[0], 32 as usize)
+    let f1: [u8; 256]
+    f1Len: isize := noeWalEncodeFrameV3(slice(f1), slice(walKey), noeWalImage(), 1 as u64, 1 as u32,
+        1 as u64, 7 as u32, noeStreamWalHot(), slice(prevHash), slice(&p1[0], pLen1), slice(hash1))
+    assert_m(f1Len == (100 as usize + pLen1) as isize, "v3 frame 1 encoded")
+
+    let p2: [u8; 32]
+    pLen2: usize := stringToBytes("orders add { amount: 222 }", &p2[0], 32 as usize)
+    let f2: [u8; 256]
+    f2Len: isize := noeWalEncodeFrameV3(slice(f2), slice(walKey), noeWalImage(), 2 as u64, 1 as u32,
+        2 as u64, 7 as u32, noeStreamWalHot(), slice(hash1), slice(&p2[0], pLen2), slice(hash2))
+    assert_m(f2Len == (100 as usize + pLen2) as isize, "v3 frame 2 chained")
+
+    let decOut: NoeWalFrame
+    let decLsn: u64 = 0 as u64
+    let decTid: u32 = 0 as u32
+    let decTag: u32 = 0 as u32
+    let decPt: [u8; 64]
+    let decHash: [u8; 32]
+    d1: isize := noeWalDecodeFrameV3(slice(&f1[0], f1Len as usize), 0 as usize, slice(walKey), slice(prevHash), &decOut, &decLsn, &decTid, &decTag, slice(decPt), slice(decHash))
+    assert_m(d1 == 0 as isize && decLsn == 1 as u64 && decTid == 7 as u32 && decTag == noeStreamWalHot(), "v3 decode 1 ok")
+    d2: isize := noeWalDecodeFrameV3(slice(&f2[0], f2Len as usize), 0 as usize, slice(walKey), slice(decHash), &decOut, &decLsn, &decTid, &decTag, slice(decPt), slice(decHash))
+    assert_m(d2 == 0 as isize && decLsn == 2 as u64, "v3 decode 2 chained ok")
+
+    // Verify broken prevHash fails with -8
+    dBroken: isize := noeWalDecodeFrameV3(slice(&f2[0], f2Len as usize), 0 as usize, slice(walKey), slice(prevHash), &decOut, &decLsn, &decTid, &decTag, slice(decPt), slice(decHash))
+    assert_m(dBroken == -8 as isize, "v3 broken chain rejected with -8")
+
+    // Verify tenant_id tampering in header fails AEAD auth with -7
+    f2[32] = (f2[32] ^ 1 as u8)
+    dTamper: isize := noeWalDecodeFrameV3(slice(&f2[0], f2Len as usize), 0 as usize, slice(walKey), slice(hash1), &decOut, &decLsn, &decTid, &decTag, slice(decPt), slice(decHash))
+    assert_m(dTamper == -7 as isize, "v3 tenant swap rejected with -7")
+
+    // 2. Test Engine Open, Per-Tenant DEKs, Group Commit, and Checkpoint Manifest
+    let eng: NoeWalEngine
+    assert_m(noeWalEngineOpen(&eng, dbPath) == 0 as isize, "open engine with manifest")
+    noeWalEngineSetGroupCommit(&eng, 2 as usize)
+    tIdx: isize := noeCreateTable(&eng.db, "ledger")
+    noeAddField(&eng.db, tIdx as usize, "id", noeTypeInt(), true, true, true, true, "")
+    noeAddField(&eng.db, tIdx as usize, "val", noeTypeInt(), true, false, false, false, "")
+
+    let tx: NoeWalTx
+    assert_m(noeWalEngineBegin(&eng, &tx) == 0 as isize, "begin tx")
+    assert_m(noeWalEngineExecute(&eng, &tx, "ledger add { val: 42 }") == 0 as isize, "exec tx")
+    assert_m(noeWalEngineCommit(&eng, &tx) == 0 as isize, "commit tx")
+    assert_m(eng.walLsn == 1 as u64, "walLsn incremented")
+    assert_m(eng.manifest.walHotBytes > 0 as u64, "walHotBytes tracked")
+
+    // Create DEK for tenant 7
+    let dek7: [u8; 32]
+    assert_m(noeManifestGetOrCreateDek(&eng.manifest, slice(eng.aeadKey), 7 as u32, slice(dek7)) == 0 as isize, "create tenant 7 DEK")
+    assert_m(noeWalEngineCheckpoint(&eng) == 0 as isize, "checkpoint writes MANIFEST.nqm")
+    assert_m(eng.manifest.coldExtentBytes > 0 as u64, "coldExtentBytes tracked")
+
+    // 3. Test O(tenants) KEK Rotation without rewriting segments
+    let oldKek: [u8; 32]
+    i: usize := 0 as usize
+    while i < 32 as usize { oldKek[i] = eng.aeadKey[i] i = i + 1 as usize }
+    let newKek: [u8; 32]
+    let newSeed: [u8; 32]
+    newSeedLen: usize := stringToBytes("new-master-kek-2026", &newSeed[0], 32 as usize)
+    noeAeadDeriveKeyFromSeed(slice(&newSeed[0], newSeedLen), slice(newKek))
+    assert_m(noeWalEngineRotateKek(&eng, slice(oldKek), slice(newKek)) == 0 as isize, "rotate KEK succeeds")
+
+    let dek7After: [u8; 32]
+    assert_m(noeManifestGetOrCreateDek(&eng.manifest, slice(newKek), 7 as u32, slice(dek7After)) == 0 as isize, "unwrap tenant 7 DEK under newKek")
+    di: usize := 0 as usize
+    while di < 32 as usize {
+        assert_m(dek7[di] == dek7After[di], "DEK preserved across KEK rotation")
+        di = di + 1 as usize
+    }
+
+    // Old KEK must fail loudly (-605)
+    let badLoad: NoeAuthManifest
+    assert_m(noeManifestLoad(&badLoad, slice(oldKek), dbPath + "/MANIFEST.nqm") == noeManifestErrMissingKek(), "old KEK rejected loudly (-605)")
+
+    // 4. Test Verifiable Export Bundle + Restore Missing-KEK Failure
+    noeWalEngineClose(&eng)
+    assert_m(noeBundleExport(dbPath, bundlePath, slice(newKek)) == 0 as isize, "bundle export succeeds")
+    assert_m(noeBundleVerifyAndRestore(bundlePath, restoredPath, slice(oldKek)) == noeManifestErrMissingKek(), "restore refuses missing/wrong KEK loudly (-605)")
+    assert_m(noeBundleVerifyAndRestore(bundlePath, restoredPath, slice(newKek)) == 0 as isize, "restore succeeds with valid wrapping KEK")
+
+    fs_remove_tree(dbPath)
+    fs_remove(dbPath + ".lck")
+    fs_remove_tree(bundlePath)
+    fs_remove_tree(restoredPath)
+    fs_remove(restoredPath + ".lck")
+    print("MANIFEST_LINEAGE_ALL_PASS")
+}
+
+main()

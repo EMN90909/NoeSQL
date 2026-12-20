@@ -1,0 +1,539 @@
+import "noesql_aead.noqeri"
+import "../../Noqeri/Lib/std/file.noqeri"
+import "../../Noqeri/Lib/std/fs.noqeri"
+
+// ============================================================================
+// NoeSQL Unified Authenticated Manifests, Per-Tenant DEKs & Stream Tagging
+// ============================================================================
+
+// Write-Class Stream Tags (for foreground WAL vs cold extent vs GC isolation)
+export fn noeStreamWalHot(): u32 { return 1 as u32 }
+export fn noeStreamHeapHot(): u32 { return 2 as u32 }
+export fn noeStreamHeapCold(): u32 { return 3 as u32 }
+export fn noeStreamGcRewrite(): u32 { return 4 as u32 }
+export fn noeStreamBundle(): u32 { return 5 as u32 }
+
+// Manifest & Lineage Error Codes
+export fn noeManifestErrAuthFailed(): isize { return -602 as isize }
+export fn noeManifestErrChainBroken(): isize { return -603 as isize }
+export fn noeManifestErrRollback(): isize { return -604 as isize }
+export fn noeManifestErrMissingKek(): isize { return -605 as isize }
+
+struct NoeTenantDekEntry {
+    active: bool
+    tenantId: u32
+    keyEpoch: u32
+    wrappedDek: [u8; 32]
+    wrapNonce: [u8; 12]
+    wrapTag: [u8; 16]
+}
+
+struct NoeAuthManifest {
+    epoch: u64
+    walLsnHigh: u64
+    walHashHigh: [u8; 32]
+    rootHash: [u8; 32]
+    kekFingerprint: [u8; 8]
+    tenantCount: usize
+    tenants: [NoeTenantDekEntry; 16]
+    walHotBytes: u64
+    coldExtentBytes: u64
+    gcRewriteBytes: u64
+}
+
+fn noeMfWriteU32LE(buf: []u8, off: usize, v: u32): void {
+    buf[off] = (v & 255 as u32) as u8
+    buf[off + 1 as usize] = ((v >> 8 as u32) & 255 as u32) as u8
+    buf[off + 2 as usize] = ((v >> 16 as u32) & 255 as u32) as u8
+    buf[off + 3 as usize] = ((v >> 24 as u32) & 255 as u32) as u8
+}
+
+fn noeMfReadU32LE(buf: []u8, off: usize): u32 {
+    return (buf[off] as u32) |
+           ((buf[off + 1 as usize] as u32) << 8 as u32) |
+           ((buf[off + 2 as usize] as u32) << 16 as u32) |
+           ((buf[off + 3 as usize] as u32) << 24 as u32)
+}
+
+fn noeMfWriteU64LE(buf: []u8, off: usize, v: u64): void {
+    i: usize := 0 as usize
+    while i < 8 as usize {
+        buf[off + i] = ((v >> (i * 8 as usize) as u64) & 255 as u64) as u8
+        i = i + 1 as usize
+    }
+}
+
+fn noeMfReadU64LE(buf: []u8, off: usize): u64 {
+    res: u64 := 0 as u64
+    i: usize := 0 as usize
+    while i < 8 as usize {
+        res = res | ((buf[off + i] as u64) << (i * 8 as usize) as u64)
+        i = i + 1 as usize
+    }
+    return res
+}
+
+// Domain-Separated 24-byte AAD: [tenantId(4) | streamType(4) | epoch(8) | seqOrPageId(8)]
+export fn noeAeadBuildDomainAad(tenantId: u32, streamType: u32, epoch: u64, seqOrPageId: u64, outAad: []u8): void {
+    if len(outAad) < 24 as usize { return }
+    noeMfWriteU32LE(outAad, 0 as usize, tenantId)
+    noeMfWriteU32LE(outAad, 4 as usize, streamType)
+    noeMfWriteU64LE(outAad, 8 as usize, epoch)
+    noeMfWriteU64LE(outAad, 16 as usize, seqOrPageId)
+}
+
+export fn noeKekFingerprint(kek: []u8, outFp: []u8): void {
+    if len(kek) < 32 as usize || len(outFp) < 8 as usize { return }
+    let buf: [u8; 48]
+    // "NOEKFP1:" = 78, 79, 69, 75, 70, 80, 49, 58
+    buf[0] = 78 as u8 buf[1] = 79 as u8 buf[2] = 69 as u8 buf[3] = 75 as u8
+    buf[4] = 70 as u8 buf[5] = 80 as u8 buf[6] = 49 as u8 buf[7] = 58 as u8
+    i: usize := 0 as usize
+    while i < 32 as usize { buf[8 as usize + i] = kek[i] i = i + 1 as usize }
+    let dig: [u8; 32]
+    noeHostSha256(&buf[0], 40 as usize, &dig[0], 32 as usize)
+    j: usize := 0 as usize
+    while j < 8 as usize { outFp[j] = dig[j] j = j + 1 as usize }
+}
+
+export fn noeManifestDeriveMacKey(kek: []u8, outMacKey: []u8): void {
+    if len(kek) < 32 as usize || len(outMacKey) < 32 as usize { return }
+    let buf: [u8; 48]
+    // "NOEMAC1:" = 78, 79, 69, 77, 65, 67, 49, 58
+    buf[0] = 78 as u8 buf[1] = 79 as u8 buf[2] = 69 as u8 buf[3] = 77 as u8
+    buf[4] = 65 as u8 buf[5] = 67 as u8 buf[6] = 49 as u8 buf[7] = 58 as u8
+    i: usize := 0 as usize
+    while i < 32 as usize { buf[8 as usize + i] = kek[i] i = i + 1 as usize }
+    noeHostSha256(&buf[0], 40 as usize, &outMacKey[0], 32 as usize)
+}
+
+export fn noeManifestInit(m: *NoeAuthManifest, kek: []u8): void {
+    if m == null { return }
+    m.epoch = 0 as u64
+    m.walLsnHigh = 0 as u64
+    m.tenantCount = 0 as usize
+    m.walHotBytes = 0 as u64
+    m.coldExtentBytes = 0 as u64
+    m.gcRewriteBytes = 0 as u64
+    i: usize := 0 as usize
+    while i < 32 as usize {
+        m.walHashHigh[i] = 0 as u8
+        m.rootHash[i] = 0 as u8
+        i = i + 1 as usize
+    }
+    ti: usize := 0 as usize
+    while ti < 16 as usize {
+        m.tenants[ti].active = false
+        m.tenants[ti].tenantId = 0 as u32
+        m.tenants[ti].keyEpoch = 0 as u32
+        ti = ti + 1 as usize
+    }
+    if len(kek) >= 32 as usize {
+        noeKekFingerprint(kek, slice(m.kekFingerprint))
+    }
+}
+
+fn noeDeriveInitialTenantDek(kek: []u8, tenantId: u32, keyEpoch: u32, outDek: []u8): void {
+    let seed: [u8; 48]
+    // "NOEDEK1:"
+    seed[0] = 78 as u8 seed[1] = 79 as u8 seed[2] = 69 as u8 seed[3] = 68 as u8
+    seed[4] = 69 as u8 seed[5] = 75 as u8 seed[6] = 49 as u8 seed[7] = 58 as u8
+    i: usize := 0 as usize
+    while i < 32 as usize { seed[8 as usize + i] = kek[i] i = i + 1 as usize }
+    noeMfWriteU32LE(slice(seed), 40 as usize, tenantId)
+    noeMfWriteU32LE(slice(seed), 44 as usize, keyEpoch)
+    noeHostSha256(&seed[0], 48 as usize, &outDek[0], 32 as usize)
+}
+
+fn noeWrapTenantDek(kek: []u8, entry: *NoeTenantDekEntry, plainDek: []u8): isize {
+    let aad: [u8; 24]
+    noeAeadBuildDomainAad(entry.tenantId, noeStreamBundle(), entry.keyEpoch as u64, 0 as u64, slice(aad))
+    let nonce: [u8; 12]
+    noeMfWriteU32LE(slice(nonce), 0 as usize, entry.tenantId)
+    noeMfWriteU32LE(slice(nonce), 4 as usize, entry.keyEpoch)
+    noeMfWriteU32LE(slice(nonce), 8 as usize, 1145391937 as u32) // "DEKA"
+    ni: usize := 0 as usize
+    while ni < 12 as usize { entry.wrapNonce[ni] = nonce[ni] ni = ni + 1 as usize }
+    return noeAeadSeal(kek, slice(entry.wrapNonce), slice(aad), plainDek, slice(entry.wrappedDek), slice(entry.wrapTag))
+}
+
+fn noeUnwrapTenantDek(kek: []u8, entry: *NoeTenantDekEntry, outDek: []u8): isize {
+    let aad: [u8; 24]
+    noeAeadBuildDomainAad(entry.tenantId, noeStreamBundle(), entry.keyEpoch as u64, 0 as u64, slice(aad))
+    return noeAeadOpen(kek, slice(entry.wrapNonce), slice(aad), slice(entry.wrappedDek), slice(entry.wrapTag), outDek)
+}
+
+export fn noeManifestGetOrCreateDek(m: *NoeAuthManifest, kek: []u8, tenantId: u32, outDek: []u8): isize {
+    if m == null || len(kek) < 32 as usize || len(outDek) < 32 as usize { return -1 as isize }
+    let fp: [u8; 8]
+    noeKekFingerprint(kek, slice(fp))
+    fpMismatch: bool := false
+    fpi: usize := 0 as usize
+    while fpi < 8 as usize {
+        if m.kekFingerprint[fpi] != fp[fpi] { fpMismatch = true }
+        fpi = fpi + 1 as usize
+    }
+    if m.tenantCount > 0 as usize && fpMismatch {
+        return noeManifestErrMissingKek()
+    }
+
+    i: usize := 0 as usize
+    while i < m.tenantCount {
+        if m.tenants[i].active && m.tenants[i].tenantId == tenantId {
+            return noeUnwrapTenantDek(kek, &m.tenants[i], outDek)
+        }
+        i = i + 1 as usize
+    }
+
+    if m.tenantCount >= 16 as usize { return -42 as isize }
+    idx: usize := m.tenantCount
+    m.tenants[idx].active = true
+    m.tenants[idx].tenantId = tenantId
+    m.tenants[idx].keyEpoch = 1 as u32
+    noeDeriveInitialTenantDek(kek, tenantId, 1 as u32, outDek)
+    wRes: isize := noeWrapTenantDek(kek, &m.tenants[idx], outDek)
+    if wRes != 0 as isize { return wRes }
+    m.tenantCount = m.tenantCount + 1 as usize
+    noeKekFingerprint(kek, slice(m.kekFingerprint))
+    return 0 as isize
+}
+
+// KEK Rotation: unwraps all tenant DEKs under oldKek and re-wraps under newKek
+// without rewriting multi-GB WAL or heap page segments.
+export fn noeManifestRotateKek(m: *NoeAuthManifest, oldKek: []u8, newKek: []u8): isize {
+    if m == null || len(oldKek) < 32 as usize || len(newKek) < 32 as usize { return -1 as isize }
+    let oldFp: [u8; 8]
+    noeKekFingerprint(oldKek, slice(oldFp))
+    fi: usize := 0 as usize
+    while fi < 8 as usize {
+        if m.kekFingerprint[fi] != oldFp[fi] { return noeManifestErrMissingKek() }
+        fi = fi + 1 as usize
+    }
+
+    i: usize := 0 as usize
+    while i < m.tenantCount {
+        if m.tenants[i].active {
+            let plainDek: [u8; 32]
+            uRes: isize := noeUnwrapTenantDek(oldKek, &m.tenants[i], slice(plainDek))
+            if uRes != 0 as isize { return uRes }
+            wRes: isize := noeWrapTenantDek(newKek, &m.tenants[i], slice(plainDek))
+            if wRes != 0 as isize { return wRes }
+        }
+        i = i + 1 as usize
+    }
+
+    noeKekFingerprint(newKek, slice(m.kekFingerprint))
+    return 0 as isize
+}
+
+// Binary Manifest Format (1280 bytes):
+// [0..4]     magic "NQMF"
+// [4..8]     version = 1
+// [8..16]    epoch (u64)
+// [16..24]   walLsnHigh (u64)
+// [24..56]   walHashHigh (32B)
+// [56..88]   rootHash (32B)
+// [88..96]   kekFingerprint (8B)
+// [96..100]  tenantCount (u32)
+// [100..108] walHotBytes (u64)
+// [108..116] coldExtentBytes (u64)
+// [116..124] gcRewriteBytes (u64)
+// [128..1216] 16 * 68B tenant DEK entries (active/tenantId(4) + keyEpoch(4) + wrappedDek(32) + wrapNonce(12) + wrapTag(16))
+// [1264..1280] Poly1305 AEAD MAC tag over [0..1264] with manifestMacKey & nonce="NQMFMANIFEST"
+export fn noeManifestSave(m: *NoeAuthManifest, kek: []u8, filePath: string): isize {
+    if m == null || len(kek) < 32 as usize || filePath == "" { return -1 as isize }
+    let buf: [u8; 1280]
+    zi: usize := 0 as usize
+    while zi < 1280 as usize { buf[zi] = 0 as u8 zi = zi + 1 as usize }
+
+    buf[0] = 78 as u8 buf[1] = 81 as u8 buf[2] = 77 as u8 buf[3] = 70 as u8 // "NQMF"
+    noeMfWriteU32LE(slice(buf), 4 as usize, 1 as u32)
+    noeMfWriteU64LE(slice(buf), 8 as usize, m.epoch)
+    noeMfWriteU64LE(slice(buf), 16 as usize, m.walLsnHigh)
+    k: usize := 0 as usize
+    while k < 32 as usize {
+        buf[24 as usize + k] = m.walHashHigh[k]
+        buf[56 as usize + k] = m.rootHash[k]
+        k = k + 1 as usize
+    }
+    fp: usize := 0 as usize
+    while fp < 8 as usize {
+        buf[88 as usize + fp] = m.kekFingerprint[fp]
+        fp = fp + 1 as usize
+    }
+    noeMfWriteU32LE(slice(buf), 96 as usize, m.tenantCount as u32)
+    noeMfWriteU64LE(slice(buf), 100 as usize, m.walHotBytes)
+    noeMfWriteU64LE(slice(buf), 108 as usize, m.coldExtentBytes)
+    noeMfWriteU64LE(slice(buf), 116 as usize, m.gcRewriteBytes)
+
+    ti: usize := 0 as usize
+    while ti < m.tenantCount && ti < 16 as usize {
+        base: usize := 128 as usize + ti * 68 as usize
+        if m.tenants[ti].active {
+            noeMfWriteU32LE(slice(buf), base, m.tenants[ti].tenantId)
+            noeMfWriteU32LE(slice(buf), base + 4 as usize, m.tenants[ti].keyEpoch)
+            di: usize := 0 as usize
+            while di < 32 as usize { buf[base + 8 as usize + di] = m.tenants[ti].wrappedDek[di] di = di + 1 as usize }
+            ni: usize := 0 as usize
+            while ni < 12 as usize { buf[base + 40 as usize + ni] = m.tenants[ti].wrapNonce[ni] ni = ni + 1 as usize }
+            gi: usize := 0 as usize
+            while gi < 16 as usize { buf[base + 52 as usize + gi] = m.tenants[ti].wrapTag[gi] gi = gi + 1 as usize }
+        }
+        ti = ti + 1 as usize
+    }
+
+    let macKey: [u8; 32]
+    noeManifestDeriveMacKey(kek, slice(macKey))
+    let nonce: [u8; 12]
+    noeMfWriteU64LE(slice(nonce), 0 as usize, m.epoch)
+    noeMfWriteU32LE(slice(nonce), 8 as usize, 1179472206 as u32) // "NQMF"
+    let emptyCt: [u8; 1]
+    let tag: [u8; 16]
+    noeAeadSeal(slice(macKey), slice(nonce), slice(&buf[0], 1264 as usize), slice(&emptyCt[0], 0 as usize), slice(&emptyCt[0], 0 as usize), slice(tag))
+    tgi: usize := 0 as usize
+    while tgi < 16 as usize {
+        buf[1264 as usize + tgi] = tag[tgi]
+        tgi = tgi + 1 as usize
+    }
+
+    tmpPath: string := filePath + ".tmp"
+    h: isize := file_open_create(tmpPath)
+    if !file_handle_valid(h) { return -25 as isize }
+    wRes: isize := file_write_all(h as usize, slice(buf))
+    sRes: isize := file_sync(h as usize)
+    file_close(h as usize)
+    if wRes != 1280 as isize || sRes < 0 as isize {
+        fs_remove(tmpPath)
+        return -25 as isize
+    }
+    if fs_rename(tmpPath, filePath) < 0 as isize {
+        fs_remove(tmpPath)
+        return -25 as isize
+    }
+    return 0 as isize
+}
+
+export fn noeManifestLoad(m: *NoeAuthManifest, kek: []u8, filePath: string): isize {
+    if m == null || len(kek) < 32 as usize || filePath == "" { return -1 as isize }
+    if !fs_exists(filePath) { return -2 as isize }
+    h: isize := file_open_read(filePath)
+    if !file_handle_valid(h) { return -14 as isize }
+    fSz: isize := file_size(h as usize)
+    if fSz != 1280 as isize {
+        file_close(h as usize)
+        return -30 as isize
+    }
+    let buf: [u8; 1280]
+    rRes: isize := file_read_exact(h as usize, slice(buf))
+    file_close(h as usize)
+    if rRes != 1280 as isize { return -30 as isize }
+
+    if buf[0] != 78 as u8 || buf[1] != 81 as u8 || buf[2] != 77 as u8 || buf[3] != 70 as u8 {
+        return noeManifestErrAuthFailed()
+    }
+
+    // Fail loudly if required wrapping KEK fingerprint does not match
+    let expectedFp: [u8; 8]
+    noeKekFingerprint(kek, slice(expectedFp))
+    fpFail: bool := false
+    fi: usize := 0 as usize
+    while fi < 8 as usize {
+        if buf[88 as usize + fi] != expectedFp[fi] { fpFail = true }
+        fi = fi + 1 as usize
+    }
+    if fpFail { return noeManifestErrMissingKek() }
+
+    epoch: u64 := noeMfReadU64LE(slice(buf), 8 as usize)
+    let macKey: [u8; 32]
+    noeManifestDeriveMacKey(kek, slice(macKey))
+    let nonce: [u8; 12]
+    noeMfWriteU64LE(slice(nonce), 0 as usize, epoch)
+    noeMfWriteU32LE(slice(nonce), 8 as usize, 1179472206 as u32)
+    let emptyCt: [u8; 1]
+    if noeAeadOpen(slice(macKey), slice(nonce), slice(&buf[0], 1264 as usize), slice(&emptyCt[0], 0 as usize), slice(&buf[1264], 16 as usize), slice(&emptyCt[0], 0 as usize)) != 0 as isize {
+        return noeManifestErrAuthFailed()
+    }
+
+    noeManifestInit(m, kek)
+    m.epoch = epoch
+    m.walLsnHigh = noeMfReadU64LE(slice(buf), 16 as usize)
+    k: usize := 0 as usize
+    while k < 32 as usize {
+        m.walHashHigh[k] = buf[24 as usize + k]
+        m.rootHash[k] = buf[56 as usize + k]
+        k = k + 1 as usize
+    }
+    fp: usize := 0 as usize
+    while fp < 8 as usize {
+        m.kekFingerprint[fp] = buf[88 as usize + fp]
+        fp = fp + 1 as usize
+    }
+    tc: usize := noeMfReadU32LE(slice(buf), 96 as usize) as usize
+    if tc > 16 as usize { return noeManifestErrAuthFailed() }
+    m.tenantCount = tc
+    m.walHotBytes = noeMfReadU64LE(slice(buf), 100 as usize)
+    m.coldExtentBytes = noeMfReadU64LE(slice(buf), 108 as usize)
+    m.gcRewriteBytes = noeMfReadU64LE(slice(buf), 116 as usize)
+
+    ti: usize := 0 as usize
+    while ti < tc {
+        base: usize := 128 as usize + ti * 68 as usize
+        tid: u32 := noeMfReadU32LE(slice(buf), base)
+        ke: u32 := noeMfReadU32LE(slice(buf), base + 4 as usize)
+        if tid > 0 as u32 {
+            m.tenants[ti].active = true
+            m.tenants[ti].tenantId = tid
+            m.tenants[ti].keyEpoch = ke
+            di: usize := 0 as usize
+            while di < 32 as usize { m.tenants[ti].wrappedDek[di] = buf[base + 8 as usize + di] di = di + 1 as usize }
+            ni: usize := 0 as usize
+            while ni < 12 as usize { m.tenants[ti].wrapNonce[ni] = buf[base + 40 as usize + ni] ni = ni + 1 as usize }
+            gi: usize := 0 as usize
+            while gi < 16 as usize { m.tenants[ti].wrapTag[gi] = buf[base + 52 as usize + gi] gi = gi + 1 as usize }
+        }
+        ti = ti + 1 as usize
+    }
+    return 0 as isize
+}
+
+export fn noeComputeFileSha256(filePath: string, outHash: []u8): isize {
+    if filePath == "" || len(outHash) < 32 as usize { return -1 as isize }
+    h: isize := file_open_read(filePath)
+    if !file_handle_valid(h) { return -14 as isize }
+    szIs: isize := file_size(h as usize)
+    if szIs < 0 as isize { file_close(h as usize); return -14 as isize }
+    sz: usize := szIs as usize
+
+    // Rolling SHA-256 chain over 4KB file chunks so arbitrary multi-GB files hash in O(1) RAM
+    let state: [u8; 32]
+    let blk: [u8; 4128] // 32-byte prev hash + 4096-byte chunk
+    si: usize := 0 as usize
+    while si < 32 as usize { state[si] = 0 as u8 si = si + 1 as usize }
+
+    off: usize := 0 as usize
+    while off < sz {
+        chunkLen: usize := sz - off
+        if chunkLen > 4096 as usize { chunkLen = 4096 as usize }
+        hi: usize := 0 as usize
+        while hi < 32 as usize { blk[hi] = state[hi] hi = hi + 1 as usize }
+        rC: isize := file_read_exact(h as usize, slice(&blk[32], chunkLen))
+        if rC != chunkLen as isize {
+            file_close(h as usize)
+            return -30 as isize
+        }
+        noeHostSha256(&blk[0], 32 as usize + chunkLen, &state[0], 32 as usize)
+        off = off + chunkLen
+    }
+    file_close(h as usize)
+    oi: usize := 0 as usize
+    while oi < 32 as usize { outHash[oi] = state[oi] oi = oi + 1 as usize }
+    return 0 as isize
+}
+
+// Verifiable Self-Describing Export Bundle:
+// Fails loudly if required wrapping KEK is missing or root hash / manifest MAC is invalid.
+export fn noeBundleExport(srcDir: string, dstBundleDir: string, kek: []u8): isize {
+    if srcDir == "" || dstBundleDir == "" || len(kek) < 32 as usize { return -1 as isize }
+    if !fs_exists(srcDir + "/heap.pages") { return -2 as isize }
+    if fs_exists(dstBundleDir) { return -3 as isize }
+
+    let m: NoeAuthManifest
+    if fs_exists(srcDir + "/MANIFEST.nqm") {
+        lRes: isize := noeManifestLoad(&m, kek, srcDir + "/MANIFEST.nqm")
+        if lRes != 0 as isize { return lRes }
+    } else {
+        noeManifestInit(&m, kek)
+        let dek: [u8; 32]
+        dRes: isize := noeManifestGetOrCreateDek(&m, kek, 1 as u32, slice(dek))
+        if dRes != 0 as isize { return dRes }
+    }
+
+    rHashRes: isize := noeComputeFileSha256(srcDir + "/heap.pages", slice(m.rootHash))
+    if rHashRes != 0 as isize { return rHashRes }
+
+    staging: string := dstBundleDir + ".bundle.staging"
+    fs_remove_tree(staging)
+    if fs_ensure_directory(staging) < 0 as isize { return -4 as isize }
+
+    if fs_copy_file_replace(srcDir + "/heap.pages", staging + "/heap.pages") < 0 as isize {
+        fs_remove_tree(staging)
+        return -5 as isize
+    }
+    if fs_exists(srcDir + "/WAL.log") {
+        if fs_copy_file_replace(srcDir + "/WAL.log", staging + "/WAL.log") < 0 as isize {
+            fs_remove_tree(staging)
+            return -5 as isize
+        }
+    }
+    if fs_exists(srcDir + "/tx_outcomes.log") {
+        if fs_copy_file_replace(srcDir + "/tx_outcomes.log", staging + "/tx_outcomes.log") < 0 as isize {
+            fs_remove_tree(staging)
+            return -6 as isize
+        }
+    }
+
+    mRes: isize := noeManifestSave(&m, kek, staging + "/MANIFEST.nqm")
+    if mRes != 0 as isize {
+        fs_remove_tree(staging)
+        return mRes
+    }
+    if fs_directory_sync(staging) < 0 as isize {
+        fs_remove_tree(staging)
+        return -8 as isize
+    }
+    if fs_rename(staging, dstBundleDir) < 0 as isize {
+        fs_remove_tree(staging)
+        return -9 as isize
+    }
+    return 0 as isize
+}
+
+export fn noeBundleVerifyAndRestore(bundleDir: string, dstDir: string, kek: []u8): isize {
+    if bundleDir == "" || dstDir == "" || len(kek) < 32 as usize { return -1 as isize }
+    if !fs_exists(bundleDir + "/MANIFEST.nqm") { return noeManifestErrMissingKek() }
+    if !fs_exists(bundleDir + "/heap.pages") { return -2 as isize }
+    if fs_exists(dstDir) { return -3 as isize }
+
+    let m: NoeAuthManifest
+    lRes: isize := noeManifestLoad(&m, kek, bundleDir + "/MANIFEST.nqm")
+    if lRes != 0 as isize { return lRes }
+
+    let actualRoot: [u8; 32]
+    cRes: isize := noeComputeFileSha256(bundleDir + "/heap.pages", slice(actualRoot))
+    if cRes != 0 as isize { return cRes }
+    hi: usize := 0 as usize
+    while hi < 32 as usize {
+        if actualRoot[hi] != m.rootHash[hi] { return noeManifestErrChainBroken() }
+        hi = hi + 1 as usize
+    }
+
+    staging: string := dstDir + ".restore.staging"
+    fs_remove_tree(staging)
+    if fs_ensure_directory(staging) < 0 as isize { return -4 as isize }
+    if fs_copy_file_replace(bundleDir + "/heap.pages", staging + "/heap.pages") < 0 as isize ||
+       fs_copy_file_replace(bundleDir + "/MANIFEST.nqm", staging + "/MANIFEST.nqm") < 0 as isize {
+        fs_remove_tree(staging)
+        return -5 as isize
+    }
+    if fs_exists(bundleDir + "/WAL.log") {
+        if fs_copy_file_replace(bundleDir + "/WAL.log", staging + "/WAL.log") < 0 as isize {
+            fs_remove_tree(staging)
+            return -5 as isize
+        }
+    }
+    if fs_exists(bundleDir + "/tx_outcomes.log") {
+        if fs_copy_file_replace(bundleDir + "/tx_outcomes.log", staging + "/tx_outcomes.log") < 0 as isize {
+            fs_remove_tree(staging)
+            return -6 as isize
+        }
+    }
+    if fs_directory_sync(staging) < 0 as isize {
+        fs_remove_tree(staging)
+        return -8 as isize
+    }
+    if fs_rename(staging, dstDir) < 0 as isize {
+        fs_remove_tree(staging)
+        return -9 as isize
+    }
+    return 0 as isize
+}

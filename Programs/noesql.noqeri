@@ -126,17 +126,26 @@ fn main(): void {
     // Step 6: Backup and Point-in-Time Recovery
     // ------------------------------------------------------------------------
     print("[6/7] Verifying backup and point-in-time recovery...")
-    backupDir: string := "production.backup"
-    restoreDir: string := "production.restored"
+    backupDir: string := "production.backup.noeql"
+    restoreDir: string := "production.restored.noeql"
     fs_remove_tree(backupDir)
     fs_remove_tree(restoreDir)
+    fs_remove(restoreDir + ".lck")
 
-    assert_true(noeDbBackup(&coldDb, dbPath, backupDir) == 0 as isize, "backup generation created")
-    assert_true(noeDbRestore(&coldDb, backupDir, restoreDir) == 0 as isize, "database restored from backup")
+    let kekSeed: [u8; 64]
+    kekSeedLen: usize := stringToBytes("noesql-aead-v1:default", &kekSeed[0], 64 as usize)
+    let defaultKek: [u8; 32]
+    noeWalComputeSha256(&kekSeed[0], kekSeedLen, &defaultKek[0], 32 as usize)
+
+    assert_true(noeBundleExport(dbPath, backupDir, slice(defaultKek)) == 0 as isize, "backup bundle created")
+    assert_true(noeBundleVerifyAndRestore(backupDir, restoreDir, slice(defaultKek)) == 0 as isize, "database restored from verified bundle")
 
     // Reopen restored database into another fresh state to verify 100% reconstruction parity
-    let restoredDb: NoeDatabaseState
-    assert_true(noeDbOpenV3(&restoredDb, restoreDir) == 0 as isize, "restored database deserialization")
+    let restoredEng: NoeWalEngine
+    assert_true(noeWalEngineOpenCanonical(&restoredEng, restoreDir, false) == 0 as isize, "restored database deserialization")
+    let restoredDb: NoeDatabaseState = restoredEng.db
+    noeWalEngineClose(&restoredEng)
+    fs_remove(restoreDir + ".lck")
     assert_true(restoredDb.tables[1].cells[0 * 16 as usize + 1 as usize].textVal == "alice", "Alice recovered in restored database")
     assert_true(restoredDb.tables[1].cells[1 * 16 as usize + 1 as usize].textVal == "bob", "Bob recovered in restored database")
 

@@ -465,9 +465,12 @@ function main(): void {
     noeWalEngineBegin(&engine, &tx)
     noeWalEngineExecute(&engine, &tx, "t add { val: 42 }")
     noeWalEngineCommit(&engine, &tx)
-    // Save heap.pages with lastTxId=1
+    // Save heap.pages + MANIFEST.nqm with lastTxId=1
     engine.db.lastTxId = engine.lastTxId
     noeHeapPagesSave(&engine.db, &engine.mvcc, dbPath, slice(engine.aeadKey), engine.walCommittedOffset as u64)
+    engine.manifest.epoch = engine.mvcc.writeEpoch
+    noeComputeFileSha256(dbPath + "/heap.pages", slice(engine.manifest.rootHash))
+    noeManifestSave(&engine.manifest, slice(engine.aeadKey), dbPath + "/MANIFEST.nqm")
     // Don't truncate WAL, just close handles to simulate crash right before WAL truncation!
     file_close(engine.walFd)
     file_close(engine.lockFd)
