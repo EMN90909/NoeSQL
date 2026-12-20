@@ -70,11 +70,12 @@ jobs:
       - name: Build Noqeri Compiler
         run: |
           cmake -S .ci-noqeri -B .ci-noqeri-build -DCMAKE_BUILD_TYPE=Release
-          cmake --build .ci-noqeri-build --target noqeri --parallel $(nproc)
+          cmake --build .ci-noqeri-build --target noqeri noqeri_leash_runtime --parallel $(nproc)
 
       - name: Run Multi-Engine Benchmark
         env:
           NOQERI: ${{ github.workspace }}/.ci-noqeri-build/noqeri
+          CPATH: ${{ github.workspace }}/.ci-noqeri/Include
           MOTHERDUCK_TOKEN: ${{ secrets.MOTHERDUCK_TOKEN }}
         run: |
           python3 Benchmarks/bench_stress.py
