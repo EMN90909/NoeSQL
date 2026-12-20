@@ -54,6 +54,18 @@ struct NoeRlsPolicy {
     restrictToOwner: bool
 }
 
+struct NoeColumnPolicy {
+    restricted: bool
+    allowedRoleId: u32
+    maskValue: u64
+}
+
+struct NoeTenantContext {
+    tenantId: u64
+    isolated: bool
+    tier: u32
+}
+
 export fn noeEvaluateRls(p: *NoePrincipal, policy: *NoeRlsPolicy, rowTenantId: u64, rowOwnerId: u64): bool {
     if !noeAuthenticated(p) { return false }
     if noeRoleHas(p.roles, noeRoleAdmin()) { return true }
@@ -69,3 +81,24 @@ export fn noeEvaluateRls(p: *NoePrincipal, policy: *NoeRlsPolicy, rowTenantId: u
     }
     return true
 }
+
+export fn noeEvaluateColumnRls(p: *NoePrincipal, cp: *NoeColumnPolicy): bool {
+    if cp == null || !cp.restricted { return true }
+    if !noeAuthenticated(p) { return false }
+    if noeRoleHas(p.roles, noeRoleAdmin()) { return true }
+    if cp.allowedRoleId != 0 as u32 && !noeRoleHas(p.roles, cp.allowedRoleId) {
+        return false
+    }
+    return true
+}
+
+export fn noeValidateTenantContext(p: *NoePrincipal, tc: *NoeTenantContext): bool {
+    if tc == null || !tc.isolated { return true }
+    if !noeAuthenticated(p) { return false }
+    if noeRoleHas(p.roles, noeRoleAdmin()) { return true }
+    if tc.tenantId != 0 as u64 && p.scope != tc.tenantId {
+        return false
+    }
+    return true
+}
+
