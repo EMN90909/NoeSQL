@@ -275,8 +275,29 @@ def run_noesql_pg_daemon_bench(daemon_cmd, num_rows=50, num_runs=5):
     env["NOESQL_PG_USER"] = "noesql"
     env["NOESQL_PG_DATABASE"] = "noesql"
     env["NOESQL_PG_PASSWORD"] = "benchpass"
+    import socket
     daemon = subprocess.Popen(daemon_cmd, cwd=NOESQL_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    time.sleep(0.4)
+    ready = False
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        if daemon.poll() is not None:
+            break
+        try:
+            with socket.create_connection(("127.0.0.1", 55432), timeout=0.2):
+                ready = True
+                break
+        except OSError:
+            time.sleep(0.1)
+    if not ready:
+        err_out = ""
+        try:
+            daemon.terminate()
+            _, err_bytes = daemon.communicate(timeout=2)
+            err_out = err_bytes.decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+        print(f"[*] NoeSQL Daemon (PG-wire):        [Skipped: daemon not ready on 55432 ({err_out[:160]})]")
+        return None
     lats = []
     daemon_rss_kb = 0
     try:
