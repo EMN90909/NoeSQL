@@ -54,11 +54,17 @@ jobs:
         run: |
           if ! curl -s http://127.0.0.1:8000/health >/dev/null 2>&1; then
             curl -sSf https://install.surrealdb.com | sh
-            nohup /home/runner/.surrealdb/surreal start --user root --pass root memory >/tmp/surreal.log 2>&1 &
-            for i in $(seq 1 15); do
-              if curl -s http://127.0.0.1:8000/health >/dev/null 2>&1; then break; fi
-              sleep 1
-            done
+            SURREAL_BIN="$(command -v surreal || echo "$HOME/.surrealdb/surreal")"
+            if [ -x "$SURREAL_BIN" ]; then
+              nohup "$SURREAL_BIN" start --user root --pass root memory >/tmp/surreal.log 2>&1 &
+              for i in $(seq 1 15); do
+                if curl -s http://127.0.0.1:8000/health >/dev/null 2>&1; then break; fi
+                sleep 1
+              done
+              if ! curl -s http://127.0.0.1:8000/health >/dev/null 2>&1; then
+                cat /tmp/surreal.log || true
+              fi
+            fi
           fi
 
       - name: Build Noqeri Compiler

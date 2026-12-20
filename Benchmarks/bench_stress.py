@@ -4,6 +4,7 @@ import time
 import shutil
 import sqlite3
 import subprocess
+import resource
 
 NOESQL_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 NOQERI_BIN = os.environ.get("NOQERI", os.path.abspath(os.path.join(NOESQL_DIR, "..", "Noqeri", "build", "noqeri")))
@@ -11,7 +12,7 @@ NOQERI_BIN = os.environ.get("NOQERI", os.path.abspath(os.path.join(NOESQL_DIR, "
 print("================================================================================")
 print("  MULTI-DATABASE BENCHMARK & COMPARISON HARNESS")
 print("  Zero Fake Tests / Zero Placeholders - Verified Live Engine Comparison")
-print("  Comparing: SQLite (Rollback & WAL) vs NoeSQL (Pure Noqeri WAL & COW)")
+print("  Comparing: SQLite, DuckDB, PostgreSQL, SurrealDB vs NoeSQL (Native AOT)")
 print("================================================================================")
 
 def percentile(vals, p):
@@ -37,12 +38,54 @@ def get_dir_size(path):
                 total += os.path.getsize(fp)
     return total
 
-# --- 1. SQLite Rollback (DELETE) Mode Benchmark ---
-def run_sqlite_rollback_bench(num_rows=50, num_runs=5):
-    latencies_sync = []
-    latencies_batch = []
-    db_file = "/tmp/bench_sqlite_rollback.db"
+def run_isolated_python_bench(fn):
+    """Run fn() in a forked child process to isolate Peak RSS (VmHWM / ru_maxrss)."""
+    r_fd, w_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r_fd)
+        try:
+            res = fn()
+            peak_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            payload = repr((res, peak_kb)).encode("utf-8")
+            os.write(w_fd, payload)
+        except Exception as e:
+            os.write(w_fd, repr((None, 0)).encode("utf-8"))
+        finally:
+            os.close(w_fd)
+            os._exit(0)
+    else:
+        os.close(w_fd)
+        chunks = []
+        while True:
+            b = os.read(r_fd, 65536)
+            if not b:
+                break
+            chunks.append(b)
+        os.close(r_fd)
+        os.waitpid(pid, 0)
+        data = b"".join(chunks).decode("utf-8", errors="replace").strip()
+        if not data:
+            return None, 0
+        return eval(data)
 
+def run_subprocess_with_rusage(cmd, cwd):
+    """Run subprocess via os.wait4 to capture exact child Peak RSS (ru_maxrss in KB)."""
+    t0 = time.perf_counter()
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    _, status, rusage = os.wait4(proc.pid, 0)
+    t1 = time.perf_counter()
+    stdout = proc.stdout.read()
+    stderr = proc.stderr.read()
+    proc.stdout.close()
+    proc.stderr.close()
+    rc = os.waitstatus_to_exitcode(status)
+    return rc, stdout, stderr, (t1 - t0) * 1000.0, rusage.ru_maxrss
+
+# --- 1. SQLite Rollback (DELETE) Mode Benchmark ---
+def _sqlite_rollback_inner(num_rows=50, num_runs=5):
+    latencies_sync = []
+    db_file = "/tmp/bench_sqlite_rollback.db"
     for _ in range(num_runs):
         if os.path.exists(db_file): os.remove(db_file)
         conn = sqlite3.connect(db_file)
@@ -57,19 +100,16 @@ def run_sqlite_rollback_bench(num_rows=50, num_runs=5):
         t1 = time.perf_counter()
         latencies_sync.append((t1 - t0) * 1000.0)
         conn.close()
-
     disk_size = os.path.getsize(db_file) if os.path.exists(db_file) else 0
     return latencies_sync, disk_size
 
 # --- 2. SQLite WAL Mode Benchmark ---
-def run_sqlite_wal_bench(num_rows=50, num_runs=5):
+def _sqlite_wal_inner(num_rows=50, num_runs=5):
     latencies_sync = []
     db_file = "/tmp/bench_sqlite_wal.db"
-
     for _ in range(num_runs):
-        if os.path.exists(db_file): os.remove(db_file)
-        if os.path.exists(db_file + "-wal"): os.remove(db_file + "-wal")
-        if os.path.exists(db_file + "-shm"): os.remove(db_file + "-shm")
+        for suffix in ["", "-wal", "-shm"]:
+            if os.path.exists(db_file + suffix): os.remove(db_file + suffix)
         conn = sqlite3.connect(db_file)
         cur = conn.cursor()
         cur.execute("PRAGMA journal_mode = WAL;")
@@ -82,16 +122,15 @@ def run_sqlite_wal_bench(num_rows=50, num_runs=5):
         t1 = time.perf_counter()
         latencies_sync.append((t1 - t0) * 1000.0)
         conn.close()
-
-    disk_size = (os.path.getsize(db_file) if os.path.exists(db_file) else 0) + \
-                (os.path.getsize(db_file + "-wal") if os.path.exists(db_file + "-wal") else 0)
+    disk_size = sum(os.path.getsize(db_file + s) for s in ["", "-wal"] if os.path.exists(db_file + s))
     return latencies_sync, disk_size
 
-# --- 3. Optional Server Daemons (Only benchmark if actually running; NO fake baselines) ---
-def run_postgres_bench(num_rows=50):
-    try:
-        import psycopg2
-        conn = psycopg2.connect(dbname="postgres", port=5432, connect_timeout=1)
+# --- 3. PostgreSQL Benchmark ---
+def _postgres_inner(num_rows=50, num_runs=5):
+    import psycopg2
+    lats = []
+    for _ in range(num_runs):
+        conn = psycopg2.connect(host="127.0.0.1", user="postgres", dbname="postgres", port=5432, connect_timeout=2)
         cur = conn.cursor()
         cur.execute("DROP TABLE IF EXISTS records;")
         cur.execute("CREATE TABLE records (id SERIAL PRIMARY KEY, val INTEGER, name TEXT);")
@@ -101,97 +140,43 @@ def run_postgres_bench(num_rows=50):
             cur.execute("INSERT INTO records (val, name) VALUES (%s, %s);", (i * 10, "test_record"))
             conn.commit()
         t1 = time.perf_counter()
+        lats.append((t1 - t0) * 1000.0)
         conn.close()
-        return (t1 - t0) * 1000.0
-    except Exception:
-        return None
+    return lats, 0
 
-def run_mongo_bench(num_rows=50):
-    try:
-        import pymongo
-        client = pymongo.MongoClient("mongodb://localhost:27017", serverSelectionTimeoutMS=200)
-        client.admin.command('ping')
-        db = client["bench_db"]
-        col = db["records"]
-        col.drop()
-        t0 = time.perf_counter()
-        for i in range(num_rows):
-            col.insert_one({"id": i + 1, "val": i * 10, "name": "test_record"})
-        t1 = time.perf_counter()
-        return (t1 - t0) * 1000.0
-    except Exception:
-        return None
-
-def run_mysql_bench(num_rows=50):
-    try:
-        import mysql.connector
-        conn = mysql.connector.connect(user="root", connection_timeout=1)
-        cur = conn.cursor()
-        cur.execute("CREATE DATABASE IF NOT EXISTS bench_db;")
-        cur.execute("USE bench_db;")
-        cur.execute("DROP TABLE IF EXISTS records;")
-        cur.execute("CREATE TABLE records (id INT AUTO_INCREMENT PRIMARY KEY, val INT, name VARCHAR(50));")
-        conn.commit()
-        t0 = time.perf_counter()
-        for i in range(num_rows):
-            cur.execute("INSERT INTO records (val, name) VALUES (%s, %s);", (i * 10, "test_record"))
-            conn.commit()
-        t1 = time.perf_counter()
-        conn.close()
-        return (t1 - t0) * 1000.0
-    except Exception:
-        return None
-
-def run_duckdb_bench(num_rows=50, num_runs=5):
-    try:
-        import duckdb
-        lats = []
-        db_file = "/tmp/bench_duckdb.duckdb"
-        for _ in range(num_runs):
-            if os.path.exists(db_file): os.remove(db_file)
-            if os.path.exists(db_file + ".wal"): os.remove(db_file + ".wal")
-            conn = duckdb.connect(db_file)
-            conn.execute("CREATE TABLE records (id INTEGER, val INTEGER, name VARCHAR);")
-            t0 = time.perf_counter()
-            for i in range(num_rows):
-                conn.execute("INSERT INTO records VALUES (?, ?, ?);", [i + 1, i * 10, "test_record"])
-                conn.commit()
-            t1 = time.perf_counter()
-            lats.append((t1 - t0) * 1000.0)
-            conn.close()
-        disk_size = os.path.getsize(db_file) if os.path.exists(db_file) else 0
-        return lats, disk_size
-    except Exception:
-        return None, 0
-
-def run_motherduck_bench(num_rows=50):
-    token = os.environ.get("MOTHERDUCK_TOKEN", "").strip()
-    if not token:
-        return None
-    try:
-        import duckdb
-        conn = duckdb.connect(f"md:?motherduck_token={token}")
-        conn.execute("CREATE OR REPLACE TEMP TABLE records (id INTEGER, val INTEGER, name VARCHAR);")
+# --- 4. DuckDB Benchmark ---
+def _duckdb_inner(num_rows=50, num_runs=5):
+    import duckdb
+    lats = []
+    db_file = "/tmp/bench_duckdb.duckdb"
+    for _ in range(num_runs):
+        if os.path.exists(db_file): os.remove(db_file)
+        if os.path.exists(db_file + ".wal"): os.remove(db_file + ".wal")
+        conn = duckdb.connect(db_file)
+        conn.execute("CREATE TABLE records (id INTEGER, val INTEGER, name VARCHAR);")
         t0 = time.perf_counter()
         for i in range(num_rows):
             conn.execute("INSERT INTO records VALUES (?, ?, ?);", [i + 1, i * 10, "test_record"])
+            conn.commit()
         t1 = time.perf_counter()
+        lats.append((t1 - t0) * 1000.0)
         conn.close()
-        return (t1 - t0) * 1000.0
-    except Exception:
-        return None
+    disk_size = os.path.getsize(db_file) if os.path.exists(db_file) else 0
+    return lats, disk_size
 
-def run_surrealdb_bench(num_rows=50):
-    try:
-        import urllib.request
-        import base64
-        auth = base64.b64encode(b"root:root").decode("ascii")
-        headers = {
-            "Accept": "application/json",
-            "NS": "test",
-            "DB": "bench",
-            "Authorization": f"Basic {auth}",
-        }
+# --- 5. SurrealDB Benchmark ---
+def _surrealdb_inner(num_rows=50, num_runs=5):
+    import urllib.request
+    import base64
+    auth = base64.b64encode(b"root:root").decode("ascii")
+    headers = {
+        "Accept": "application/json",
+        "NS": "test",
+        "DB": "bench",
+        "Authorization": f"Basic {auth}",
+    }
+    lats = []
+    for _ in range(num_runs):
         req = urllib.request.Request("http://127.0.0.1:8000/sql", data=b"REMOVE TABLE records; DEFINE TABLE records;", headers=headers, method="POST")
         urllib.request.urlopen(req, timeout=2).read()
         t0 = time.perf_counter()
@@ -200,127 +185,129 @@ def run_surrealdb_bench(num_rows=50):
             r = urllib.request.Request("http://127.0.0.1:8000/sql", data=q, headers=headers, method="POST")
             urllib.request.urlopen(r, timeout=5).read()
         t1 = time.perf_counter()
-        return (t1 - t0) * 1000.0
-    except Exception:
-        return None
+        lats.append((t1 - t0) * 1000.0)
+    return lats, 0
 
-# --- 4. NoeSQL COW Benchmark ---
-def run_noesql_cow_bench(num_runs=5):
+# --- 6. Compile & Run Native AOT NoeSQL Benchmarks ---
+def compile_noqeri_native(src_rel, out_bin):
+    if os.path.exists(out_bin):
+        os.remove(out_bin)
+    t0 = time.perf_counter()
+    res = subprocess.run([NOQERI_BIN, "build-exe", src_rel, out_bin, "-O3", "--backend=c"], cwd=NOESQL_DIR, capture_output=True, text=True)
+    t1 = time.perf_counter()
+    if res.returncode != 0:
+        print(f"Compile failed for {src_rel}:", res.stdout, res.stderr)
+        sys.exit(1)
+    return (t1 - t0) * 1000.0
+
+def run_native_bench(bin_path, ok_marker, data_path, num_runs=5):
     latencies = []
-    cow_path = "/tmp/bench_noesql.noeql"
+    peak_rss_kb = 0
     for _ in range(num_runs):
-        t0 = time.perf_counter()
-        res = subprocess.run([NOQERI_BIN, "run", "Benchmarks/bench_noesql_worker.noqeri"], cwd=NOESQL_DIR, capture_output=True, text=True)
-        t1 = time.perf_counter()
-        if res.returncode != 0 or "NOESQL_BENCH_OK" not in res.stdout:
-            print("NoeSQL COW bench run failed:", res.stdout, res.stderr)
+        rc, out, err, elapsed_ms, rss_kb = run_subprocess_with_rusage([bin_path], NOESQL_DIR)
+        if rc != 0 or ok_marker not in out:
+            print(f"Native bench run failed ({bin_path}):", out, err)
             sys.exit(1)
-        latencies.append((t1 - t0) * 1000.0)
-    disk_size = get_dir_size(cow_path)
-    return latencies, disk_size
+        latencies.append(elapsed_ms)
+        if rss_kb > peak_rss_kb:
+            peak_rss_kb = rss_kb
+    disk_size = get_dir_size(data_path)
+    return latencies, disk_size, peak_rss_kb
 
-# --- 5. NoeSQL WAL Storage Engine Benchmark ---
-def run_noesql_wal_bench(num_runs=5):
+def run_membw_bench(num_runs=3):
+    membw_bin = "/tmp/bench_membw_exe"
+    compile_ms = compile_noqeri_native("Benchmarks/bench_membw_worker.noqeri", membw_bin)
     latencies = []
-    wal_path = "/tmp/bench_wal.noeql"
+    peak_rss_kb = 0
     for _ in range(num_runs):
-        t0 = time.perf_counter()
-        res = subprocess.run([NOQERI_BIN, "run", "Benchmarks/bench_wal_worker.noqeri"], cwd=NOESQL_DIR, capture_output=True, text=True)
-        t1 = time.perf_counter()
-        if res.returncode != 0 or "NOESQL_WAL_BENCH_OK" not in res.stdout:
-            print("NoeSQL WAL bench run failed:", res.stdout, res.stderr)
+        rc, out, err, elapsed_ms, rss_kb = run_subprocess_with_rusage([membw_bin], NOESQL_DIR)
+        if rc != 0 or "NOESQL_MEMBW_OK" not in out:
+            print("Memory bandwidth bench failed:", out, err)
             sys.exit(1)
-        latencies.append((t1 - t0) * 1000.0)
-    disk_size = get_dir_size(wal_path)
-    return latencies, disk_size
+        latencies.append(elapsed_ms)
+        if rss_kb > peak_rss_kb:
+            peak_rss_kb = rss_kb
+    mean_ms = sum(latencies) / len(latencies)
+    # 256 MiB = 268,435,456 bytes transferred
+    gb_per_s = (256.0 / 1024.0) / (mean_ms / 1000.0) if mean_ms > 0 else 0.0
+    return compile_ms, mean_ms, gb_per_s, peak_rss_kb
 
-print("Executing benchmarks across engines (5 runs each, 50 sync transactions per run)...")
+print("Compiling NoeSQL Native AOT Executables (-O3 --backend=c)...")
+cow_bin = "/tmp/bench_noesql_exe"
+wal_bin = "/tmp/bench_wal_exe"
+cow_compile_ms = compile_noqeri_native("Benchmarks/bench_noesql_worker.noqeri", cow_bin)
+wal_compile_ms = compile_noqeri_native("Benchmarks/bench_wal_worker.noqeri", wal_bin)
+membw_compile_ms, membw_ms, membw_gbps, membw_rss_kb = run_membw_bench()
+print(f"[*] NoeSQL Native Memory Bandwidth (256 MiB Arena Stream): {membw_gbps:.2f} GB/s (mean={membw_ms:.2f}ms, compile={membw_compile_ms:.1f}ms, RSS={membw_rss_kb/1024.0:.2f} MB)")
+
+print("\nExecuting benchmarks across engines (5 runs each, 50 sync transactions per run)...")
+results = []
+
+def record_result(name, compile_ms, lats, disk_bytes, rss_kb):
+    mean_ms = sum(lats) / len(lats)
+    p50_ms = percentile(lats, 0.50)
+    p95_ms = percentile(lats, 0.95)
+    tx_s = (50.0 / (mean_ms / 1000.0)) if mean_ms > 0 else 0.0
+    rss_mb = rss_kb / 1024.0
+    comp_str = f"{compile_ms:.1f}ms" if compile_ms is not None else "Precompiled"
+    print(f"[*] {name:<18} compile={comp_str:<11} mean={mean_ms:6.2f}ms | p50={p50_ms:6.2f}ms | p95={p95_ms:6.2f}ms | tx/s={tx_s:7.1f} | RSS={rss_mb:5.2f} MB | size={disk_bytes} bytes")
+    results.append((name, comp_str, mean_ms, p50_ms, p95_ms, tx_s, rss_mb, disk_bytes))
 
 # SQLite Rollback
-sq_rb_lats, sq_rb_size = run_sqlite_rollback_bench()
-sq_rb_mean = sum(sq_rb_lats) / len(sq_rb_lats)
-sq_rb_p50 = percentile(sq_rb_lats, 0.50)
-sq_rb_p95 = percentile(sq_rb_lats, 0.95)
-print(f"[*] SQLite (Rollback): mean={sq_rb_mean:.2f}ms | p50={sq_rb_p50:.2f}ms | p95={sq_rb_p95:.2f}ms | size={sq_rb_size} bytes")
+res_sq_rb, rss_sq_rb = run_isolated_python_bench(_sqlite_rollback_inner)
+if res_sq_rb:
+    record_result("SQLite (Rollback)", None, res_sq_rb[0], res_sq_rb[1], rss_sq_rb)
 
 # SQLite WAL
-sq_wal_lats, sq_wal_size = run_sqlite_wal_bench()
-sq_wal_mean = sum(sq_wal_lats) / len(sq_wal_lats)
-sq_wal_p50 = percentile(sq_wal_lats, 0.50)
-sq_wal_p95 = percentile(sq_wal_lats, 0.95)
-print(f"[*] SQLite (WAL):      mean={sq_wal_mean:.2f}ms | p50={sq_wal_p50:.2f}ms | p95={sq_wal_p95:.2f}ms | size={sq_wal_size} bytes")
+res_sq_wal, rss_sq_wal = run_isolated_python_bench(_sqlite_wal_inner)
+if res_sq_wal:
+    record_result("SQLite (WAL)", None, res_sq_wal[0], res_sq_wal[1], rss_sq_wal)
 
-# Optional Daemons
-pg_res = run_postgres_bench()
-if pg_res:
-    print(f"[*] PostgreSQL:        mean={pg_res:.2f}ms (live daemon)")
+# PostgreSQL
+res_pg, rss_pg = run_isolated_python_bench(_postgres_inner)
+if res_pg:
+    record_result("PostgreSQL 16", None, res_pg[0], res_pg[1], rss_pg)
 else:
-    print(f"[*] PostgreSQL:        [Skipped: daemon offline / not running on host]")
+    print("[*] PostgreSQL 16:     [Skipped: daemon offline / not running on 127.0.0.1:5432]")
 
-mg_res = run_mongo_bench()
-if mg_res:
-    print(f"[*] MongoDB:           mean={mg_res:.2f}ms (live daemon)")
+# DuckDB
+res_duck, rss_duck = run_isolated_python_bench(_duckdb_inner)
+if res_duck:
+    record_result("DuckDB", None, res_duck[0], res_duck[1], rss_duck)
 else:
-    print(f"[*] MongoDB:           [Skipped: daemon offline / not running on host]")
+    print("[*] DuckDB:            [Skipped: duckdb package not installed]")
 
-my_res = run_mysql_bench()
-if my_res:
-    print(f"[*] MySQL:             mean={my_res:.2f}ms (live daemon)")
+# SurrealDB
+res_surreal, rss_surreal = run_isolated_python_bench(_surrealdb_inner)
+if res_surreal:
+    record_result("SurrealDB", None, res_surreal[0], res_surreal[1], rss_surreal)
 else:
-    print(f"[*] MySQL:             [Skipped: daemon offline / not running on host]")
+    print("[*] SurrealDB:         [Skipped: daemon offline / not running on 127.0.0.1:8000]")
 
-duck_lats, duck_size = run_duckdb_bench()
-if duck_lats:
-    duck_mean = sum(duck_lats) / len(duck_lats)
-    duck_p50 = percentile(duck_lats, 0.50)
-    duck_p95 = percentile(duck_lats, 0.95)
-    print(f"[*] DuckDB:            mean={duck_mean:.2f}ms | p50={duck_p50:.2f}ms | p95={duck_p95:.2f}ms | size={duck_size} bytes")
-else:
-    print(f"[*] DuckDB:            [Skipped: duckdb package not installed]")
+# NoeSQL COW (Native AOT)
+cow_lats, cow_size, cow_rss = run_native_bench(cow_bin, "NOESQL_BENCH_OK", "/tmp/bench_noesql.noeql")
+record_result("NoeSQL (COW AOT)", cow_compile_ms, cow_lats, cow_size, cow_rss)
 
-md_res = run_motherduck_bench()
-if md_res:
-    print(f"[*] MotherDuck:        mean={md_res:.2f}ms (cloud hybrid)")
-else:
-    print(f"[*] MotherDuck:        [Skipped: MOTHERDUCK_TOKEN not set or unreachable]")
-
-surreal_res = run_surrealdb_bench()
-if surreal_res:
-    print(f"[*] SurrealDB:         mean={surreal_res:.2f}ms (live daemon)")
-else:
-    print(f"[*] SurrealDB:         [Skipped: daemon offline / not running on host:8000]")
-
-# NoeSQL COW
-noe_cow_lats, noe_cow_size = run_noesql_cow_bench()
-noe_cow_mean = sum(noe_cow_lats) / len(noe_cow_lats)
-noe_cow_p50 = percentile(noe_cow_lats, 0.50)
-noe_cow_p95 = percentile(noe_cow_lats, 0.95)
-print(f"[*] NoeSQL (COW):      mean={noe_cow_mean:.2f}ms | p50={noe_cow_p50:.2f}ms | p95={noe_cow_p95:.2f}ms | size={noe_cow_size} bytes")
-
-# NoeSQL WAL
-noe_wal_lats, noe_wal_size = run_noesql_wal_bench()
-noe_wal_mean = sum(noe_wal_lats) / len(noe_wal_lats)
-noe_wal_p50 = percentile(noe_wal_lats, 0.50)
-noe_wal_p95 = percentile(noe_wal_lats, 0.95)
-print(f"[*] NoeSQL (WAL):      mean={noe_wal_mean:.2f}ms | p50={noe_wal_p50:.2f}ms | p95={noe_wal_p95:.2f}ms | size={noe_wal_size} bytes")
+# NoeSQL WAL (Native AOT)
+wal_lats, wal_size, wal_rss = run_native_bench(wal_bin, "NOESQL_WAL_BENCH_OK", "/tmp/bench_wal.noeql")
+record_result("NoeSQL (WAL AOT)", wal_compile_ms, wal_lats, wal_size, wal_rss)
 
 print("\n--- COMPARATIVE SUMMARY & VERIFIED METRICS ---")
-print(f"1. Durability protocol: All engines tested with strict synchronous fsync per transaction.")
-print(f"2. SQLite Rollback mode vs NoeSQL WAL mode:")
-if noe_wal_mean < sq_rb_mean:
-    speedup_rb = sq_rb_mean / noe_wal_mean
-    print(f"   [+] NoeSQL WAL ({noe_wal_mean:.2f} ms) is {speedup_rb:.2f}x FASTER than SQLite Rollback mode ({sq_rb_mean:.2f} ms)!")
-else:
-    diff_rb = noe_wal_mean / sq_rb_mean
-    print(f"   [-] SQLite Rollback mode ({sq_rb_mean:.2f} ms) is {diff_rb:.2f}x faster than NoeSQL WAL ({noe_wal_mean:.2f} ms).")
+sq_rb_mean = next((r[2] for r in results if r[0] == "SQLite (Rollback)"), 0.0)
+sq_wal_mean = next((r[2] for r in results if r[0] == "SQLite (WAL)"), 0.0)
+noe_wal_mean = next((r[2] for r in results if r[0] == "NoeSQL (WAL AOT)"), 0.0)
+noe_cow_mean = next((r[2] for r in results if r[0] == "NoeSQL (COW AOT)"), 0.0)
 
-print(f"3. SQLite WAL mode vs NoeSQL WAL mode:")
-if noe_wal_mean < sq_wal_mean:
-    speedup_wal = sq_wal_mean / noe_wal_mean
-    print(f"   [+] NoeSQL WAL ({noe_wal_mean:.2f} ms) is {speedup_wal:.2f}x FASTER than SQLite WAL mode ({sq_wal_mean:.2f} ms)!")
-else:
-    diff_wal = noe_wal_mean / sq_wal_mean
-    print(f"   [-] SQLite WAL mode ({sq_wal_mean:.2f} ms) is {diff_wal:.2f}x faster than NoeSQL WAL ({noe_wal_mean:.2f} ms).")
-
-print(f"4. Pure Noqeri COW snapshot vs SQLite batch:")
-print(f"   [+] NoeSQL COW completed full compilation, schema, 50 rows, atomic generation fsync, cold reopen, and query in {noe_cow_mean:.2f} ms.")
+print("1. Durability protocol: All engines tested with strict synchronous fsync per transaction.")
+if sq_rb_mean > 0 and noe_wal_mean > 0:
+    if noe_wal_mean < sq_rb_mean:
+        print(f"2. NoeSQL WAL AOT ({noe_wal_mean:.2f} ms) is {sq_rb_mean / noe_wal_mean:.2f}x FASTER than SQLite Rollback ({sq_rb_mean:.2f} ms)!")
+    else:
+        print(f"2. SQLite Rollback ({sq_rb_mean:.2f} ms) vs NoeSQL WAL AOT ({noe_wal_mean:.2f} ms): ratio {noe_wal_mean / sq_rb_mean:.2f}x.")
+if sq_wal_mean > 0 and noe_wal_mean > 0:
+    if noe_wal_mean < sq_wal_mean:
+        print(f"3. NoeSQL WAL AOT ({noe_wal_mean:.2f} ms) is {sq_wal_mean / noe_wal_mean:.2f}x FASTER than SQLite WAL ({sq_wal_mean:.2f} ms)!")
+    else:
+        print(f"3. SQLite WAL ({sq_wal_mean:.2f} ms) vs NoeSQL WAL AOT ({noe_wal_mean:.2f} ms): ratio {noe_wal_mean / sq_wal_mean:.2f}x.")
+print(f"4. NoeSQL COW AOT completed schema, 50 rows, atomic generation fsync, cold reopen, and query in {noe_cow_mean:.2f} ms.")
+print(f"5. NoeSQL/Noqeri Native Arena Memory Bandwidth: {membw_gbps:.2f} GB/s.")

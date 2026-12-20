@@ -1,0 +1,38 @@
+extern fn nq_leash_arena_create(region_bytes: usize): *u8
+extern fn nq_leash_arena_alloc(arena: *u8, bytes: usize, alignment: usize): *u8
+extern fn nq_leash_arena_destroy(arena: *u8): void
+extern fn intToString(val: i64): string
+
+fn main(): void {
+    bufSize: usize := 16777216 as usize // 16 MB
+    let arena: *u8 = nq_leash_arena_create(33554432 as usize)
+    let src: *u64 = nq_leash_arena_alloc(arena, bufSize, 64 as usize) as *u64
+    let dst: *u64 = nq_leash_arena_alloc(arena, bufSize, 64 as usize) as *u64
+    words: usize := bufSize / 8 as usize
+
+    // Warm/fill pass
+    i: usize := 0 as usize
+    while i < words {
+        src[i] = (i as u64) * 2654435761 as u64
+        i = i + 1 as usize
+    }
+
+    // 8 copy + sum passes (8 * 16 MB read + 16 MB write = 256 MB memory traffic)
+    checksum: u64 := 0 as u64
+    pass: usize := 0 as usize
+    while pass < 8 as usize {
+        j: usize := 0 as usize
+        while j < words {
+            v: u64 := src[j]
+            dst[j] = v
+            checksum = checksum + v
+            j = j + 1 as usize
+        }
+        pass = pass + 1 as usize
+    }
+
+    nq_leash_arena_destroy(arena)
+    print("NOESQL_MEMBW_OK:bytes=268435456:checksum=" + intToString(checksum as i64))
+}
+
+main()
