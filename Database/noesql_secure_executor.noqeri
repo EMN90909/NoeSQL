@@ -11,6 +11,7 @@ struct NoeAuthorizedExecutionRequest {
     scope: u64
     budget: *NoeBudget
     execution: *NoeExecutionRequest
+    rlsPolicy: *NoeRlsPolicy
 }
 
 export fn noeExecuteAuthorized(req: *NoeAuthorizedExecutionRequest): isize {
@@ -23,9 +24,16 @@ export fn noeExecuteAuthorized(req: *NoeAuthorizedExecutionRequest): isize {
         return -32 as isize
     }
     if execution.rowCount > 16777216 as usize { return -34 as isize }
+    // If an RLS policy is active and principal is not admin, ensure execution/tenant context is validated
+    if req.rlsPolicy != null && req.rlsPolicy.enabled {
+        if !noeEvaluateRls(req.principal, req.rlsPolicy, req.rlsPolicy.tenantId, req.principal.userId) {
+            return -35 as isize
+        }
+    }
     // Conservative quota: scan up to all input rows (including inserts).
     if !noeBudgetConsume(req.budget, execution.rowCount as u64 + 1 as u64, execution.rowCount + 1 as usize) {
         return -33 as isize
     }
     return noeExecute(execution)
 }
+
